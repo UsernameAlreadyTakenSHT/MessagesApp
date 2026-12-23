@@ -224,6 +224,33 @@ class P2pNodeTest {
         assertEquals(LinkState.DISCONNECTED, alice.peers.value[bob.id]?.state)
     }
 
+    @Test
+    fun `conversations of a previous run come back, and what was not confirmed is sent again`(): Unit = runBlocking {
+        fun message(id: String, outgoing: Boolean, status: ChatMessage.Status) =
+            ChatMessage(id, bob.id, "msg $id", 1L, outgoing, status)
+        alice.addContact(bob.id, "Bob")
+        alice.restoreMessages(
+            mapOf(
+                bob.id to listOf(
+                    message("1", true, ChatMessage.Status.DELIVERED),
+                    message("2", false, ChatMessage.Status.RECEIVED),
+                    message("3", true, ChatMessage.Status.SENT),
+                    message("4", true, ChatMessage.Status.SENDING),
+                    message("5", true, ChatMessage.Status.FAILED),
+                )
+            )
+        )
+        assertEquals(5, alice.messages.value[bob.id]!!.size)
+
+        alice.connect(routeTo(bob))
+
+        withTimeout(5_000) {
+            alice.messages.first { all -> all[bob.id]!!.count { it.status == ChatMessage.Status.DELIVERED } == 4 }
+        }
+        assertEquals(listOf("msg 3", "msg 4", "msg 5"), bob.messages.value[alice.id]!!.map { it.text })
+        assertEquals(listOf("1", "2", "3", "4", "5"), alice.messages.value[bob.id]!!.map { it.id })
+    }
+
     /**
      * Stands in for Tor: a SOCKS5 proxy that connects each host name it is asked for to the
      * local port given for it, and refuses the others.

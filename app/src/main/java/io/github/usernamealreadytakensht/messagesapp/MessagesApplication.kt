@@ -50,6 +50,10 @@ class MessagesApplication : Application() {
     val node: P2pNode by lazy {
         P2pNode(signer, profileName.value, scope).also { node ->
             restoreContacts(node)
+            val store = MessageStore(this)
+            node.restoreMessages(store.load())
+            // A state flow hands over the latest state: a burst of changes is written once.
+            scope.launch(Dispatchers.IO) { node.messages.collect(store::save) }
             scope.launch {
                 node.peers
                     .map { peers ->

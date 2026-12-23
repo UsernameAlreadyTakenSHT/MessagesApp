@@ -81,8 +81,10 @@ class TorTransport(
         val socksPort = service.socksPort
         if (socksPort <= 0) throw IOException("Tor has no SOCKS port")
 
-        // Tor hands incoming connections to this port, which nothing else can reach.
-        val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        // Tor hands incoming connections to this port, which nothing else can reach. The address
+        // is spelled out because Android's loopback address is the IPv6 one, which is not the
+        // one Tor is told to forward to.
+        val server = ServerSocket(0, 50, InetAddress.getByName(LOOPBACK))
         scope.launch(Dispatchers.IO) {
             while (true) {
                 val client = try {
@@ -157,7 +159,7 @@ class TorTransport(
      * first run and kept, so that the address stays the same from then on.
      */
     private fun publish(control: TorControlConnection, localPort: Int): String {
-        val ports = mapOf(Onion.PORT to "127.0.0.1:$localPort")
+        val ports = mapOf(Onion.PORT to "$LOOPBACK:$localPort")
         val savedKey = prefs.getString(KEY_SERVICE_KEY, null)
         val reply = control.addOnion(savedKey ?: NEW_KEY, ports)
         val onion = reply[TorControlCommands.HS_ADDRESS]?.takeIf(Onion::isValid)
@@ -172,6 +174,7 @@ class TorTransport(
     private companion object {
         const val TAG = "TorTransport"
         const val KEY_SERVICE_KEY = "service_key"
+        const val LOOPBACK = "127.0.0.1"
 
         /** Asks Tor for a fresh version 3 service key. */
         const val NEW_KEY = "NEW:ED25519-V3"

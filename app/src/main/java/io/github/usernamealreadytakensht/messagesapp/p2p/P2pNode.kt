@@ -73,8 +73,23 @@ class P2pNode(
 
     private val _messages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
 
-    /** Conversations by peer id, oldest message first. Kept in memory only. */
+    /** Conversations by peer id, oldest message first. */
     val messages: StateFlow<Map<String, List<ChatMessage>>> = _messages.asStateFlow()
+
+    /**
+     * Puts back the conversations of a previous run, before anything else happens. What had
+     * not been confirmed by the peer then is sent again when a link opens: at worst the peer
+     * gets it twice and keeps one.
+     */
+    fun restoreMessages(conversations: Map<String, List<ChatMessage>>) {
+        _messages.value = conversations.mapValues { (_, messages) ->
+            messages.map { message ->
+                val unconfirmed = message.outgoing &&
+                    (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.SENT)
+                if (unconfirmed) message.copy(status = ChatMessage.Status.FAILED) else message
+            }
+        }
+    }
 
     /**
      * Starts accepting TCP connections and returns the port in use: [preferredPort] when it is
