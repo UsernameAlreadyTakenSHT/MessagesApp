@@ -351,6 +351,53 @@ class P2pNodeTest {
         assertEquals("a".repeat(56), bob.peers.value[alice.id]?.onion)
     }
 
+    /** Someone holding [signer]'s key who links to Alice, then stops reading: a phone asleep. */
+    private fun asleep(signer: Signer): Socket {
+        val socket = Socket("127.0.0.1", alice.start())
+        PeerLink.open(SocketDuplex(socket), Transport.LAN, signer, "Bob", initiatedByUs = true, now = 0)
+        return socket
+    }
+
+    @Test
+    fun `a message sent to a peer that fell asleep is sent again once it is back`(): Unit = runBlocking {
+        val bobSigner = Keys.generate()
+        val bobId = Keys.fingerprint(bobSigner.publicKey)
+        val sleeping = asleep(bobSigner)
+        alice.awaitState(bobId, LinkState.CONNECTED)
+
+        alice.sendText(bobId, "tu dors ?")
+        // It left, as far as Alice can tell, and nobody confirmed it.
+        assertEquals(ChatMessage.Status.SENT, alice.awaitMessage(bobId) { it.text == "tu dors ?" }.status)
+
+        sleeping.close()
+        alice.awaitMessage(bobId) { it.status == ChatMessage.Status.FAILED }
+
+        val bobAwake = P2pNode(bobSigner, "Bob", scope)
+        try {
+            bobAwake.connect(routeTo(alice))
+            bobAwake.awaitMessage(alice.id) { it.text == "tu dors ?" }
+            alice.awaitMessage(bobId) { it.status == ChatMessage.Status.DELIVERED }
+        } finally {
+            bobAwake.stop()
+        }
+    }
+
+    @Test
+    fun `checking the links closes one whose peer no longer answers, and keeps a live one`(): Unit = runBlocking {
+        val sleeperSigner = Keys.generate()
+        val sleeperId = Keys.fingerprint(sleeperSigner.publicKey)
+        val sleeping = asleep(sleeperSigner)
+        alice.connect(routeTo(bob))
+        alice.awaitState(sleeperId, LinkState.CONNECTED)
+        try {
+            alice.checkLinks()
+            alice.awaitState(sleeperId, LinkState.DISCONNECTED)
+            assertEquals(LinkState.CONNECTED, alice.peers.value[bob.id]?.state)
+        } finally {
+            sleeping.close()
+        }
+    }
+
     @Test
     fun `a peer that reconnects replaces its dead link`(): Unit = runBlocking {
         val bobSigner = Keys.generate()

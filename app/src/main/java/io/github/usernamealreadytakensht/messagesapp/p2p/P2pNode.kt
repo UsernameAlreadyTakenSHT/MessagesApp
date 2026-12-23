@@ -217,6 +217,27 @@ class P2pNode(
         }
     }
 
+    /**
+     * Asks every open link for a sign of life and closes those that give none. For when the
+     * app comes back on screen: a link can have died while this device was asleep, and waiting
+     * for the usual silence to run out would leave messages going nowhere meanwhile.
+     */
+    suspend fun checkLinks() {
+        val open = lock.withLock { links.values.toList() }
+        val asked = System.nanoTime()
+        for (link in open) {
+            try {
+                link.send(Frame.Ping)
+            } catch (_: IOException) {
+                link.close()
+            }
+        }
+        delay(LINK_CHECK_MS)
+        // Silent for as long as the question has been out: nothing came back.
+        val waitedMs = (System.nanoTime() - asked) / 1_000_000
+        for (link in open) if (link.silentForMs >= waitedMs) link.close()
+    }
+
     private fun hasUnsent(peerId: String) =
         _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED }
 
@@ -485,7 +506,25 @@ class P2pNode(
                         }
                     }
                 }
+                // What left over this link without being confirmed may never have arrived.
+                unconfirm(peerId)
+                linkFor(peerId)?.let { resendFailed(it) }
             }
+        }
+    }
+
+    /** Marks what was sent to [peerId] but never confirmed as not sent, to be sent again. */
+    private fun unconfirm(peerId: String) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            if (conversation.none { it.outgoing && it.status == ChatMessage.Status.SENT }) return@update all
+            all + (peerId to conversation.map { message ->
+                if (message.outgoing && message.status == ChatMessage.Status.SENT) {
+                    message.copy(status = ChatMessage.Status.FAILED)
+                } else {
+                    message
+                }
+            })
         }
     }
 
@@ -531,8 +570,8 @@ class P2pNode(
             val conversation = all[peerId] ?: return@update all
             all + (peerId to conversation.map { message ->
                 val canAdvance = message.outgoing && message.id == msgId && when (status) {
-                    ChatMessage.Status.DELIVERED ->
-                        message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.SENT
+                    // An ack is the last word, even on a message given up on meanwhile.
+                    ChatMessage.Status.DELIVERED -> message.status != ChatMessage.Status.DELIVERED
 
                     else -> message.status == ChatMessage.Status.SENDING
                 }
@@ -562,5 +601,6 @@ class P2pNode(
         private const val HANDSHAKE_TIMEOUT_MS = 20_000L
         private const val RACE_WINDOW_MS = 5_000L
         private const val AUTO_DIAL_INTERVAL_MS = 10_000L
+        private const val LINK_CHECK_MS = 4_000L
     }
 }

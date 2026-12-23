@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,7 @@ class MessagesApplication : Application() {
     private val tor: TorTransport by lazy { TorTransport(this, node, scope) }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
+    private var retrying: Job? = null
 
     private val gate = Mutex()
 
@@ -143,6 +145,17 @@ class MessagesApplication : Application() {
                 tor.start()
                 tor.onForeground()
                 if (relay == null) connectRelay()
+            }
+            node.checkLinks()
+            node.dialContacts()
+        }
+        if (retrying == null) {
+            // Messages that could not leave get another try while the app runs.
+            retrying = scope.launch {
+                while (true) {
+                    delay(RETRY_INTERVAL_MS)
+                    node.dialContacts(onlyWithUnsent = true)
+                }
             }
         }
     }
@@ -263,6 +276,7 @@ class MessagesApplication : Application() {
         const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
         const val MAX_NAME_LENGTH = 40
+        const val RETRY_INTERVAL_MS = 15_000L
 
         /** Android 17 put reaching devices on the local network behind a runtime permission. */
         const val LOCAL_NETWORK_PERMISSION_SDK = 37
