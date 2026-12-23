@@ -27,8 +27,11 @@ sealed interface Frame {
  * [PeerLink], which encrypts them: none is ever sent in the clear.
  */
 object Wire {
-    /** 3: links are encrypted (Noise XX). Earlier versions cannot link with this one. */
-    const val PROTOCOL_VERSION = 3
+    /**
+     * 3: links are encrypted (Noise XX). 4: inside the link, a Double Ratchet gives every
+     * message its own key. Versions that differ cannot link with each other.
+     */
+    const val PROTOCOL_VERSION = 4
 
     /** Largest frame accepted from a peer, so that an endless one cannot exhaust memory. */
     const val MAX_FRAME_BYTES = 1 shl 20

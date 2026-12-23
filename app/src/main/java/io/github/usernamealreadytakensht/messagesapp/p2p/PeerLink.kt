@@ -26,6 +26,7 @@ internal class PeerLink private constructor(
     private val input: DataInputStream,
     private val output: DataOutputStream,
     private val session: NoiseHandshake.Session,
+    private val ratchet: Ratchet,
     val remote: Identity,
     val transport: Transport,
     /** True when this device dialed the connection, false when it accepted it. */
@@ -44,8 +45,9 @@ internal class PeerLink private constructor(
     val silentForMs: Long get() = (System.nanoTime() - lastHeardNanos) / 1_000_000
 
     /**
-     * Sends [frame], cut into records. Each record is one Noise transport message, padded so
-     * that someone watching the link learns its size only to the nearest [PAD_BYTES].
+     * Sends [frame], cut into records, each padded so that someone watching the link learns its
+     * size only to the nearest [PAD_BYTES]. A record is encrypted twice: by the [Ratchet], with
+     * a key that serves for it alone, then as one Noise transport message.
      */
     @Throws(IOException::class)
     suspend fun send(frame: Frame) = withContext(Dispatchers.IO) {
@@ -62,7 +64,9 @@ internal class PeerLink private constructor(
                     record[1] = (length ushr 8).toByte()
                     record[2] = length.toByte()
                     bytes.copyInto(record, RECORD_HEADER_BYTES, offset, offset + length)
-                    writeMessage(output, session.sending.encryptWithAd(NO_AD, record))
+                    // Both under the write lock: the ratchet numbers what it encrypts, and
+                    // records must reach the other side in that order.
+                    writeMessage(output, session.sending.encryptWithAd(NO_AD, ratchet.encrypt(record)))
                     offset += length
                 } while (!last)
                 output.flush()
@@ -86,7 +90,7 @@ internal class PeerLink private constructor(
         val frame = ByteArrayOutputStream()
         try {
             do {
-                val record = session.receiving.decryptWithAd(NO_AD, readMessage(input))
+                val record = ratchet.decrypt(session.receiving.decryptWithAd(NO_AD, readMessage(input)))
                 if (record.size < RECORD_HEADER_BYTES) throw IOException("Record too short")
                 val last = when (record[0]) {
                     RECORD_LAST -> true
@@ -114,6 +118,7 @@ internal class PeerLink private constructor(
         duplex.close()
         session.sending.destroy()
         session.receiving.destroy()
+        ratchet.destroy()
     }
 
     companion object {
@@ -130,8 +135,8 @@ internal class PeerLink private constructor(
         private val PROLOGUE = "MessagesApp link v${Wire.PROTOCOL_VERSION}".toByteArray(Charsets.US_ASCII)
 
         /** What each side signs. The role is part of it, so that a proof cannot be sent back. */
-        private const val PURPOSE_INITIATOR = "MessagesApp link v3, initiator"
-        private const val PURPOSE_RESPONDER = "MessagesApp link v3, responder"
+        private const val PURPOSE_INITIATOR = "MessagesApp link v${Wire.PROTOCOL_VERSION}, initiator"
+        private const val PURPOSE_RESPONDER = "MessagesApp link v${Wire.PROTOCOL_VERSION}, responder"
 
         private val NO_AD = ByteArray(0)
 
@@ -142,8 +147,9 @@ internal class PeerLink private constructor(
         private const val RECORD_HEADER_BYTES = 3
         const val PAD_BYTES = 256
 
-        /** The largest padded record that fits in a Noise message, with its tag. */
-        private const val MAX_RECORD_BYTES = (Noise.MAX_MESSAGE - Noise.TAGLEN) / PAD_BYTES * PAD_BYTES
+        /** The largest padded record that fits in a Noise message, with what the two layers add. */
+        private const val MAX_RECORD_BYTES =
+            (Noise.MAX_MESSAGE - Noise.TAGLEN - Ratchet.OVERHEAD_BYTES) / PAD_BYTES * PAD_BYTES
         private const val MAX_CHUNK_BYTES = MAX_RECORD_BYTES - RECORD_HEADER_BYTES
 
         /** Room for the identity key, its signature and the longest name. */
@@ -184,7 +190,9 @@ internal class PeerLink private constructor(
          * the peer it meant to reach learns its identity.
          *
          * The session keys come from the one-time keys: recording the traffic and taking
-         * either phone later does not open it.
+         * either phone later does not open it. Each side also sends, with its identity, a
+         * one-time key for the [Ratchet], covered by the same signature: from there on the
+         * keys keep changing, message after message.
          *
          * Blocking, with no timeout of its own: the caller closes [duplex] to give up. Closes
          * nothing on failure.
@@ -203,6 +211,8 @@ internal class PeerLink private constructor(
             val output = DataOutputStream(BufferedOutputStream(duplex.output))
             val input = DataInputStream(BufferedInputStream(duplex.input))
             val handshake = NoiseHandshake(initiatedByUs, PROLOGUE, static)
+            val ratchetKey = NoiseKeyPair.generate()
+            var theirRatchetKey: ByteArray? = null
 
             fun send(message: ByteArray) {
                 writeMessage(output, message)
@@ -213,7 +223,7 @@ internal class PeerLink private constructor(
             fun proof(handshakeHash: ByteArray): ByteArray {
                 val purpose = if (initiatedByUs) PURPOSE_INITIATOR else PURPOSE_RESPONDER
                 val signature = try {
-                    signer.sign(Keys.statement(purpose, handshakeHash, static.publicKey))
+                    signer.sign(Keys.statement(purpose, handshakeHash, static.publicKey, ratchetKey.publicKey))
                 } catch (e: GeneralSecurityException) {
                     throw NoiseException("Cannot sign", e)
                 }
@@ -221,6 +231,7 @@ internal class PeerLink private constructor(
                     .put("key", Keys.encode(signer.publicKey))
                     .put("name", name)
                     .put("sig", Keys.encode(signature))
+                    .put("ratchet", Keys.encode(ratchetKey.publicKey))
                     .put("pad", "")
                 // Filled up to a round size, so that the length of the name does not show.
                 val size = identity.toString().toByteArray(Charsets.UTF_8).size
@@ -238,9 +249,13 @@ internal class PeerLink private constructor(
                 val theirKey = Keys.decode(json.optString("key")) ?: throw IOException("Unreadable key")
                 val theirProof = Keys.decode(json.optString("sig")) ?: throw IOException("Unreadable proof")
                 val theirStatic = handshake.remoteStatic ?: throw IOException("No static key")
+                val theirRatchet = Keys.decode(json.optString("ratchet"))?.takeIf { it.size == Noise.DHLEN }
+                    ?: throw IOException("Unreadable ratchet key")
                 if (theirKey.contentEquals(signer.publicKey)) throw IOException("Connected to ourselves")
                 val purpose = if (initiatedByUs) PURPOSE_RESPONDER else PURPOSE_INITIATOR
-                if (!Keys.verify(theirKey, Keys.statement(purpose, received.hashBeforePayload, theirStatic), theirProof)) {
+                val statement = Keys.statement(purpose, received.hashBeforePayload, theirStatic, theirRatchet)
+                theirRatchetKey = theirRatchet
+                if (!Keys.verify(theirKey, statement, theirProof)) {
                     throw IOException("Peer failed to prove its identity")
                 }
                 val id = Keys.fingerprint(theirKey)
@@ -264,9 +279,19 @@ internal class PeerLink private constructor(
                     send(handshake.writeMessage(::proof))
                     remote = identify(handshake.readMessage(readMessage(input)))
                 }
-                return PeerLink(duplex, input, output, handshake.split(), remote, transport, initiatedByUs, now)
+                val session = handshake.split()
+                val theirs = theirRatchetKey ?: throw IOException("No ratchet key")
+                val ratchet = if (initiatedByUs) {
+                    Ratchet.initiator(session.secret, ratchetKey, theirs)
+                } else {
+                    Ratchet.responder(session.secret, ratchetKey, theirs)
+                }
+                session.secret.fill(0)
+                return PeerLink(duplex, input, output, session, ratchet, remote, transport, initiatedByUs, now)
             } catch (e: NoiseException) {
-                throw IOException(e.message, e)
+                ratchetKey.destroy()
+                // Two versions of the app that do not speak the same protocol end up here.
+                throw IOException("${e.message} (does the peer run the same version?)", e)
             }
         }
     }

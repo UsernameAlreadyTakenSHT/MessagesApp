@@ -145,7 +145,7 @@ class PeerLinkTest {
         }
         assertEquals(sizes("A", "oui"), sizes("Un nom nettement plus long", "non, pas du tout d'accord avec ça"))
         val (_, short) = sizes("A", "oui")
-        assertEquals(2 + PeerLink.PAD_BYTES + Noise.TAGLEN, short)
+        assertEquals(2 + PeerLink.PAD_BYTES + Ratchet.OVERHEAD_BYTES + Noise.TAGLEN, short)
     }
 
     @Test
@@ -202,7 +202,7 @@ class PeerLinkTest {
         // Mallory dials Bob as herself, and gets Bob's genuine proof for that handshake.
         val (toBob, bobEnd) = wire()
         val bob = background { answer(bobEnd) }
-        val withBob = NoiseHandshake(true, "MessagesApp link v3".toByteArray(), NoiseKeyPair.generate())
+        val withBob = NoiseHandshake(true, "MessagesApp link v${Wire.PROTOCOL_VERSION}".toByteArray(), NoiseKeyPair.generate())
         val bobOut = DataOutputStream(toBob.output)
         val bobIn = DataInputStream(toBob.input)
         fun DataOutputStream.message(bytes: ByteArray) { writeShort(bytes.size); write(bytes); flush() }
@@ -214,7 +214,7 @@ class PeerLinkTest {
         // She then answers Alice in Bob's place, with that proof.
         val (aliceEnd, malloryEnd) = wire()
         val alice = background { dial(aliceEnd) }
-        val withAlice = NoiseHandshake(false, "MessagesApp link v3".toByteArray(), NoiseKeyPair.generate())
+        val withAlice = NoiseHandshake(false, "MessagesApp link v${Wire.PROTOCOL_VERSION}".toByteArray(), NoiseKeyPair.generate())
         val aliceOut = DataOutputStream(malloryEnd.output)
         val aliceIn = DataInputStream(malloryEnd.input)
         withAlice.readMessage(aliceIn.message())

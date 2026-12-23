@@ -73,7 +73,7 @@ object Noise {
             digest()
         }
 
-    private fun hmac(key: ByteArray, vararg parts: ByteArray): ByteArray =
+    internal fun hmac(key: ByteArray, vararg parts: ByteArray): ByteArray =
         Mac.getInstance("HmacSHA256").run {
             init(SecretKeySpec(key, "HmacSHA256"))
             parts.forEach(::update)
@@ -87,6 +87,19 @@ object Noise {
         val output2 = hmac(tempKey, output1, byteArrayOf(2))
         tempKey.fill(0)
         return output1 to output2
+    }
+
+    /**
+     * HKDF with three outputs (section 4.3). The first two are those of [hkdf2]: the third is
+     * one more key, independent of them, drawn from the same secret.
+     */
+    internal fun hkdf3(chainingKey: ByteArray, inputKeyMaterial: ByteArray): Triple<ByteArray, ByteArray, ByteArray> {
+        val tempKey = hmac(chainingKey, inputKeyMaterial)
+        val output1 = hmac(tempKey, byteArrayOf(1))
+        val output2 = hmac(tempKey, output1, byteArrayOf(2))
+        val output3 = hmac(tempKey, output2, byteArrayOf(3))
+        tempKey.fill(0)
+        return Triple(output1, output2, output3)
     }
 
     /** The 96-bit nonce of ChaChaPoly: 32 bits of zeros, then [n] in little-endian (section 12.3). */
@@ -223,13 +236,23 @@ internal class SymmetricState(protocolName: String) {
     fun decryptAndHash(ciphertext: ByteArray): ByteArray =
         cipher.decryptWithAd(h, ciphertext).also { mixHash(ciphertext) }
 
-    /** The two transport keys, the initiator's sending one first. Ends the handshake. */
-    fun split(): Pair<CipherState, CipherState> {
-        val (k1, k2) = Noise.hkdf2(ck, ByteArray(0))
+    /**
+     * The two transport keys, the initiator's sending one first, and one more secret for what
+     * is built on top of the session. Ends the handshake.
+     *
+     * The transport keys are exactly those of the specification (section 5.2). The extra secret
+     * is the third output of the same HKDF, which the specification defines but Split() leaves
+     * unused: a key as secret as the other two, and independent of them.
+     */
+    fun split(): Triple<CipherState, CipherState, ByteArray> {
+        val (k1, k2, extra) = Noise.hkdf3(ck, ByteArray(0))
         ck.fill(0)
         cipher.destroy()
-        return CipherState(transport = true).apply { initializeKey(k1) } to
-            CipherState(transport = true).apply { initializeKey(k2) }
+        return Triple(
+            CipherState(transport = true).apply { initializeKey(k1) },
+            CipherState(transport = true).apply { initializeKey(k2) },
+            extra,
+        )
     }
 }
 
@@ -363,20 +386,26 @@ class NoiseHandshake internal constructor(
     }
 
     /**
-     * Ends the handshake. Returns the key to send with, the key to receive with, and the final
-     * handshake hash, which is the same on both sides and unique to this session.
+     * Ends the handshake. Returns the key to send with, the key to receive with, the final
+     * handshake hash, which is the same on both sides and unique to this session, and a secret
+     * that both sides share and nobody else knows, for what is built on top.
      */
     @Throws(NoiseException::class)
     fun split(): Session {
         if (failed || !isComplete) throw NoiseException("Handshake not complete")
         failed = true // Nothing more may be done with this handshake.
-        val (c1, c2) = symmetric.split()
+        val (c1, c2, secret) = symmetric.split()
         e?.destroy()
         // c1 protects what the initiator sends, c2 what the responder sends.
-        return if (initiator) Session(c1, c2, symmetric.h.copyOf()) else Session(c2, c1, symmetric.h.copyOf())
+        return if (initiator) Session(c1, c2, symmetric.h.copyOf(), secret) else Session(c2, c1, symmetric.h.copyOf(), secret)
     }
 
-    class Session(val sending: CipherState, val receiving: CipherState, val handshakeHash: ByteArray)
+    class Session(
+        val sending: CipherState,
+        val receiving: CipherState,
+        val handshakeHash: ByteArray,
+        val secret: ByteArray,
+    )
 
     private enum class Token { E, S, EE, ES, SE }
 
