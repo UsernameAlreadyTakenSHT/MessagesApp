@@ -187,11 +187,12 @@ fun ProfileSheet(
                         ) {
                             Text(stringResource(R.string.copy))
                         }
+                        val shareText = stringResource(R.string.share_text, contactLink)
                         FilledTonalButton(
                             onClick = {
                                 val send = Intent(Intent.ACTION_SEND)
                                     .setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.share_text, contactLink))
+                                    .putExtra(Intent.EXTRA_TEXT, shareText)
                                 context.startActivity(Intent.createChooser(send, null))
                             },
                             shapes = ButtonDefaults.shapes(),
