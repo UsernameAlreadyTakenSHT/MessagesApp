@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.usernamealreadytakensht.messagesapp.Film
 import io.github.usernamealreadytakensht.messagesapp.MediaFiles
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
@@ -124,6 +125,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         app.scope.launch(Dispatchers.IO) {
             try {
+                // As for a picture: when it was taken and what took it do not go with it.
+                if (kind == Attachment.Kind.VIDEO && !Film.clean(file)) app.note("A film could not be cleaned of its dates")
                 keep(peerId, once, reply) {
                     val (width, height) = if (kind == Attachment.Kind.VIDEO) frameSize(file) else 0 to 0
                     file.inputStream().use { media.seal(it, kind, durationMs, width, height) }
