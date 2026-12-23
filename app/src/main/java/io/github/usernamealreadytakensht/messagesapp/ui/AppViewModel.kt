@@ -1,7 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
 import android.app.Application
-import android.net.ConnectivityManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,17 +9,13 @@ import androidx.lifecycle.viewModelScope
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
-import io.github.usernamealreadytakensht.messagesapp.p2p.Endpoint
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
-import io.github.usernamealreadytakensht.messagesapp.p2p.TcpRoute
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.IOException
-import java.net.Inet4Address
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MessagesApplication
@@ -43,11 +38,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The peer whose conversation is on screen, or null on the peer list. */
     var openPeerId by mutableStateOf<String?>(null)
-        private set
-
-    var manualConnecting by mutableStateOf(false)
-        private set
-    var manualFailed by mutableStateOf(false)
         private set
 
     fun openChat(peerId: String) {
@@ -91,37 +81,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun removeContact(peerId: String) {
         if (openPeerId == peerId) openPeerId = null
         app.scope.launch { node.removeContact(peerId) }
-    }
-
-    /** Dials an address typed by the user and opens the conversation on success. */
-    fun connectManually(host: String, port: Int, onConnected: () -> Unit) {
-        if (manualConnecting) return
-        manualConnecting = true
-        manualFailed = false
-        viewModelScope.launch {
-            try {
-                openPeerId = node.connect(TcpRoute(Endpoint(host.trim(), port)))
-                onConnected()
-            } catch (_: IOException) {
-                manualFailed = true
-            } finally {
-                manualConnecting = false
-            }
-        }
-    }
-
-    fun clearManualError() {
-        manualFailed = false
-    }
-
-    /** This device's IPv4 address on the active network, to give to someone connecting by hand. */
-    fun localAddress(): String? {
-        val connectivity = app.getSystemService(ConnectivityManager::class.java)
-        val properties = connectivity.getLinkProperties(connectivity.activeNetwork) ?: return null
-        return properties.linkAddresses
-            .map { it.address }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
     }
 }
 

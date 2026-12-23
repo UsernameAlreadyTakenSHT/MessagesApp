@@ -2,7 +2,9 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
 import io.github.usernamealreadytakensht.messagesapp.relay.RelayServer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -172,6 +174,52 @@ class P2pNodeTest {
         assertEquals(null, alice.awaitState(bob.id, LinkState.DISCONNECTED).linkedVia)
         alice.sendText(bob.id, "tu es là ?")
         assertEquals(ChatMessage.Status.FAILED, alice.messages.value[bob.id]!!.single().status)
+    }
+
+    @Test
+    fun `a message that could not leave is sent when the contact comes within reach`(): Unit = runBlocking {
+        // Bob was added from his QR code, and nothing sees him yet.
+        alice.addContact(bob.id, "Bob", verified = true)
+        alice.sendText(bob.id, "tu es là ?")
+        assertEquals(ChatMessage.Status.FAILED, alice.messages.value[bob.id]!!.single().status)
+
+        // Discovery finds him: nobody has to ask for the link or send again.
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+
+        bob.awaitMessage(alice.id) { it.text == "tu es là ?" }
+        alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(1, bob.messages.value[alice.id]!!.size)
+    }
+
+    @Test
+    fun `a message sent while a connection is under way waits for it`(): Unit = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val toBob = routeTo(bob)
+        val slow = object : Route {
+            override val transport get() = Transport.BLUETOOTH
+            override suspend fun dial(): Duplex {
+                gate.await()
+                return toBob.dial()
+            }
+        }
+        alice.onPeerDiscovered(bob.id, "Bob", slow)
+        val opening = async { alice.connectTo(bob.id) }
+        alice.awaitState(bob.id, LinkState.CONNECTING)
+
+        val sending = async { alice.sendText(bob.id, "patience") }
+        gate.complete(Unit)
+        opening.await()
+        sending.await()
+
+        bob.awaitMessage(alice.id) { it.text == "patience" }
+        alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.DELIVERED }
+    }
+
+    @Test
+    fun `a stranger within reach is not dialed without being asked`(): Unit = runBlocking {
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        delay(300)
+        assertEquals(LinkState.DISCONNECTED, alice.peers.value[bob.id]?.state)
     }
 
     @Test

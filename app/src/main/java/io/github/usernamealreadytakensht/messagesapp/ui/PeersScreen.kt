@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,10 +53,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -74,13 +73,12 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
-import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import kotlinx.coroutines.launch
 
-private enum class Dialog { NONE, ADD_BY_ID, MANUAL }
+private enum class Dialog { NONE, ADD_BY_ID }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -178,14 +176,6 @@ fun PeersScreen(
                     text = { Text(stringResource(R.string.add_by_id)) },
                     icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                 )
-                FloatingActionButtonMenuItem(
-                    onClick = {
-                        menuOpen = false
-                        dialog = Dialog.MANUAL
-                    },
-                    text = { Text(stringResource(R.string.manual_connect)) },
-                    icon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                )
             }
         },
     ) { padding ->
@@ -222,7 +212,6 @@ fun PeersScreen(
             name = name,
             id = viewModel.selfId,
             relayAddress = relayAddress,
-            localAddress = viewModel.localAddress()?.let { address -> port?.let { "$address:$it" } },
             contactLink = viewModel.contactLink(),
             onSave = { newName, newRelay ->
                 viewModel.rename(newName)
@@ -239,18 +228,6 @@ fun PeersScreen(
                 viewModel.addContact(typed).also { result -> if (result == AddResult.ADDED) dialog = Dialog.NONE }
             },
             onDismiss = { dialog = Dialog.NONE },
-        )
-
-        Dialog.MANUAL -> ManualConnectDialog(
-            connecting = viewModel.manualConnecting,
-            failed = viewModel.manualFailed,
-            onConnect = { host, hostPort ->
-                viewModel.connectManually(host, hostPort) { dialog = Dialog.NONE }
-            },
-            onDismiss = {
-                dialog = Dialog.NONE
-                viewModel.clearManualError()
-            },
         )
 
         Dialog.NONE -> Unit
@@ -456,62 +433,6 @@ private fun AddByIdDialog(onAdd: (String) -> AddResult, onDismiss: () -> Unit) {
                 enabled = id.isNotBlank(),
             ) {
                 Text(stringResource(R.string.add))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun ManualConnectDialog(
-    connecting: Boolean,
-    failed: Boolean,
-    onConnect: (host: String, port: Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var host by rememberSaveable { mutableStateOf("") }
-    var port by rememberSaveable { mutableStateOf(P2pNode.DEFAULT_PORT.toString()) }
-    val portNumber = port.toIntOrNull()?.takeIf { it in 1..65535 }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.manual_connect)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    label = { Text(stringResource(R.string.manual_host)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { typed -> port = typed.filter(Char::isDigit).take(5) },
-                    label = { Text(stringResource(R.string.manual_port)) },
-                    singleLine = true,
-                    isError = portNumber == null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                if (failed) {
-                    Text(
-                        stringResource(R.string.manual_failed),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { portNumber?.let { onConnect(host, it) } },
-                shapes = ButtonDefaults.shapes(),
-                enabled = !connecting && host.isNotBlank() && portNumber != null,
-            ) {
-                Text(stringResource(if (connecting) R.string.state_connecting else R.string.connect))
             }
         },
         dismissButton = {

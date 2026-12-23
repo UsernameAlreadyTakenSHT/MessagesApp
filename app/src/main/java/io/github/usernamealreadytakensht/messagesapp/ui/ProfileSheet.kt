@@ -45,7 +45,6 @@ fun ProfileSheet(
     name: String,
     id: String,
     relayAddress: String,
-    localAddress: String?,
     contactLink: String,
     onSave: (name: String, relayAddress: String) -> Unit,
     onDismiss: () -> Unit,
@@ -133,14 +132,6 @@ fun ProfileSheet(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            if (localAddress != null) {
-                Text(
-                    stringResource(R.string.profile_local_address, localAddress),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
 
             Button(
                 onClick = { onSave(draftName, draftRelay) },

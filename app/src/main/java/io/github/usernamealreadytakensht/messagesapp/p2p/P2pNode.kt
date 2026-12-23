@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ServerSocket
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * This device's end of the peer-to-peer network. It keeps at most one authenticated link per
@@ -48,7 +50,11 @@ class P2pNode(
 
     private val lock = Mutex()
     private val links = HashMap<String, PeerLink>()
-    private val connecting = HashSet<String>()
+    /** Connection attempts in progress, each completed when it ends, whatever the outcome. */
+    private val connecting = HashMap<String, CompletableDeferred<Unit>>()
+
+    /** When a contact seen by discovery was last dialed without being asked, by peer id. */
+    private val autoDialedAt = ConcurrentHashMap<String, Long>()
     private var server: ServerSocket? = null
 
     private val _peers = MutableStateFlow<Map<String, PeerInfo>>(emptyMap())
@@ -115,6 +121,22 @@ class P2pNode(
                 routes = known.routes + (route.transport to route),
             ) ?: PeerInfo(id, name, routes = mapOf(route.transport to route))))
         }
+        dialIfContact(id)
+    }
+
+    /**
+     * Links to a contact as soon as it comes within reach, so that nobody has to open the
+     * conversation first and messages that could not leave get their chance. Discovery reports
+     * the same peer over and over: a failed attempt is not repeated right away.
+     */
+    private fun dialIfContact(id: String) {
+        val peer = _peers.value[id] ?: return
+        if (!peer.isContact || peer.state != LinkState.DISCONNECTED) return
+        val time = now()
+        val last = autoDialedAt[id]
+        if (last != null && time - last < AUTO_DIAL_INTERVAL_MS) return
+        autoDialedAt[id] = time
+        scope.launch { connectTo(id) }
     }
 
     /** Records that the peer [id] can no longer be reached through [transport]. */
@@ -202,14 +224,24 @@ class P2pNode(
      * preference. Returns whether a link is up.
      */
     suspend fun connectTo(peerId: String): Boolean {
+        var underway: CompletableDeferred<Unit>? = null
+        val attempt = CompletableDeferred<Unit>()
         val routes = lock.withLock {
             if (links.containsKey(peerId)) return true
+            underway = connecting[peerId]
+            if (underway != null) return@withLock emptyList()
             val peer = _peers.value[peerId] ?: return false
             val routes = peer.routes.values.sortedBy { it.transport } +
                 listOfNotNull(routeAnywhere?.invoke(peerId))
-            if (routes.isEmpty() || !connecting.add(peerId)) return false
+            if (routes.isEmpty()) return false
+            connecting[peerId] = attempt
             setState(peerId, LinkState.CONNECTING)
             routes
+        }
+        // Someone else is already dialing this peer: its outcome is ours.
+        underway?.let {
+            it.await()
+            return linkFor(peerId) != null
         }
         try {
             for (route in routes) {
@@ -225,12 +257,16 @@ class P2pNode(
                     connecting.remove(peerId)
                     if (!links.containsKey(peerId)) setState(peerId, LinkState.DISCONNECTED)
                 }
+                attempt.complete(Unit)
             }
         }
         return linkFor(peerId) != null
     }
 
-    /** Sends [text] to a peer, connecting first if needed. The outcome shows in [messages]. */
+    /**
+     * Sends [text] to a peer, connecting first if needed. The outcome shows in [messages]; a
+     * message that could not leave is sent again when a link to the peer opens.
+     */
     suspend fun sendText(peerId: String, text: String) {
         val message = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -252,6 +288,44 @@ class P2pNode(
             false
         }
         advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
+        // A link may have opened just as this attempt gave up.
+        if (!sent) linkFor(peerId)?.let { resendFailed(it) }
+    }
+
+    /** Sends again, over a link that just opened, what could not be sent before. */
+    private suspend fun resendFailed(link: PeerLink) {
+        val peerId = link.remote.id
+        val failed = _messages.value[peerId].orEmpty()
+            .filter { it.outgoing && it.status == ChatMessage.Status.FAILED }
+        for (message in failed) {
+            if (!retry(peerId, message.id)) continue
+            val sent = try {
+                link.send(Frame.Text(message.id, message.text, message.timestamp))
+                true
+            } catch (_: IOException) {
+                false
+            }
+            advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
+            if (!sent) return
+        }
+    }
+
+    /** Puts a failed message back to sending; false if something else already took it. */
+    private fun retry(peerId: String, msgId: String): Boolean {
+        var taken = false
+        _messages.update { all ->
+            taken = false
+            val conversation = all[peerId] ?: return@update all
+            all + (peerId to conversation.map { message ->
+                if (message.outgoing && message.id == msgId && message.status == ChatMessage.Status.FAILED) {
+                    taken = true
+                    message.copy(status = ChatMessage.Status.SENDING)
+                } else {
+                    message
+                }
+            })
+        }
+        return taken
     }
 
     private suspend fun linkFor(peerId: String): PeerLink? = lock.withLock { links[peerId] }
@@ -315,6 +389,7 @@ class P2pNode(
         }
         scope.launch(Dispatchers.IO) { readLoop(link) }
         scope.launch { pingLoop(link) }
+        scope.launch { resendFailed(link) }
     }
 
     private suspend fun readLoop(link: PeerLink) {
@@ -414,5 +489,6 @@ class P2pNode(
         const val DEFAULT_PORT = 47800
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val RACE_WINDOW_MS = 5_000L
+        private const val AUTO_DIAL_INTERVAL_MS = 10_000L
     }
 }

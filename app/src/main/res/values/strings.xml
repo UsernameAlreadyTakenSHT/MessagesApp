@@ -29,7 +29,6 @@
     <string name="contact_details">Voir le contact</string>
     <string name="profile_relay">Serveur relais (hôte:port)</string>
     <string name="profile_relay_help">Pour joindre vos contacts par Internet. Laissez vide pour ne pas l\'utiliser.</string>
-    <string name="profile_local_address">Adresse sur le réseau local : %1$s</string>
     <string name="copy">Copier</string>
     <string name="save">Enregistrer</string>
 
@@ -57,11 +56,6 @@
     <string name="add_by_id">Ajouter par identifiant</string>
     <string name="add_by_id_field">Identifiant ou lien du contact</string>
     <string name="add_by_id_invalid">Ce n\'est pas un identifiant valide.</string>
-    <string name="manual_connect">Connexion par adresse IP</string>
-    <string name="manual_host">Adresse IP</string>
-    <string name="manual_port">Port</string>
-    <string name="manual_failed">Connexion impossible à cette adresse.</string>
-    <string name="connect">Se connecter</string>
     <string name="cancel">Annuler</string>
 
     <string name="back">Retour</string>
@@ -71,5 +65,5 @@
     <string name="status_sending">Envoi…</string>
     <string name="status_sent">Envoyé</string>
     <string name="status_delivered">Remis</string>
-    <string name="status_failed">Échec de l\'envoi</string>
+    <string name="status_failed">Non envoyé · nouvel essai à la connexion</string>
 </resources>
