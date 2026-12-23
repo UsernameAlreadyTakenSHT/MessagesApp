@@ -84,14 +84,14 @@ class MainActivity : ComponentActivity() {
                     OptionsScreen(
                         messageNotifications = messageNotifications,
                         onMessageNotifications = viewModel::setMessageNotifications,
+                        permissionMissing = permissionMissing,
+                        onGrantPermission = ::requestPermissions,
                         onBack = viewModel::closeOptions,
                     )
                 } else {
                     PeersScreen(
                         viewModel = viewModel,
                         peers = peers,
-                        permissionMissing = permissionMissing,
-                        onGrantPermission = ::requestPermissions,
                     )
                 }
             }

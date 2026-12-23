@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +36,8 @@ import io.github.usernamealreadytakensht.messagesapp.R
 fun OptionsScreen(
     messageNotifications: MessageNotifications,
     onMessageNotifications: (MessageNotifications) -> Unit,
+    permissionMissing: Boolean,
+    onGrantPermission: () -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -54,12 +58,7 @@ fun OptionsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            Text(
-                stringResource(R.string.options_notifications),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
-            )
+            Section(stringResource(R.string.options_notifications))
             Column(Modifier.selectableGroup()) {
                 Choice(
                     title = stringResource(R.string.notifications_hidden),
@@ -74,8 +73,36 @@ fun OptionsScreen(
                     onSelect = { onMessageNotifications(MessageNotifications.OFF) },
                 )
             }
+
+            // Only for someone who refused a permission: nothing to say otherwise.
+            if (permissionMissing) {
+                Section(stringResource(R.string.options_permissions))
+                Column(
+                    Modifier.padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.permission_needed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(onClick = onGrantPermission) {
+                        Text(stringResource(R.string.permission_grant))
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
+    )
 }
 
 @Composable

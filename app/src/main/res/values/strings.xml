@@ -74,6 +74,7 @@
     <string name="new_message">New message</string>
 
     <string name="options">Options</string>
+    <string name="options_permissions">Permissions</string>
     <string name="options_notifications">Message notifications</string>
     <string name="notifications_hidden">Notify, hiding contact and message</string>
     <string name="notifications_hidden_help">Says that a message arrived, not from whom nor what it says.</string>
