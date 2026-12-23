@@ -49,6 +49,15 @@ class EmojiRunsTest {
     }
 
     @Test
+    fun `what only OpenMoji has is found too`() {
+        // One of its own emojis, on a private code point, alone and joined to a sign.
+        assertEquals(listOf("\uE000"), found("a \uE000 b"))
+        assertEquals(listOf("\uE0AC\u200D\u2640\uFE0F"), found("\uE0AC\u200D\u2640\uFE0F"))
+        // A plain symbol it drew.
+        assertEquals(listOf("\u2B21"), found("x\u2B21y"))
+    }
+
+    @Test
     fun `the ranges are indices into the text`() {
         assertEquals(listOf(3..4, 6..6), EmojiRuns.find("ab \uD83D\uDE42 \u2705 c"))
     }

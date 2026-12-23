@@ -26,6 +26,8 @@
     <string name="emoji_objects">Objects</string>
     <string name="emoji_symbols">Symbols</string>
     <string name="emoji_flags">Flags</string>
+    <string name="emoji_extras">Only in OpenMoji</string>
+    <string name="emoji_tones">Skin tones</string>
     <string name="credits_emoji">Emojis by OpenMoji, the open-source emoji and icon project. License: CC BY-SA 4.0.</string>
     <string name="share_text">Add me on MessagesApp: %1$s</string>
     <string name="copied">Identifier copied</string>

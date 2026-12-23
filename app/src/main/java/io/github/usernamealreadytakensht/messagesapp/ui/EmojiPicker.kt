@@ -3,6 +3,10 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,11 +19,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -80,27 +86,39 @@ private val GROUP_LABELS = mapOf(
     "objects" to R.string.emoji_objects,
     "symbols" to R.string.emoji_symbols,
     "flags" to R.string.emoji_flags,
+    "extras" to R.string.emoji_extras,
 )
 
-@Volatile
-private var catalog: List<EmojiGroup>? = null
+/** What the picker offers: the groups, and for an emoji that comes in skin tones, its variants. */
+private class EmojiCatalog(val groups: List<EmojiGroup>, val tones: Map<String, List<String>>)
 
-/** The emojis the font can draw, by group. Read once from the list that comes with the app. */
-private fun emojiCatalog(context: Context): List<EmojiGroup> =
-    catalog ?: context.assets.open("emoji.txt").bufferedReader().useLines { lines ->
-        lines.mapNotNull { line ->
-            val label = GROUP_LABELS[line.substringBefore('\t')] ?: return@mapNotNull null
-            EmojiGroup(label, line.substringAfter('\t').split(' ').filter(String::isNotEmpty))
-        }.toList()
-    }.also { catalog = it }
+@Volatile
+private var catalog: EmojiCatalog? = null
+
+/** Read once from the lists that come with the app, made by `tools/openmoji.py`. */
+private fun emojiCatalog(context: Context): EmojiCatalog {
+    catalog?.let { return it }
+    fun <T> read(name: String, entry: (key: String, emojis: List<String>) -> T?): List<T> =
+        context.assets.open(name).bufferedReader().useLines { lines ->
+            lines.mapNotNull { line ->
+                entry(line.substringBefore('\t'), line.substringAfter('\t').split(' ').filter(String::isNotEmpty))
+            }.toList()
+        }
+    val groups = read("emoji.txt") { key, emojis -> GROUP_LABELS[key]?.let { EmojiGroup(it, emojis) } }
+    val tones = read("emoji_tones.txt") { emoji, variants -> emoji to variants }.toMap()
+    return EmojiCatalog(groups, tones).also { catalog = it }
+}
 
 /** The emojis to choose from, a group at a time. [onPick] is called with the one tapped. */
 @Composable
 fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val groups = remember { emojiCatalog(context) }
+    val catalog = remember { emojiCatalog(context) }
+    val groups = catalog.groups
     var shown by rememberSaveable { mutableIntStateOf(0) }
     val group = groups.getOrNull(shown) ?: return
+    // The emoji whose skin tones are being chosen from, after a long press on it.
+    var toning by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier
@@ -120,7 +138,10 @@ fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
                             if (index == shown) MaterialTheme.colorScheme.secondaryContainer
                             else MaterialTheme.colorScheme.surfaceContainer
                         )
-                        .clickable(role = Role.Tab) { shown = index }
+                        .clickable(role = Role.Tab) {
+                            shown = index
+                            toning = null
+                        }
                         .semantics {
                             contentDescription = label
                             selected = index == shown
@@ -132,21 +153,75 @@ fun EmojiPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
                 }
             }
         }
-        // A group starts at its top, wherever the one before was left.
-        key(shown) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(CELL),
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp),
-            ) {
-                items(group.emojis) { emoji ->
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            // A group starts at its top, wherever the one before was left.
+            key(shown) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(CELL),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                ) {
+                    items(group.emojis) { emoji ->
+                        val toned = emoji in catalog.tones
+                        val tonesLabel = stringResource(R.string.emoji_tones)
+                        Box(
+                            Modifier
+                                .height(CELL)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onLongClickLabel = if (toned) tonesLabel else null,
+                                    onLongClick = if (toned) ({ toning = emoji }) else null,
+                                    onClick = { onPick(emoji) },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(emoji, fontFamily = OpenMoji, fontSize = 28.sp)
+                            // A corner mark: holding this one down offers its skin tones.
+                            if (toned) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp)
+                                        .size(4.dp)
+                                        .background(MaterialTheme.colorScheme.outline, CircleShape),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            toning?.let { emoji -> ToneChoice(emoji, catalog.tones[emoji].orEmpty(), onPick, onDismiss = { toning = null }) }
+        }
+    }
+}
+
+/** Over the grid, [emoji] and its skin tone [variants] to pick one from; a touch beside closes it. */
+@Composable
+private fun ToneChoice(emoji: String, variants: List<String>, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.padding(8.dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shadowElevation = 6.dp,
+        ) {
+            FlowRow(Modifier.padding(4.dp)) {
+                for (choice in listOf(emoji) + variants) {
                     Box(
                         Modifier
-                            .height(CELL)
+                            .size(CELL)
                             .clip(CircleShape)
-                            .clickable { onPick(emoji) },
+                            .clickable {
+                                onPick(choice)
+                                onDismiss()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(emoji, fontFamily = OpenMoji, fontSize = 28.sp)
+                        Text(choice, fontFamily = OpenMoji, fontSize = 28.sp)
                     }
                 }
             }

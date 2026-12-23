@@ -13,7 +13,13 @@ It writes:
   format 14, which is added here. The text shaper then drops the selector, so every ligature that
   spells one out is also given without it.
 - `app/src/main/assets/emoji.txt`: the emojis offered, a line per group, in OpenMoji's order.
-  Skin tone variants and OpenMoji's own additions, which no other app can show, are left out.
+  The last group holds what only OpenMoji has: its own emojis, which sit on private code points
+  that no other font draws, and the plain Unicode symbols it gave a picture to.
+- `app/src/main/assets/emoji_tones.txt`: for each emoji that comes in skin tones, a line with the
+  emoji and its variants.
+
+It also prints the symbols of that last group that `EmojiRuns.kt` must know by name, since
+nothing in their code point says they are pictures.
 
 OpenMoji is licensed CC BY-SA 4.0, and so is the font as changed here.
 """
@@ -29,6 +35,7 @@ from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 FONT = "OpenMoji-color-glyf_colr_0/OpenMoji-color-glyf_colr_0.ttf"
 GROUPS = ["smileys-emotion", "people-body", "animals-nature", "food-drink", "travel-places",
           "activities", "objects", "symbols", "flags"]
+EXTRAS = ["extras-openmoji", "extras-unicode"]
 AS_PICTURE, JOINER, KEYCAP = 0xFE0F, 0x200D, 0x20E3
 
 
@@ -72,16 +79,42 @@ def main(source, root):
     font.save(root + "/app/src/main/res/font/openmoji.ttf")
 
     data = json.load(open(source + "/openmoji.json", encoding="utf-8"))
+
+    def drawn(entry):
+        return all(ord(char) in cmap for char in entry["emoji"])
+
+    def ordered(entries):
+        # Sorting keeps the order of the file for the entries that have no rank.
+        return sorted(entries, key=lambda entry: entry["order"] if entry["order"] != "" else 10 ** 9)
+
     lines = []
     for group in GROUPS:
-        emojis = sorted((entry for entry in data if entry["group"] == group and not entry.get("skintone")),
-                        key=lambda entry: entry["order"] if entry["order"] != "" else 10 ** 9)
-        shown = [entry["emoji"] for entry in emojis
-                 if all(ord(char) in cmap for char in entry["emoji"])]
+        emojis = ordered(entry for entry in data if entry["group"] == group and not entry.get("skintone"))
+        shown = [entry["emoji"] for entry in emojis if drawn(entry)]
         lines.append(group + "\t" + " ".join(shown))
         print(group, len(shown), "of", len(emojis))
-    io.open(root + "/app/src/main/assets/emoji.txt", "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
+    # A hyphen is among them: left out, it is no picture to anyone typing one.
+    extras = [entry for group in EXTRAS for entry in data
+              if entry["group"] == group and drawn(entry) and ord(entry["emoji"][0]) >= 0x80]
+    lines.append("extras\t" + " ".join(entry["emoji"] for entry in extras))
+    print("extras", len(extras))
+    write(root + "/app/src/main/assets/emoji.txt", lines)
+
+    tones = {}
+    for entry in ordered(entry for entry in data if entry.get("skintone") and drawn(entry)):
+        tones.setdefault(entry["skintone_base_emoji"], []).append(entry["emoji"])
+    write(root + "/app/src/main/assets/emoji_tones.txt", [base + "\t" + " ".join(variants) for base, variants in tones.items()])
+    print("emojis with skin tones:", len(tones), "- variants:", sum(len(variants) for variants in tones.values()))
+
+    named = sorted({ord(entry["emoji"][0]) for entry in extras
+                    if 0x80 <= ord(entry["emoji"][0]) < 0xE000 and not 0x2600 <= ord(entry["emoji"][0]) <= 0x27BF
+                    and entry["emoji"][1:2] != chr(AS_PICTURE)})
+    print("for EmojiRuns.kt:", ", ".join("0x%04X" % point for point in named))
     print("ligatures added without the selector:", added, "- pairs declared:", len(bases))
+
+
+def write(path, lines):
+    io.open(path, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":
