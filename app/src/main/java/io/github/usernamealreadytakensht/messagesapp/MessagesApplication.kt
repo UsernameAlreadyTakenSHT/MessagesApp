@@ -10,6 +10,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
+import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Keys
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import io.github.usernamealreadytakensht.messagesapp.p2p.Signer
@@ -27,6 +28,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -190,6 +194,13 @@ class MessagesApplication : Application() {
             node.onEvent = ::note
             restoreContacts(node)
             restoreBlocked(node)
+            restoreRead(node)
+            scope.launch {
+                node.messages.collect { messages ->
+                    forgetReadMarks(messages)
+                    markRead()
+                }
+            }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             val store = MessageStore(this, databaseName(activeProfile))
             node.restoreMessages(store.load())
@@ -199,12 +210,77 @@ class MessagesApplication : Application() {
                 node.peers
                     .map { peers ->
                         peers.values.filter { it.isContact || it.isRequest }
-                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest) }
+                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname) }
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
             }
         }
+    }
+
+    /** How many of each peer's messages the user has seen, by peer id. */
+    private val readCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** The peers who wrote something the user has not seen yet. */
+    val unread: StateFlow<Set<String>> by lazy {
+        combine(node.messages, readCounts) { messages, read ->
+            messages.filter { (peerId, conversation) -> conversation.count { !it.outgoing } > (read[peerId] ?: 0) }.keys
+        }.stateIn(scope, SharingStarted.Eagerly, emptySet())
+    }
+
+    /** The peer whose conversation is on screen, if any: what arrives there is seen at once. */
+    @Volatile
+    private var reading: String? = null
+
+    fun setReading(peerId: String?) {
+        reading = peerId
+        markRead()
+    }
+
+    /** Counts as seen what the conversation on screen holds, if the app is on screen at all. */
+    private fun markRead() {
+        val peerId = reading ?: return
+        if (!isVisible) return
+        val count = node.messages.value[peerId].orEmpty().count { !it.outgoing }
+        if (readCounts.value[peerId] == count) return
+        readCounts.update { it + (peerId to count) }
+        saveRead()
+    }
+
+    /**
+     * Drops the marks of conversations that are gone or shorter than what was seen: one that is
+     * deleted and starts again must not pass for already read.
+     */
+    private fun forgetReadMarks(messages: Map<String, List<ChatMessage>>) {
+        val kept = readCounts.value.mapNotNull { (peerId, seen) ->
+            val conversation = messages[peerId] ?: return@mapNotNull null
+            peerId to minOf(seen, conversation.count { !it.outgoing })
+        }.toMap()
+        if (kept == readCounts.value) return
+        readCounts.value = kept
+        saveRead()
+    }
+
+    private fun restoreRead(node: P2pNode) {
+        val saved = prefs.getString(KEY_READ, null)
+        // Never recorded: this version is the first to keep track, all there is counts as seen.
+        val counts = HashMap<String, Int>()
+        if (saved == null) {
+            node.messages.value.forEach { (peerId, conversation) -> counts[peerId] = conversation.count { !it.outgoing } }
+        } else {
+            try {
+                val json = JSONObject(saved)
+                for (peerId in json.keys()) counts[peerId] = json.getInt(peerId)
+            } catch (e: JSONException) {
+                Log.w(TAG, "Unreadable read marks", e)
+            }
+        }
+        readCounts.value = counts
+        if (saved == null) saveRead()
+    }
+
+    private fun saveRead() {
+        prefs.edit().putString(KEY_READ, JSONObject(readCounts.value as Map<*, *>).toString()).apply()
     }
 
     private val _journal = MutableStateFlow<List<String>>(emptyList())
@@ -237,7 +313,7 @@ class MessagesApplication : Application() {
     val profileName: StateFlow<String> get() = _profileName.asStateFlow()
 
     /** What to offer as a name to someone who has not chosen one yet. */
-    val suggestedName: String get() = Build.MODEL.orEmpty().ifBlank { "Android" }
+    val suggestedName: String get() = RandomName.next()
 
     private val _port = MutableStateFlow<Int?>(null)
 
@@ -304,6 +380,7 @@ class MessagesApplication : Application() {
     /** The app is on screen: start everything, and arrange to go on once it no longer is. */
     fun onForeground() {
         isVisible = true
+        if (_hasProfile.value) markRead()
         applyStartAtBoot()
         if (!_hasProfile.value) return
         NodeService.clearMessages(this)
@@ -443,6 +520,7 @@ class MessagesApplication : Application() {
                         contact.optBoolean("verified"),
                         contact.optString("onion").ifBlank { null },
                     )
+                    node.setNickname(id, contact.optString("nickname").ifBlank { null })
                 }
             }
         } catch (e: JSONException) {
@@ -456,6 +534,7 @@ class MessagesApplication : Application() {
             json.put(
                 JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
                     .put("onion", contact.onion.orEmpty()).put("request", contact.request)
+                    .put("nickname", contact.nickname.orEmpty())
             )
         }
         prefs.edit().putString(KEY_CONTACTS, json.toString()).apply()
@@ -489,6 +568,7 @@ class MessagesApplication : Application() {
         val verified: Boolean,
         val onion: String?,
         val request: Boolean,
+        val nickname: String?,
     )
 
     private companion object {
@@ -511,6 +591,7 @@ class MessagesApplication : Application() {
         const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
         const val KEY_BLOCKED = "blocked"
+        const val KEY_READ = "read"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val JOURNAL_SIZE = 300

@@ -766,4 +766,23 @@ class P2pNodeTest {
             alice.messages.first { all -> all[bob.id].orEmpty().all { it.status == ChatMessage.Status.DELIVERED } }
         }
     }
+
+    @Test
+    fun `a nickname shows in place of the name a contact gives itself, and survives a new link`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        alice.setNickname(bob.id, "  Robert  ")
+        assertEquals("Robert", alice.peers.value[bob.id]!!.shownName)
+        assertEquals("Bob", alice.peers.value[bob.id]!!.name)
+
+        // Bob must have the link before he can close it.
+        bob.awaitState(alice.id, LinkState.CONNECTED)
+        bob.stop()
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        alice.connect(routeTo(bob))
+        assertEquals("Robert", alice.awaitState(bob.id, LinkState.CONNECTED).shownName)
+
+        alice.setNickname(bob.id, " ")
+        assertEquals("Bob", alice.peers.value[bob.id]!!.shownName)
+    }
 }

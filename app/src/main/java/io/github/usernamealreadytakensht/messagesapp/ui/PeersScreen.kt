@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,6 +98,7 @@ fun PeersScreen(
     val nearby by viewModel.nearby.collectAsState()
     val otherProfiles by viewModel.otherProfiles.collectAsState()
     val relayOnline by viewModel.relayOnline.collectAsState()
+    val unread by viewModel.unread.collectAsState()
 
     var dialog by rememberSaveable { mutableStateOf(Dialog.NONE) }
     var profileOpen by rememberSaveable { mutableStateOf(false) }
@@ -206,7 +209,7 @@ fun PeersScreen(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
                     itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
-                        PeerRow(peer, index, peers.size, tor == TorTransport.Status.ON, relayOnline, onClick = { viewModel.openChat(peer.id) })
+                        PeerRow(peer, peer.id in unread, index, peers.size, tor == TorTransport.Status.ON, relayOnline, onClick = { viewModel.openChat(peer.id) })
                     }
                 }
             }
@@ -225,6 +228,7 @@ fun PeersScreen(
             otherProfiles = otherProfiles,
             onSwitch = viewModel::switchProfile,
             onNew = viewModel::newProfile,
+            suggestName = viewModel::suggestName,
             onDelete = viewModel::deleteProfile,
             onDismiss = { profileOpen = false },
         )
@@ -308,14 +312,26 @@ private fun Searching(modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PeerRow(peer: PeerInfo, index: Int, count: Int, torOn: Boolean, relayOnline: Boolean, onClick: () -> Unit) {
+private fun PeerRow(peer: PeerInfo, unread: Boolean, index: Int, count: Int, torOn: Boolean, relayOnline: Boolean, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        leadingContent = { Avatar(peer.name, connected = peer.state == LinkState.CONNECTED) },
+        leadingContent = { Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED) },
         supportingContent = { Text(stateLabel(peer, torOn, relayOnline)) },
         trailingContent = {
-            if (peer.state == LinkState.CONNECTING) LoadingIndicator(Modifier.size(32.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (peer.state == LinkState.CONNECTING) LoadingIndicator(Modifier.size(32.dp))
+                // A dot and nothing else: neither how many messages wait nor what they say.
+                if (unread) {
+                    val label = stringResource(R.string.unread)
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                            .semantics { contentDescription = label }
+                    )
+                }
+            }
         },
     ) {
         PeerName(peer, MaterialTheme.typography.bodyLarge)
@@ -327,7 +343,7 @@ private fun PeerRow(peer: PeerInfo, index: Int, count: Int, torOn: Boolean, rela
 internal fun PeerName(peer: PeerInfo, style: TextStyle) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            peer.name,
+            peer.shownName,
             style = style,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

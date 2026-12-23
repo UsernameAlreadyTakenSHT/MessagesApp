@@ -1,6 +1,12 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -33,6 +39,9 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as MessagesApplication
 
     private var permissionMissing by mutableStateOf(false)
+
+    /** Whether Android lets the app run in the background without putting it to sleep. */
+    private var batteryUnrestricted by mutableStateOf(false)
 
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -78,6 +87,7 @@ class MainActivity : ComponentActivity() {
                         onRemove = { viewModel.removeContact(openPeer.id) },
                         onAccept = { viewModel.acceptRequest(openPeer.id) },
                         onBlock = { viewModel.block(openPeer.id) },
+                        onRename = { viewModel.setNickname(openPeer.id, it) },
                         onBack = viewModel::closeChat,
                     )
                 } else if (viewModel.optionsOpen) {
@@ -93,6 +103,8 @@ class MainActivity : ComponentActivity() {
                         onNearby = viewModel::setNearby,
                         startAtBoot = viewModel.startAtBoot.collectAsState().value,
                         onStartAtBoot = viewModel::setStartAtBoot,
+                        batteryUnrestricted = batteryUnrestricted,
+                        onAllowBattery = ::askBatteryExemption,
                         blocked = viewModel.blocked.collectAsState().value,
                         onUnblock = viewModel::unblock,
                         onBack = viewModel::closeOptions,
@@ -111,6 +123,26 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         permissionMissing = app.missingPermissions().isNotEmpty()
         app.onForeground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Read here too: Android's own question shows on top of this screen without stopping it.
+        batteryUnrestricted = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    }
+
+    /** Has Android ask whether the app may run in the background without restriction. */
+    @SuppressLint("BatteryLife")
+    private fun askBatteryExemption() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (_: ActivityNotFoundException) {
+            // No such question on this phone: the list where the user can do it by hand.
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
     }
 
     override fun onStop() {

@@ -58,6 +58,7 @@ fun ProfileSheet(
     otherProfiles: List<Profile>,
     onSwitch: (id: String) -> Unit,
     onNew: (name: String) -> Unit,
+    suggestName: () -> String,
     onDelete: (id: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -67,7 +68,7 @@ fun ProfileSheet(
     var deleting by remember { mutableStateOf<Profile?>(null) }
 
     if (creating) {
-        var newName by rememberSaveable { mutableStateOf("") }
+        var newName by rememberSaveable { mutableStateOf(suggestName()) }
         AlertDialog(
             onDismissRequest = { creating = false },
             title = { Text(stringResource(R.string.profile_new)) },

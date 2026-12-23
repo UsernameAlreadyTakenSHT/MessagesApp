@@ -111,4 +111,12 @@
     <string name="blocked_none">Nobody is blocked.</string>
     <string name="blocked_unblock">Unblock</string>
     <string name="new_request">New contact request</string>
+    <string name="unread">Unread messages</string>
+    <string name="contact_rename">Rename</string>
+    <string name="contact_rename_help">Only you see this name. Leave it empty to use the one they chose, %1$s.</string>
+    <string name="contact_own_name">Goes by %1$s</string>
+    <string name="options_battery">Battery</string>
+    <string name="battery_restricted">Android may put the app to sleep when the screen is off, and messages then arrive late. Allowing it to run without restriction avoids that, for a little more battery use.</string>
+    <string name="battery_allowed">The app is allowed to run in the background without restriction.</string>
+    <string name="battery_allow">Allow</string>
 </resources>

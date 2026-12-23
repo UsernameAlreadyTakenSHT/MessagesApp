@@ -50,6 +50,8 @@ fun OptionsScreen(
     onNearby: (Boolean) -> Unit,
     startAtBoot: Boolean,
     onStartAtBoot: (Boolean) -> Unit,
+    batteryUnrestricted: Boolean,
+    onAllowBattery: () -> Unit,
     blocked: List<Pair<String, String>>,
     onUnblock: (String) -> Unit,
     onBack: () -> Unit,
@@ -95,6 +97,18 @@ fun OptionsScreen(
                 startAtBoot,
                 onStartAtBoot,
             )
+
+            Section(stringResource(R.string.options_battery))
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(if (batteryUnrestricted) R.string.battery_allowed else R.string.battery_restricted),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!batteryUnrestricted) {
+                    FilledTonalButton(onClick = onAllowBattery) { Text(stringResource(R.string.battery_allow)) }
+                }
+            }
 
             Section(stringResource(R.string.options_nearby))
             Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)

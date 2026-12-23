@@ -39,7 +39,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val peers: StateFlow<List<PeerInfo>> = node.peers
         // Who asks comes first: an answer is expected.
-        .map { peers -> peers.values.sortedWith(compareBy({ !it.isRequest }, { it.name.lowercase() })) }
+        .map { peers -> peers.values.sortedWith(compareBy({ !it.isRequest }, { it.shownName.lowercase() })) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val messages: StateFlow<Map<String, List<ChatMessage>>> = node.messages
@@ -50,13 +50,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openChat(peerId: String) {
         openPeerId = peerId
+        app.setReading(peerId)
         // On the application's scope: a connection attempt outlives the screen that asked for it.
         app.scope.launch { node.connectTo(peerId) }
     }
 
     fun closeChat() {
         openPeerId = null
+        app.setReading(null)
     }
+
+    /** The peers with messages not seen yet. */
+    val unread: StateFlow<Set<String>> = app.unread
+
+    fun setNickname(peerId: String, nickname: String) = node.setNickname(peerId, nickname)
+
+    /** A name to offer for a new profile. */
+    fun suggestName(): String = app.suggestedName
 
     fun send(text: String) {
         val peerId = openPeerId ?: return
@@ -123,7 +133,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setVerified(peerId: String, verified: Boolean) = node.setVerified(peerId, verified)
 
     fun removeContact(peerId: String) {
-        if (openPeerId == peerId) openPeerId = null
+        if (openPeerId == peerId) closeChat()
         app.scope.launch { node.removeContact(peerId) }
     }
 
@@ -135,7 +145,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun acceptRequest(peerId: String) = node.acceptRequest(peerId)
 
     fun block(peerId: String) {
-        if (openPeerId == peerId) openPeerId = null
+        if (openPeerId == peerId) closeChat()
         app.scope.launch { node.block(peerId) }
     }
 

@@ -73,11 +73,12 @@ fun ChatScreen(
     onRemove: () -> Unit,
     onAccept: () -> Unit,
     onBlock: () -> Unit,
+    onRename: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
     if (contactOpen) {
-        ContactSheet(peer, onSetVerified, onRemove, onBlock, onDismiss = { contactOpen = false })
+        ContactSheet(peer, onSetVerified, onRemove, onBlock, onRename, onDismiss = { contactOpen = false })
     }
 
     Scaffold(
@@ -95,7 +96,7 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Avatar(peer.name, connected = peer.state == LinkState.CONNECTED)
+                        Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED)
                         Column {
                             PeerName(peer, MaterialTheme.typography.titleMedium)
                             Text(
@@ -157,7 +158,7 @@ fun ChatScreen(
             }
 
             // Someone who asked gets an answer first; writing comes after.
-            if (peer.isRequest) RequestBar(peer.name, onAccept, onBlock) else MessageInput(onSend)
+            if (peer.isRequest) RequestBar(peer.shownName, onAccept, onBlock) else MessageInput(onSend)
         }
     }
 }

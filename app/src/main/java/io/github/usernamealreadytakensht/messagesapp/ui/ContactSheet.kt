@@ -11,6 +11,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,8 +50,10 @@ fun ContactSheet(
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
     onBlock: () -> Unit,
+    onRename: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var renaming by rememberSaveable { mutableStateOf(false) }
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     var confirmingBlock by rememberSaveable { mutableStateOf(false) }
 
@@ -65,10 +70,21 @@ fun ContactSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Avatar(peer.name, connected = peer.state == LinkState.CONNECTED, modifier = Modifier.size(64.dp))
-                Column {
-                    Text(peer.name, style = MaterialTheme.typography.headlineMedium)
+                Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED, modifier = Modifier.size(64.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(peer.shownName, style = MaterialTheme.typography.headlineMedium)
+                    // Under a name of the user's choosing, the one the person goes by.
+                    if (peer.nickname != null) {
+                        Text(
+                            stringResource(R.string.contact_own_name, peer.name),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     VerifiedLabel(peer.isVerified)
+                }
+                IconButton(onClick = { renaming = true }) {
+                    Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.contact_rename))
                 }
             }
 
@@ -121,14 +137,42 @@ fun ContactSheet(
         }
     }
 
+    if (renaming) {
+        var typed by rememberSaveable { mutableStateOf(peer.nickname.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text(stringResource(R.string.contact_rename)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.contact_rename_help, peer.name))
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it.take(40) },
+                        singleLine = true,
+                        placeholder = { Text(peer.name) },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(typed)
+                    renaming = false
+                }) {
+                    Text(stringResource(R.string.save))
+                }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
     if (confirmingBlock) {
-        BlockDialog(peer.name, onBlock, onDismiss = { confirmingBlock = false })
+        BlockDialog(peer.shownName, onBlock, onDismiss = { confirmingBlock = false })
     }
 
     if (confirmingRemoval) {
         AlertDialog(
             onDismissRequest = { confirmingRemoval = false },
-            title = { Text(stringResource(R.string.contact_remove_title, peer.name)) },
+            title = { Text(stringResource(R.string.contact_remove_title, peer.shownName)) },
             text = { Text(stringResource(R.string.contact_remove_body)) },
             confirmButton = {
                 TextButton(

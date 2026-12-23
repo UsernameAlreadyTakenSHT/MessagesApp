@@ -27,6 +27,7 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *   a contact nor blocked. Kept until then, never dialed.
  * @property isVerified the user got this id from the person, not just from the network: the
  *   name shown really is theirs.
+ * @property nickname what the user chose to call it, in place of the name it gives itself.
  * @property onion where it says it can be reached through Tor, without the `.onion` suffix. Only
  *   a hint on where to dial: the handshake still decides who answered.
  */
@@ -40,7 +41,11 @@ data class PeerInfo(
     val isRequest: Boolean = false,
     val isVerified: Boolean = false,
     val onion: String? = null,
-)
+    val nickname: String? = null,
+) {
+    /** The name to show: the user's own for this peer if there is one, else the peer's. */
+    val shownName: String get() = nickname ?: name
+}
 
 data class ChatMessage(
     val id: String,

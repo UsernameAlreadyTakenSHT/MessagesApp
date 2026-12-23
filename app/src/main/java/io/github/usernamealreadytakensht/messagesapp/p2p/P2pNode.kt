@@ -293,7 +293,7 @@ class P2pNode(
      */
     suspend fun block(id: String) {
         if (id == this.id) return
-        val name = _peers.value[id]?.name ?: id.take(8)
+        val name = _peers.value[id]?.shownName ?: id.take(8)
         note("Blocked $name (${id.take(6)})")
         // Under the lock, so that a link being set up at this very moment is refused or closed.
         lock.withLock {
@@ -344,6 +344,15 @@ class P2pNode(
 
     private fun hasUnsent(peerId: String) =
         _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED }
+
+    /** Calls the peer [id] by a name of the user's choosing; null or blank goes back to its own. */
+    fun setNickname(id: String, nickname: String?) {
+        val clean = nickname?.trim()?.take(MAX_NICKNAME_LENGTH)?.ifEmpty { null }
+        _peers.update { peers ->
+            val known = peers[id] ?: return@update peers
+            peers + (id to known.copy(nickname = clean))
+        }
+    }
 
     /** Records whether the user vouches for the peer [id], see [PeerInfo.isVerified]. */
     fun setVerified(id: String, verified: Boolean) {
@@ -808,5 +817,6 @@ class P2pNode(
         /** How many messages a stranger can leave before being answered, and how long each. */
         const val MAX_REQUEST_MESSAGES = 20
         const val MAX_REQUEST_TEXT = 2_000
+        const val MAX_NICKNAME_LENGTH = 40
     }
 }
