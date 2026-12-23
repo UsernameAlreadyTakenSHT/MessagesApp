@@ -245,14 +245,18 @@ internal class SymmetricState(protocolName: String) {
  *
  * [prologue] is what both sides must agree on beforehand, here the name and version of the
  * protocol built on top: with different prologues the handshake fails. [fixedEphemeral] makes
- * the handshake repeatable, for testing against published vectors only.
+ * the handshake repeatable, for testing against published vectors only: it is out of reach of
+ * the rest of the app, since a one-time key used twice would give the session keys away.
  */
-class NoiseHandshake(
+class NoiseHandshake internal constructor(
     private val initiator: Boolean,
     prologue: ByteArray,
     private val s: NoiseKeyPair,
-    private val fixedEphemeral: NoiseKeyPair? = null,
+    private val fixedEphemeral: NoiseKeyPair?,
 ) {
+    /** A handshake with a fresh one-time key, as every real one must have (section 14). */
+    constructor(initiator: Boolean, prologue: ByteArray, s: NoiseKeyPair) : this(initiator, prologue, s, null)
+
     private val symmetric = SymmetricState(Noise.PROTOCOL_NAME)
     private var e: NoiseKeyPair? = null
     private var re: ByteArray? = null
