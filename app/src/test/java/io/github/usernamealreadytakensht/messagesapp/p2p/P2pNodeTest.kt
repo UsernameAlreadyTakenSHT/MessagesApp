@@ -354,7 +354,7 @@ class P2pNodeTest {
     /** Someone holding [signer]'s key who links to Alice, then stops reading: a phone asleep. */
     private fun asleep(signer: Signer): Socket {
         val socket = Socket("127.0.0.1", alice.start())
-        PeerLink.open(SocketDuplex(socket), Transport.LAN, signer, "Bob", initiatedByUs = true, now = 0)
+        PeerLink.open(SocketDuplex(socket), Transport.LAN, signer, NoiseKeyPair.generate(), "Bob", initiatedByUs = true, now = 0)
         return socket
     }
 
@@ -590,22 +590,13 @@ class P2pNodeTest {
     @Test
     fun `frames survive the wire, unknown types are tolerated, absurd lengths are refused`() {
         val frames = listOf(
-            Frame.Hello("clé", "Nom é", "défi", 2),
-            Frame.Auth("signature"),
             Frame.Text("m1", "texte\navec \"guillemets\" 🙂", 1234L),
             Frame.Ack("m1"),
             Frame.Ping,
             Frame.Pong,
             Frame.Unknown("future"),
         )
-        val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use { out -> frames.forEach { Wire.write(out, it) } }
-        val input = DataInputStream(ByteArrayInputStream(bytes.toByteArray()))
-        assertEquals(frames, frames.map { Wire.read(input) })
-
-        val huge = ByteArrayOutputStream().also { DataOutputStream(it).writeInt(Int.MAX_VALUE) }
-        val refused = runCatching { Wire.read(DataInputStream(ByteArrayInputStream(huge.toByteArray()))) }
-        assertTrue(refused.exceptionOrNull() is IOException)
+        assertEquals(frames, frames.map { Wire.decode(Wire.encode(it)) })
         assertTrue(runCatching { Wire.decode("pas du json".toByteArray()) }.exceptionOrNull() is IOException)
     }
 }

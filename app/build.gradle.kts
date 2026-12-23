@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.usernamealreadytakensht.messagesapp"
         minSdk = 29
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.1.5"
+        versionCode = 7
+        versionName = "0.1.6"
     }
 
     compileOptions {
@@ -41,6 +41,8 @@ dependencies {
     implementation(libs.zxing.embedded)
     // Tor, to reach contacts across the Internet without a server of our own.
     implementation(libs.tor.android)
+    // X25519 and ChaCha20-Poly1305, for the encryption of links (Noise).
+    implementation(libs.bouncycastle)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

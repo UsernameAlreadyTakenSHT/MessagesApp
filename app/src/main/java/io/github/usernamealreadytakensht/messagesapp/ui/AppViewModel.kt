@@ -85,6 +85,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNearby(on: Boolean) = app.setNearby(on)
 
+    val startAtBoot: StateFlow<Boolean> = app.startAtBoot
+
+    fun setStartAtBoot(on: Boolean) = app.setStartAtBoot(on)
+
     /** Whether the options page is on screen. */
     var optionsOpen by mutableStateOf(false)
         private set

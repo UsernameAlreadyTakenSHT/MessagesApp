@@ -37,6 +37,12 @@ class P2pNode(
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * This device's Noise static key. It lives as long as the process and is never stored:
+     * what vouches for it is the identity key, which signs it anew in every handshake.
+     */
+    private val noiseStatic = NoiseKeyPair.generate()
+
     /** This device's id, derived from its public key. */
     val id: String = Keys.fingerprint(signer.publicKey)
 
@@ -290,7 +296,7 @@ class P2pNode(
 
     /** Dials [route] and returns the id of the peer that answered and proved its identity. */
     @Throws(IOException::class)
-    suspend fun connect(route: Route): String {
+    suspend fun connect(route: Route, expected: String? = null): String {
         val duplex = try {
             route.dial()
         } catch (e: CancellationException) {
@@ -299,7 +305,7 @@ class P2pNode(
             throw e as? IOException ?: IOException(e)
         }
         val link = try {
-            handshake(duplex, route.transport, initiatedByUs = true)
+            handshake(duplex, route.transport, initiatedByUs = true, expected)
         } catch (e: IOException) {
             duplex.close()
             throw e
@@ -354,8 +360,7 @@ class P2pNode(
             for (route in routes) {
                 note("Dialing ${label(peerId)} by ${describe(route)}")
                 try {
-                    val answered = connect(route)
-                    if (answered != peerId) note("${describe(route)} led to someone else (${answered.take(6)})")
+                    connect(route, expected = peerId)
                 } catch (e: IOException) {
                     note("${describe(route)} to ${label(peerId)} failed: ${e.message ?: e.javaClass.simpleName}")
                 }
@@ -442,7 +447,12 @@ class P2pNode(
     private suspend fun linkFor(peerId: String): PeerLink? = lock.withLock { links[peerId] }
 
     /** Runs the handshake, giving up if the other side stalls. */
-    private suspend fun handshake(duplex: Duplex, transport: Transport, initiatedByUs: Boolean): PeerLink =
+    private suspend fun handshake(
+        duplex: Duplex,
+        transport: Transport,
+        initiatedByUs: Boolean,
+        expected: String? = null,
+    ): PeerLink =
         withContext(Dispatchers.IO) {
             // Closing the stream is what unblocks a read that would otherwise wait forever.
             val watchdog = scope.launch {
@@ -450,7 +460,7 @@ class P2pNode(
                 duplex.close()
             }
             try {
-                PeerLink.open(duplex, transport, signer, name, initiatedByUs, now())
+                PeerLink.open(duplex, transport, signer, noiseStatic, name, initiatedByUs, now(), expected)
             } finally {
                 watchdog.cancel()
             }

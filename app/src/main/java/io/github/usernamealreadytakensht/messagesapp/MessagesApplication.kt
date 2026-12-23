@@ -144,6 +144,44 @@ class MessagesApplication : Application() {
         appPrefs.edit().putBoolean(KEY_NEARBY, on).commit()
         restart()
     }
+
+    private val _startAtBoot by lazy { MutableStateFlow(appPrefs.getBoolean(KEY_START_AT_BOOT, false)) }
+
+    /** Whether the app starts by itself once the phone has been turned on and unlocked. */
+    val startAtBoot: StateFlow<Boolean> get() = _startAtBoot.asStateFlow()
+
+    fun setStartAtBoot(on: Boolean) {
+        appPrefs.edit().putBoolean(KEY_START_AT_BOOT, on).apply()
+        _startAtBoot.value = on
+        applyStartAtBoot()
+    }
+
+    /**
+     * Makes Android's side agree with the option: off, the app is not even woken when the
+     * phone starts. Done again each time the app is opened, in case Android lost it.
+     */
+    private fun applyStartAtBoot() {
+        val wanted =
+            if (_startAtBoot.value) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        val receiver = ComponentName(this, BootReceiver::class.java)
+        try {
+            if (packageManager.getComponentEnabledSetting(receiver) != wanted) {
+                packageManager.setComponentEnabledSetting(receiver, wanted, PackageManager.DONT_KILL_APP)
+            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Cannot set whether to start with the phone", e)
+        }
+    }
+
+    /** The phone was just turned on: go on the air behind the notification, if asked to. */
+    fun onBoot() {
+        if (!_startAtBoot.value || !_hasProfile.value) return
+        note("Started with the phone")
+        NodeService.start(this)
+        startTransports()
+    }
+
     private val signer: Signer by lazy { loadOrCreateIdentityKey() }
 
     val node: P2pNode by lazy {
@@ -262,6 +300,7 @@ class MessagesApplication : Application() {
     /** The app is on screen: start everything, and arrange to go on once it no longer is. */
     fun onForeground() {
         isVisible = true
+        applyStartAtBoot()
         if (!_hasProfile.value) return
         NodeService.clearMessages(this)
         NodeService.start(this)
@@ -422,6 +461,7 @@ class MessagesApplication : Application() {
         const val KEY_ACTIVE = "active"
         const val KEY_PROFILES = "profiles"
         const val KEY_NEARBY = "nearby"
+        const val KEY_START_AT_BOOT = "start_at_boot"
 
         /** The profile of an install that never had another: its storage keeps the old names. */
         const val FIRST_PROFILE = "default"

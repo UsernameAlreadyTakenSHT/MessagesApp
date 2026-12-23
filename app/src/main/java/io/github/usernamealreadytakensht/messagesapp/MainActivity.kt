@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
                         journal = viewModel.journal.collectAsState().value,
                         nearby = viewModel.nearby.collectAsState().value,
                         onNearby = viewModel::setNearby,
+                        startAtBoot = viewModel.startAtBoot.collectAsState().value,
+                        onStartAtBoot = viewModel::setStartAtBoot,
                         onBack = viewModel::closeOptions,
                     )
                 } else {

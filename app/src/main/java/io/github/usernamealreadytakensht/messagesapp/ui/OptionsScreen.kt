@@ -47,6 +47,8 @@ fun OptionsScreen(
     journal: List<String>,
     nearby: Boolean,
     onNearby: (Boolean) -> Unit,
+    startAtBoot: Boolean,
+    onStartAtBoot: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -83,24 +85,16 @@ fun OptionsScreen(
                 )
             }
 
+            Section(stringResource(R.string.options_startup))
+            Toggle(
+                stringResource(R.string.start_at_boot_title),
+                stringResource(R.string.start_at_boot_help),
+                startAtBoot,
+                onStartAtBoot,
+            )
+
             Section(stringResource(R.string.options_nearby))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .toggleable(value = nearby, role = Role.Switch, onValueChange = onNearby)
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text(stringResource(R.string.nearby_title), style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        stringResource(R.string.nearby_help),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = nearby, onCheckedChange = null)
-            }
+            Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
 
             // Only for someone who refused a permission: nothing to say otherwise.
             if (permissionMissing) {
@@ -178,5 +172,22 @@ private fun Choice(title: String, detail: String, selected: Boolean, onSelect: (
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, help: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(help, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
