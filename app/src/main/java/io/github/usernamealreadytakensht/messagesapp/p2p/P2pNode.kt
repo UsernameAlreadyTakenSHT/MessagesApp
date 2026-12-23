@@ -9,6 +9,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -16,6 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ServerSocket
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -150,6 +154,180 @@ class P2pNode(
                 if (unconfirmed) message.copy(status = ChatMessage.Status.FAILED) else message
             }
         }
+        // What ran out of time while the app was closed is gone before anyone looks.
+        expire()
+    }
+
+    private val _retention = MutableStateFlow(Retention())
+
+    /** Told that what is kept changed in a way [_retention] does not show: time to look again. */
+    private val lookAgain = MutableStateFlow(0)
+
+    /**
+     * What this device keeps of its conversations, see [Retention]: of all those that have no
+     * rule of their own. Applied at once, and as time passes.
+     */
+    fun setRetention(retention: Retention) {
+        _retention.value = retention
+        expire()
+    }
+
+    /** What this device keeps of the conversation with [peerId] alone, or null for what the others keep. */
+    fun setRetention(peerId: String, retention: Retention?) {
+        _peers.update { peers ->
+            val known = peers[peerId] ?: return@update peers
+            if (known.retention == retention) peers else peers + (peerId to known.copy(retention = retention))
+        }
+        lookAgain.update { it + 1 }
+        expire()
+    }
+
+    /**
+     * How long messages stay in a conversation that starts, see [PeerInfo.timer], until one of
+     * the two chooses otherwise; null for no limit. Conversations already there keep their own.
+     */
+    @Volatile
+    var defaultTimer: MessageTimer? = null
+
+    /** A new contact: unless a choice was already made, by them or here, the usual one applies. */
+    private fun startTimer(peerId: String) {
+        val timer = defaultTimer ?: return
+        if (_peers.value[peerId]?.timerSetAt != 0L) return
+        setTimer(peerId, timer)
+    }
+
+    /**
+     * Chooses how long the messages exchanged with the contact [peerId] stay from now on, null
+     * for as long as anyone likes, and tells it: at once over an open link, else when one next
+     * opens. What was already written keeps the time it was written with.
+     */
+    fun setTimer(peerId: String, timer: MessageTimer?) {
+        var changed = false
+        _peers.update { peers ->
+            changed = false
+            val known = peers[peerId] ?: return@update peers
+            if (!known.isContact || known.timer == timer) return@update peers
+            changed = true
+            // Later than the choice it replaces, whatever this device's clock says.
+            peers + (peerId to known.copy(timer = timer, timerSetAt = maxOf(now(), known.timerSetAt + 1)))
+        }
+        if (!changed) return
+        note("Messages with ${label(peerId)} ${describe(timer)}")
+        scope.launch { linkFor(peerId)?.let { sendTimer(it) } }
+    }
+
+    /** Puts back, from a previous run, what [setTimer] or the contact itself chose. */
+    fun restoreTimer(peerId: String, timer: MessageTimer?, setAt: Long) {
+        _peers.update { peers ->
+            val known = peers[peerId] ?: return@update peers
+            peers + (peerId to known.copy(timer = timer, timerSetAt = setAt.coerceIn(0, MAX_TIMER_SET_AT)))
+        }
+    }
+
+    private fun describe(timer: MessageTimer?) = when {
+        timer == null -> "stay from now on"
+        timer.afterSeen -> "go ${timer.ms / 1000} s after they are seen, from now on"
+        else -> "go ${timer.ms / 1000} s after they are sent, from now on"
+    }
+
+    /** Tells the contact at the other end of [link] how long messages stay, if that was ever chosen. */
+    private suspend fun sendTimer(link: PeerLink) {
+        val peer = _peers.value[link.remote.id] ?: return
+        if (!peer.isContact || peer.timerSetAt == 0L) return
+        try {
+            link.send(Frame.Timer(peer.timer, peer.timerSetAt))
+        } catch (_: IOException) {
+        }
+    }
+
+    /**
+     * Takes over the choice the peer made, unless one made here is the later of the two. Someone
+     * who only asked can make one too: it is theirs to propose, and only matters once the user
+     * says yes and writes back.
+     */
+    private fun adoptTimer(peerId: String, frame: Frame.Timer) {
+        var adopted = false
+        val setAt = frame.setAt.coerceIn(0, MAX_TIMER_SET_AT)
+        _peers.update { peers ->
+            adopted = false
+            val known = peers[peerId] ?: return@update peers
+            if (setAt <= known.timerSetAt) return@update peers
+            adopted = known.timer != frame.timer
+            peers + (peerId to known.copy(timer = frame.timer, timerSetAt = setAt))
+        }
+        if (adopted) note("${label(peerId)} chose: messages ${describe(frame.timer)}")
+    }
+
+    /**
+     * The user saw the conversation with [peerId]: nothing in it is waiting to be seen any more,
+     * and the messages that go some time after being seen start counting.
+     */
+    fun markSeen(peerId: String) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            if (conversation.all { it.seen }) return@update all
+            val time = now()
+            all + (peerId to conversation.map { message ->
+                if (message.seen) return@map message
+                val counted = message.timer?.takeIf { it.afterSeen }?.let { time + it.ms }
+                message.copy(seen = true, expiresAt = message.expiresAt ?: counted)
+            })
+        }
+    }
+
+    /**
+     * Deletes what ran out of time, and what [Retention] no longer keeps. Runs by itself when
+     * something is due; safe to call at any time, such as before conversations are shown.
+     *
+     * A message still on its way is left alone: it is not history yet, and its time has not
+     * started for good.
+     */
+    fun expire() {
+        // Messages that went here once seen, whose writer still holds a copy with no clock on it.
+        val owed = HashMap<String, List<Deletion>>()
+        _messages.update { all ->
+            owed.clear()
+            val time = now()
+            val peers = _peers.value
+            var changed = false
+            val next = all.mapValues { (peerId, conversation) ->
+                val keep = peers[peerId]?.retention ?: _retention.value
+                // Most conversations, most of the time: nothing that time could take.
+                if (keep == KEEP_ALL && conversation.none { it.expiresAt != null }) return@mapValues conversation
+                val settled = conversation.filterNot { it.isOnItsWay }
+                // These very messages, not ones that read the same: telling them apart costs nothing.
+                val gone = Collections.newSetFromMap(IdentityHashMap<ChatMessage, Boolean>())
+                settled.filterTo(gone) { message -> message.expiresAt?.let { it <= time } == true }
+                gone.filter { !it.outgoing && it.timer?.afterSeen == true }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { seen -> owed[peerId] = seen.map { Deletion(it.id, outgoing = false) } }
+                keep.maxAgeMs?.let { age -> settled.filterTo(gone) { it.timestamp < time - age } }
+                keep.maxCount?.let { count ->
+                    val left = settled.filterNot { it in gone }
+                    gone += left.take((left.size - count).coerceAtLeast(0))
+                }
+                if (gone.isEmpty()) return@mapValues conversation
+                changed = true
+                conversation.filterNot { it in gone }
+            }
+            if (changed) next else all
+        }
+        for ((peerId, deletions) in owed) owe(peerId, deletions)
+    }
+
+    /** When [expire] next has something to do, if time alone brings that. */
+    private fun nextDeadline(): Long? {
+        val peers = _peers.value
+        var next: Long? = null
+        for ((peerId, conversation) in _messages.value) {
+            val age = (peers[peerId]?.retention ?: _retention.value).maxAgeMs
+            for (message in conversation) {
+                if (message.isOnItsWay) continue
+                val due = listOfNotNull(message.expiresAt, age?.let { message.timestamp + it }).minOrNull() ?: continue
+                if (next == null || due < next) next = due
+            }
+        }
+        return next
     }
 
     /**
@@ -279,8 +457,10 @@ class P2pNode(
         val asked = invite?.takeIf(Onion::isValid)
         // Adding someone by hand says it all: no longer blocked, no longer waiting for an answer.
         _blocked.update { it - id }
+        var fresh = false
         _peers.update { peers ->
             val known = peers[id]
+            fresh = known?.isContact != true
             peers + (id to (known?.copy(
                 isContact = true,
                 isRequest = false,
@@ -289,6 +469,7 @@ class P2pNode(
                 invite = asked ?: known.invite,
             ) ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified, onion = address, invite = asked)))
         }
+        if (fresh) startTimer(id)
     }
 
     /** Puts back, from a previous run, a request the user has not answered yet. */
@@ -318,6 +499,7 @@ class P2pNode(
         }
         if (!accepted) return
         note("Accepted the request of ${label(id)}")
+        startTimer(id)
         scope.launch {
             val link = linkFor(id)
             if (link == null) {
@@ -325,6 +507,7 @@ class P2pNode(
             } else {
                 // What a contact is told when a link opens, and this one was not yet.
                 sendAddress(link)
+                sendTimer(link)
             }
         }
     }
@@ -543,6 +726,7 @@ class P2pNode(
             timestamp = now(),
             outgoing = true,
             status = ChatMessage.Status.SENDING,
+            timer = _peers.value[peerId]?.timer,
         ))
         return true
     }
@@ -556,13 +740,17 @@ class P2pNode(
      * runs something else, to forget what it already received.
      */
     fun deleteMessage(peerId: String, msgId: String, outgoing: Boolean) {
-        if (!remove(peerId, msgId, outgoing)) return
+        if (remove(peerId, msgId, outgoing)) owe(peerId, listOf(Deletion(msgId, outgoing)))
+    }
+
+    /** Has [peerId] told, as soon as it can be, that [deletions] were made here. */
+    private fun owe(peerId: String, deletions: List<Deletion>) {
         // Someone who only asked to be a contact is told nothing, this included.
         if (_peers.value[peerId]?.isContact != true) return
         _deletions.update { all ->
-            val deletion = Deletion(msgId, outgoing)
             val pending = all[peerId].orEmpty()
-            if (deletion in pending) all else all + (peerId to (pending + deletion).takeLast(MAX_PENDING_DELETIONS))
+            val added = deletions.filterNot { it in pending }
+            if (added.isEmpty()) all else all + (peerId to (pending + added).takeLast(MAX_PENDING_DELETIONS))
         }
         scope.launch { flush(peerId, connect = true) }
     }
@@ -613,7 +801,7 @@ class P2pNode(
                 // Deleted while it waited: it does not leave.
                 if (_messages.value[peerId].orEmpty().none { it.outgoing && it.id == message.id }) continue
                 val sent = try {
-                    link.send(Frame.Text(message.id, message.text, message.timestamp))
+                    link.send(Frame.Text(message.id, message.text, message.timestamp, message.timer))
                     true
                 } catch (_: IOException) {
                     false
@@ -690,6 +878,8 @@ class P2pNode(
     private suspend fun adopt(link: PeerLink, dialed: Route?) {
         val peerId = link.remote.id
         var replaced: PeerLink? = null
+        // Whether this link is what made a contact of the peer: someone dialed without being added first.
+        var fresh = false
         val kept = lock.withLock {
             if (peerId in _blocked.value) {
                 note("Refused ${link.remote.name} (${peerId.take(6)}): blocked")
@@ -724,6 +914,7 @@ class P2pNode(
                 // A contact is someone this device reached out to, or said yes to. Anyone can
                 // dial in and prove an identity: that alone only makes a request.
                 val contact = known?.isContact == true || (link.initiatedByUs && known?.isRequest != true)
+                fresh = contact && known?.isContact != true
                 peers + (peerId to (known ?: PeerInfo(peerId, link.remote.name)).copy(
                     name = link.remote.name,
                     state = LinkState.CONNECTED,
@@ -748,8 +939,10 @@ class P2pNode(
             note("${label(peerId)} asks to be a contact")
             return
         }
+        if (fresh) startTimer(peerId)
         scope.launch {
             sendAddress(link)
+            sendTimer(link)
             resendFailed(link)
         }
     }
@@ -781,6 +974,7 @@ class P2pNode(
                     }
 
                     is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
+                    is Frame.Timer -> adoptTimer(peerId, frame)
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
                 }
@@ -871,6 +1065,10 @@ class P2pNode(
                 status = ChatMessage.Status.RECEIVED,
                 // A frame only ever arrives over a link, and every link is encrypted.
                 encrypted = true,
+                timer = frame.timer,
+                // Counted from its arrival, by this device's clock alone; or from when it is seen.
+                expiresAt = frame.timer?.takeIf { !it.afterSeen }?.let { latest + it.ms },
+                seen = false,
             ))
         }
         return kept
@@ -891,9 +1089,19 @@ class P2pNode(
 
                     else -> message.status == ChatMessage.Status.SENDING
                 }
+                if (!canAdvance) return@map message
+                // Its time runs from when it left, and anew if it has to leave again. One that
+                // goes after being seen has no time here: the peer says when it went.
+                val timer = message.timer?.takeIf { !it.afterSeen }
+                val expiresAt = when {
+                    timer == null -> message.expiresAt
+                    status == ChatMessage.Status.SENT -> now() + timer.ms
+                    status == ChatMessage.Status.DELIVERED -> message.expiresAt ?: (now() + timer.ms)
+                    else -> message.expiresAt
+                }
                 // Sent or confirmed: it went over a link, hence encrypted. A message from
                 // before encryption stays marked as such, even if it is sent again.
-                if (canAdvance) message.copy(status = status, encrypted = message.encrypted?.let { true }) else message
+                message.copy(status = status, encrypted = message.encrypted?.let { true }, expiresAt = expiresAt)
             })
         }
     }
@@ -911,6 +1119,20 @@ class P2pNode(
         _peers.update { peers ->
             val known = peers[peerId] ?: return@update peers
             peers + (peerId to known.copy(state = state))
+        }
+    }
+
+    init {
+        // Last, once everything above exists. What is due goes when it is due: looked at
+        // whenever something changes, then again when time alone brings the next one.
+        scope.launch {
+            combine(_messages, _retention, lookAgain) { _, _, _ -> }.collectLatest {
+                while (true) {
+                    expire()
+                    val next = nextDeadline() ?: break
+                    delay((next - now()).coerceIn(SWEEP_MIN_MS, SWEEP_MAX_MS))
+                }
+            }
         }
     }
 
@@ -935,5 +1157,14 @@ class P2pNode(
 
         /** How many deletions can wait for a peer that stays out of reach; the oldest go first. */
         const val MAX_PENDING_DELETIONS = 500
+
+        /** A peer's word on when a timer was chosen is taken up to here: room is left to choose after it. */
+        private const val MAX_TIMER_SET_AT = Long.MAX_VALUE / 2
+
+        private val KEEP_ALL = Retention()
+
+        /** Between two looks at what is due: not in a loop, and not so far apart that a clock set forward goes unnoticed. */
+        private const val SWEEP_MIN_MS = 200L
+        private const val SWEEP_MAX_MS = 60_000L
     }
 }

@@ -11,6 +11,8 @@ import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
 import io.github.usernamealreadytakensht.messagesapp.Profile
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
@@ -75,6 +77,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Filed right here, in the order typed: two messages in a row must not swap places.
         node.post(peerId, trimmed)
     }
+
+    /** How long the messages exchanged with a contact stay, for both; null for no limit. */
+    fun setTimer(peerId: String, timer: MessageTimer?) = node.setTimer(peerId, timer)
+
+    /** What this device keeps of its conversations, see [MessagesApplication.retention]. */
+    val retention: StateFlow<Retention> = app.retention
+
+    fun setRetention(retention: Retention) = app.setRetention(retention)
+
+    /** What this device keeps of one conversation, or null for what it keeps of the others. */
+    fun setRetention(peerId: String, retention: Retention?) = node.setRetention(peerId, retention)
+
+    /** How long messages stay in the conversations that start from now on. */
+    val defaultTimer: StateFlow<MessageTimer?> = app.defaultTimer
+
+    fun setDefaultTimer(timer: MessageTimer?) = app.setDefaultTimer(timer)
 
     /** Deletes a message of the open conversation, for both sides. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)

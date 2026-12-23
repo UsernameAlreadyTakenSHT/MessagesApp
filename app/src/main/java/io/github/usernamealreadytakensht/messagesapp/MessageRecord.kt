@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -18,6 +19,9 @@ internal object MessageRecord {
             .put("t", message.timestamp)
             .put("s", message.status.name)
         message.encrypted?.let { json.put("e", it) }
+        message.timer?.let { json.put("l", it.ms).put("a", it.afterSeen) }
+        message.expiresAt?.let { json.put("d", it) }
+        if (!message.seen) json.put("r", false)
         return json.toString()
     }
 
@@ -32,6 +36,10 @@ internal object MessageRecord {
             outgoing = json.getBoolean("o"),
             status = ChatMessage.Status.valueOf(json.getString("s")),
             encrypted = if (json.has("e")) json.getBoolean("e") else null,
+            timer = if (json.has("l")) MessageTimer(json.getLong("l"), json.optBoolean("a")) else null,
+            expiresAt = if (json.has("d")) json.getLong("d") else null,
+            // Not said of a message from before this was kept: those count as seen.
+            seen = json.optBoolean("r", true),
         )
     }
 }

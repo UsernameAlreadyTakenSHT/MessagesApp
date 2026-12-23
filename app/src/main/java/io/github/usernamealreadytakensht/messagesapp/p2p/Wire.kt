@@ -6,7 +6,8 @@ import java.io.IOException
 
 /** What two peers say to each other. New features add new frames; unknown ones are ignored. */
 sealed interface Frame {
-    data class Text(val msgId: String, val text: String, val timestamp: Long) : Frame
+    /** A message. With a [timer], one that both sides delete in time, see [MessageTimer]. */
+    data class Text(val msgId: String, val text: String, val timestamp: Long, val timer: MessageTimer? = null) : Frame
 
     /** The peer received the message [msgId]. */
     data class Ack(val msgId: String) : Frame
@@ -26,6 +27,12 @@ sealed interface Frame {
      * is the address of its link and QR code, there for whoever it gave them to.
      */
     data class Address(val onion: String?, val invite: String? = null) : Frame
+
+    /**
+     * How long the messages of this conversation stay from now on, see [PeerInfo.timer]; null
+     * for no limit. [setAt] is when it was chosen: of two choices, the later one stands.
+     */
+    data class Timer(val timer: MessageTimer?, val setAt: Long) : Frame
 
     data object Ping : Frame
 
@@ -52,8 +59,12 @@ object Wire {
     fun encode(frame: Frame): ByteArray {
         val json = JSONObject()
         when (frame) {
-            is Frame.Text -> json.put("t", "text").put("id", frame.msgId).put("text", frame.text)
-                .put("ts", frame.timestamp)
+            is Frame.Text -> {
+                json.put("t", "text").put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+                frame.timer?.let { json.put("ttl", it.ms).put("seen", it.afterSeen) }
+            }
+            is Frame.Timer -> json.put("t", "timer").put("ttl", frame.timer?.ms ?: 0)
+                .put("seen", frame.timer?.afterSeen == true).put("at", frame.setAt)
 
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
@@ -71,7 +82,8 @@ object Wire {
         try {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             return when (val type = json.getString("t")) {
-                "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"))
+                "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"), timer(json))
+                "timer" -> Frame.Timer(timer(json), json.getLong("at"))
                 "ack" -> Frame.Ack(json.getString("id"))
                 "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
                 "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
@@ -84,4 +96,7 @@ object Wire {
             throw IOException("Malformed frame", e)
         }
     }
+
+    /** The timer a frame carries, brought within what is accepted; null when it has none. */
+    private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optBoolean("seen"))
 }

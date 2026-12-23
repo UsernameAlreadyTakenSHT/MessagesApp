@@ -40,7 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 
 /** Who a contact is: the id to compare with theirs, whether the user vouches for it, and the way out. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -51,6 +53,9 @@ fun ContactSheet(
     onRemove: () -> Unit,
     onBlock: () -> Unit,
     onRename: (String) -> Unit,
+    onSetTimer: (MessageTimer?) -> Unit,
+    usualRetention: Retention,
+    onSetRetention: (Retention?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var renaming by rememberSaveable { mutableStateOf(false) }
@@ -103,6 +108,11 @@ fun ContactSheet(
                 }
             }
 
+            // Someone who only asked is told nothing, and so cannot be told how long messages stay.
+            if (peer.isContact) {
+                TimerCard(peer.shownName, peer.timer, onSetTimer)
+                KeepCard(peer.retention, usualRetention, onSetRetention)
+            }
             if (peer.isVerified) {
                 FilledTonalButton(
                     onClick = { onSetVerified(false) },

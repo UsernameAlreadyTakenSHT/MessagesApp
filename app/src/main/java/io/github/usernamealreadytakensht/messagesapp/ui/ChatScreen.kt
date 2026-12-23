@@ -74,7 +74,9 @@ import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import java.text.DateFormat
 import java.util.Date
 
@@ -92,11 +94,17 @@ fun ChatScreen(
     onAccept: () -> Unit,
     onBlock: () -> Unit,
     onRename: (String) -> Unit,
+    onSetTimer: (MessageTimer?) -> Unit,
+    usualRetention: Retention,
+    onSetRetention: (Retention?) -> Unit,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
     if (contactOpen) {
-        ContactSheet(peer, onSetVerified, onRemove, onBlock, onRename, onDismiss = { contactOpen = false })
+        ContactSheet(
+            peer, onSetVerified, onRemove, onBlock, onRename, onSetTimer, usualRetention, onSetRetention,
+            onDismiss = { contactOpen = false },
+        )
     }
 
     Scaffold(
@@ -117,11 +125,26 @@ fun ChatScreen(
                         Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED)
                         Column {
                             PeerName(peer, MaterialTheme.typography.titleMedium)
-                            Text(
-                                stateLabel(peer, torOn, relayOnline),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    stateLabel(peer, torOn, relayOnline),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                // Messages written here from now on will go: said where it shows.
+                                peer.timer?.let { timer ->
+                                    Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(13.dp))
+                                    Text(
+                                        durationLabel(timer.ms),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -339,6 +362,7 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
                 Text("·", style = MaterialTheme.typography.labelSmall, color = footerColor)
             }
             if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = footerColor)
+            if (message.timer != null) TimerMark(footerColor, Modifier.size(12.dp))
         }
     }
 }

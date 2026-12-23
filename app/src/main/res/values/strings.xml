@@ -26,6 +26,62 @@
     <string name="emoji_objects">Objects</string>
     <string name="emoji_symbols">Symbols</string>
     <string name="emoji_flags">Flags</string>
+    <string name="timer_title">Disappearing messages</string>
+    <string name="timer_off">Off</string>
+    <string name="timer_after_sent">After sending</string>
+    <string name="timer_after_seen">After seen</string>
+    <string name="timer_help_off">Messages stay until someone deletes them.</string>
+    <string name="timer_help_sent">New messages are deleted from both devices %1$s after they are sent, seen or not.</string>
+    <string name="timer_help_seen">New messages are deleted from both devices %1$s after the person they were written to has seen them.</string>
+    <string name="timer_help_shared">One setting for both: %1$s can change it too, and needs this version of the app or a later one. Each device deletes its own copy, and nothing can force the other to.</string>
+    <string name="timer_mark">Disappearing message</string>
+    <plurals name="duration_seconds">
+        <item quantity="one">%d second</item>
+        <item quantity="other">%d seconds</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <plurals name="duration_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <plurals name="duration_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+    <plurals name="duration_weeks">
+        <item quantity="one">%d week</item>
+        <item quantity="other">%d weeks</item>
+    </plurals>
+    <plurals name="duration_years">
+        <item quantity="one">%d year</item>
+        <item quantity="other">%d years</item>
+    </plurals>
+    <string name="timer_default_help">For the conversations that start from now on: with someone you add, or whose request you accept, unless they chose first. Those you already have keep their own setting, in the contact\'s details.</string>
+    <string name="options_history">Messages</string>
+    <string name="options_history_detail">Disappearing messages, what this device keeps</string>
+    <string name="history_help">What this device keeps of every conversation that has no rule of its own, whatever your contacts do with their copies. A conversation gets its own in the contact\'s details.</string>
+    <string name="keep_title">Kept on this device</string>
+    <string name="keep_usual">Same as the others</string>
+    <string name="keep_own">Its own rule</string>
+    <string name="keep_last_short">Last %1$d</string>
+    <string name="keep_count">Keep</string>
+    <string name="keep_summary_all">everything</string>
+    <string name="keep_summary_age">nothing older than %1$s</string>
+    <string name="keep_summary_count">the last %1$d messages</string>
+    <string name="keep_help_usual">This conversation keeps what the options say: %1$s. Only on this device.</string>
+    <string name="keep_help_own">This conversation keeps %1$s, whatever the options say. Only on this device.</string>
+    <string name="history_age">Delete messages older than</string>
+    <string name="history_forever">Never</string>
+    <string name="history_count">Keep in each conversation</string>
+    <string name="history_all">All messages</string>
+    <string name="history_last">The last %1$d messages</string>
+    <string name="history_confirm_title">Delete messages now?</string>
+    <string name="history_confirm_age">Messages older than %1$s are deleted from this device, now and as others reach that age.</string>
+    <string name="history_confirm_count">Only the last %1$d messages of a conversation are kept on this device.</string>
+    <string name="history_confirm_body">What is deleted cannot be brought back.</string>
     <string name="emoji_extras">Only in OpenMoji</string>
     <string name="emoji_tones">Skin tones</string>
     <string name="credits_emoji">Emojis by OpenMoji, the open-source emoji and icon project. License: CC BY-SA 4.0.</string>

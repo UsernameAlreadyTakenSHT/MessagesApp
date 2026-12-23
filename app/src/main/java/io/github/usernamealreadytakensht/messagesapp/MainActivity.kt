@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
                         onAccept = { viewModel.acceptRequest(openPeer.id) },
                         onBlock = { viewModel.block(openPeer.id) },
                         onRename = { viewModel.setNickname(openPeer.id, it) },
+                        onSetTimer = { viewModel.setTimer(openPeer.id, it) },
+                        usualRetention = viewModel.retention.collectAsState().value,
+                        onSetRetention = { viewModel.setRetention(openPeer.id, it) },
                         onBack = viewModel::closeChat,
                     )
                 } else if (viewModel.optionsOpen) {
@@ -145,6 +148,10 @@ class MainActivity : ComponentActivity() {
                         onNearby = viewModel::setNearby,
                         invitations = viewModel.invitations.collectAsState().value,
                         onInvitations = viewModel::setInvitations,
+                        retention = viewModel.retention.collectAsState().value,
+                        onRetention = viewModel::setRetention,
+                        defaultTimer = viewModel.defaultTimer.collectAsState().value,
+                        onDefaultTimer = viewModel::setDefaultTimer,
                         startAtBoot = viewModel.startAtBoot.collectAsState().value,
                         onStartAtBoot = viewModel::setStartAtBoot,
                         batteryUnrestricted = batteryUnrestricted,

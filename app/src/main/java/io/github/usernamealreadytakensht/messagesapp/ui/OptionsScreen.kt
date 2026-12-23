@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Share
@@ -38,6 +39,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,11 +53,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.R
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 
 /** The pages the options are sorted into. */
 private enum class OptionsPage(val title: Int, val detail: Int, val icon: ImageVector) {
     NOTIFICATIONS(R.string.options_notifications, R.string.options_notifications_detail, Icons.Filled.Notifications),
     PRIVACY(R.string.options_privacy, R.string.options_privacy_detail, Icons.Filled.Lock),
+    HISTORY(R.string.options_history, R.string.options_history_detail, Icons.Filled.DateRange),
     CONNECTION(R.string.options_connection, R.string.options_connection_detail, Icons.Filled.Share),
     TROUBLESHOOTING(R.string.options_troubleshooting, R.string.options_troubleshooting_detail, Icons.Filled.Build),
 }
@@ -73,6 +78,10 @@ fun OptionsScreen(
     onNearby: (Boolean) -> Unit,
     invitations: Boolean,
     onInvitations: (Boolean) -> Unit,
+    retention: Retention,
+    onRetention: (Retention) -> Unit,
+    defaultTimer: MessageTimer?,
+    onDefaultTimer: (MessageTimer?) -> Unit,
     startAtBoot: Boolean,
     onStartAtBoot: (Boolean) -> Unit,
     batteryUnrestricted: Boolean,
@@ -184,6 +193,7 @@ fun OptionsScreen(
                     }
                 }
 
+                OptionsPage.HISTORY -> HistoryPage(retention, onRetention, defaultTimer, onDefaultTimer)
                 OptionsPage.CONNECTION -> {
                     // Only for someone who refused a permission: nothing to say otherwise.
                     if (permissionMissing) {
@@ -258,6 +268,71 @@ fun OptionsScreen(
     }
 }
 
+/**
+ * What applies to messages unless a conversation says otherwise: how long they stay in those
+ * that start, for both sides, and what this device keeps of them all. A choice that deletes is
+ * asked twice, since what it takes is gone for good.
+ */
+@Composable
+private fun HistoryPage(
+    retention: Retention,
+    onRetention: (Retention) -> Unit,
+    defaultTimer: MessageTimer?,
+    onDefaultTimer: (MessageTimer?) -> Unit,
+) {
+    // What was just picked and would delete messages, until the user says yes or no.
+    var asked by remember { mutableStateOf<Retention?>(null) }
+    fun choose(wanted: Retention) {
+        if (wanted.isStricterThan(retention)) asked = wanted else onRetention(wanted)
+    }
+    Section(stringResource(R.string.timer_title))
+    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TimerChoice(defaultTimer, onDefaultTimer)
+        Text(
+            stringResource(R.string.timer_default_help),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Section(stringResource(R.string.keep_title))
+    Text(
+        stringResource(R.string.history_help),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp),
+    )
+    Section(stringResource(R.string.history_age))
+    Column(Modifier.selectableGroup()) {
+        Choice(stringResource(R.string.history_forever), null, retention.maxAgeMs == null) {
+            choose(retention.copy(maxAgeMs = null))
+        }
+        for (age in (KEEP_AGES + listOfNotNull(retention.maxAgeMs)).distinct().sorted()) {
+            Choice(durationLabel(age), null, retention.maxAgeMs == age) { choose(retention.copy(maxAgeMs = age)) }
+        }
+    }
+    Section(stringResource(R.string.history_count))
+    Column(Modifier.selectableGroup()) {
+        Choice(stringResource(R.string.history_all), null, retention.maxCount == null) {
+            choose(retention.copy(maxCount = null))
+        }
+        for (count in (KEEP_COUNTS + listOfNotNull(retention.maxCount)).distinct().sorted()) {
+            Choice(stringResource(R.string.history_last, count), null, retention.maxCount == count) {
+                choose(retention.copy(maxCount = count))
+            }
+        }
+    }
+    asked?.let { wanted ->
+        KeepConfirmDialog(
+            wanted,
+            onConfirm = {
+                asked = null
+                onRetention(wanted)
+            },
+            onDismiss = { asked = null },
+        )
+    }
+}
+
 /** One line of the list of pages: what it is about, and a hint of what is inside. */
 @Composable
 private fun PageRow(page: OptionsPage, warn: Boolean, onOpen: () -> Unit) {
@@ -296,7 +371,7 @@ private fun Section(title: String) {
 }
 
 @Composable
-internal fun Choice(title: String, detail: String, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
+internal fun Choice(title: String, detail: String?, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -312,11 +387,13 @@ internal fun Choice(title: String, detail: String, selected: Boolean, enabled: B
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

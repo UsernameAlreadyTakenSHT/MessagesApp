@@ -33,6 +33,12 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *   contacts alone, over a link.
  * @property invite the address in its link and QR code, which anyone holding them can dial. Tried
  *   when [onion] is not known yet or no longer answers.
+ * @property timer how long the messages written to it from now on stay, or null for as long as
+ *   anyone likes. The two sides of a conversation share it: whoever changes it tells the other.
+ * @property timerSetAt when [timer] was last changed, by whichever side did: the later change
+ *   wins. Zero while nobody ever changed it.
+ * @property retention what this device keeps of the conversation with it, when that differs from
+ *   what it keeps of the others; null to keep what the others keep. Never told to anyone.
  */
 data class PeerInfo(
     val id: String,
@@ -46,10 +52,40 @@ data class PeerInfo(
     val onion: String? = null,
     val nickname: String? = null,
     val invite: String? = null,
+    val timer: MessageTimer? = null,
+    val timerSetAt: Long = 0,
+    val retention: Retention? = null,
 ) {
     /** The name to show: the user's own for this peer if there is one, else the peer's. */
     val shownName: String get() = nickname ?: name
 }
+
+/**
+ * How long a message stays once its time starts running, the same on both devices.
+ *
+ * @property ms the time it is left.
+ * @property afterSeen what starts it. False: leaving and arriving, so each device counts from
+ *   then on its own. True: being seen by whoever it was written to, on whose device it then
+ *   goes, taking the writer's copy with it.
+ */
+data class MessageTimer(val ms: Long, val afterSeen: Boolean = false) {
+    companion object {
+        const val MIN_MS = 1_000L
+        const val MAX_MS = 366L * 24 * 3_600_000
+
+        /** A timer within what is accepted from anyone, or null for anything that is not a time. */
+        fun of(ms: Long, afterSeen: Boolean): MessageTimer? =
+            if (ms <= 0) null else MessageTimer(ms.coerceIn(MIN_MS, MAX_MS), afterSeen)
+    }
+}
+
+/**
+ * What this device keeps of every conversation, whatever the other side does with its own copy.
+ *
+ * @property maxAgeMs messages written longer ago than this are deleted, or null to keep them.
+ * @property maxCount each conversation keeps this many, the latest, or null to keep them all.
+ */
+data class Retention(val maxAgeMs: Long? = null, val maxCount: Int? = null)
 
 /**
  * A message deleted here that the peer has not been told about yet: its id, and whether this
@@ -70,7 +106,16 @@ data class ChatMessage(
      * may have travelled in the clear and is never said to be protected.
      */
     val encrypted: Boolean? = false,
+    /** How long it stays once its time runs, as its writer had it; null for a message that stays. */
+    val timer: MessageTimer? = null,
+    /** When this device deletes it, once that is known: see [MessageTimer.afterSeen]. */
+    val expiresAt: Long? = null,
+    /** Whether the user saw it. Only a message from the peer can be waiting to be seen. */
+    val seen: Boolean = true,
 ) {
+    /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
+    val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED
+
     enum class Status {
         /** Being written to the link. */
         SENDING,

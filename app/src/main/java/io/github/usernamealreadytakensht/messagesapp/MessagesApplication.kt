@@ -16,6 +16,8 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Deletion
 import io.github.usernamealreadytakensht.messagesapp.p2p.Keys
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import io.github.usernamealreadytakensht.messagesapp.p2p.Signer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
@@ -34,7 +36,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -200,19 +201,16 @@ class MessagesApplication : Application() {
             node.onEvent = ::note
             node.acceptsRequests = prefs.getBoolean(KEY_INVITATIONS, true)
             restoreContacts(node)
+            // After the contacts are back: it is for those who come from now on.
+            node.defaultTimer = _defaultTimer.value
             restoreBlocked(node)
             restoreDeletions(node)
+            // Before the conversations are back: what is no longer kept never shows.
+            node.setRetention(_retention.value)
             val store = MessageStore(this, databaseName(activeProfile), storage)
-            node.restoreMessages(store.load())
-            // Only once the conversations are back: what was read is told from what is there,
-            // and marks checked against nothing at all would all be dropped.
-            restoreRead(node)
-            scope.launch {
-                node.messages.collect { messages ->
-                    forgetReadMarks(messages)
-                    markRead()
-                }
-            }
+            node.restoreMessages(withOldReadMarks(store.load()))
+            // What arrives in the conversation on screen is seen at once.
+            scope.launch { node.messages.collect { markRead() } }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
             // A state flow hands over the latest state: a burst of changes is written once.
@@ -221,7 +219,12 @@ class MessagesApplication : Application() {
                 node.peers
                     .map { peers ->
                         peers.values.filter { it.isContact || it.isRequest }
-                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname, it.invite) }
+                            .map {
+                                SavedContact(
+                                    it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname, it.invite,
+                                    it.timer, it.timerSetAt, it.retention,
+                                )
+                            }
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
@@ -292,6 +295,7 @@ class MessagesApplication : Application() {
      */
     fun onUnlocked() {
         if (!_hasProfile.value) return
+        node.expire()
         markRead()
         if (isVisible) {
             NodeService.clearMessages(this)
@@ -300,14 +304,46 @@ class MessagesApplication : Application() {
         startTransports()
     }
 
-    /** How many of each peer's messages the user has seen, by peer id. */
-    private val readCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
-
     /** The peers who wrote something the user has not seen yet. */
     val unread: StateFlow<Set<String>> by lazy {
-        combine(node.messages, readCounts) { messages, read ->
-            messages.filter { (peerId, conversation) -> conversation.count { !it.outgoing } > (read[peerId] ?: 0) }.keys
-        }.stateIn(scope, SharingStarted.Eagerly, emptySet())
+        node.messages
+            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen } }.keys }
+            .stateIn(scope, SharingStarted.Eagerly, emptySet())
+    }
+
+    private val _retention by lazy {
+        MutableStateFlow(
+            Retention(
+                maxAgeMs = prefs.getLong(KEY_KEEP_AGE, 0).takeIf { it > 0 },
+                maxCount = prefs.getInt(KEY_KEEP_COUNT, 0).takeIf { it > 0 },
+            )
+        )
+    }
+
+    /**
+     * What this profile keeps of its conversations on this device, see [Retention]: of all
+     * those that were not given a rule of their own.
+     */
+    val retention: StateFlow<Retention> get() = _retention.asStateFlow()
+
+    private val _defaultTimer by lazy {
+        MutableStateFlow(MessageTimer.of(prefs.getLong(KEY_DEFAULT_TIMER, 0), prefs.getBoolean(KEY_DEFAULT_TIMER_SEEN, false)))
+    }
+
+    /** How long messages stay in the conversations that start from now on, see [P2pNode.defaultTimer]. */
+    val defaultTimer: StateFlow<MessageTimer?> get() = _defaultTimer.asStateFlow()
+
+    fun setDefaultTimer(timer: MessageTimer?) {
+        prefs.edit().putLong(KEY_DEFAULT_TIMER, timer?.ms ?: 0).putBoolean(KEY_DEFAULT_TIMER_SEEN, timer?.afterSeen == true).apply()
+        _defaultTimer.value = timer
+        node.defaultTimer = timer
+    }
+
+    /** Changes [retention]. What it no longer keeps is deleted at once, here only. */
+    fun setRetention(retention: Retention) {
+        prefs.edit().putLong(KEY_KEEP_AGE, retention.maxAgeMs ?: 0).putInt(KEY_KEEP_COUNT, retention.maxCount ?: 0).apply()
+        _retention.value = retention
+        node.setRetention(retention)
     }
 
     /** The peer whose conversation is on screen, if any: what arrives there is seen at once. */
@@ -324,46 +360,26 @@ class MessagesApplication : Application() {
         val peerId = reading ?: return
         // Behind the lock nothing is on screen, whatever conversation was open before.
         if (!isVisible || lock.locked.value) return
-        val count = node.messages.value[peerId].orEmpty().count { !it.outgoing }
-        if (readCounts.value[peerId] == count) return
-        readCounts.update { it + (peerId to count) }
-        saveRead()
+        node.markSeen(peerId)
     }
 
     /**
-     * Drops the marks of conversations that are gone or shorter than what was seen: one that is
-     * deleted and starts again must not pass for already read.
+     * Earlier versions kept, apart from the messages, how many of each peer's the user had seen.
+     * Each message now says so itself: this moves the old count onto [conversations], once.
      */
-    private fun forgetReadMarks(messages: Map<String, List<ChatMessage>>) {
-        val kept = readCounts.value.mapNotNull { (peerId, seen) ->
-            val conversation = messages[peerId] ?: return@mapNotNull null
-            peerId to minOf(seen, conversation.count { !it.outgoing })
-        }.toMap()
-        if (kept == readCounts.value) return
-        readCounts.value = kept
-        saveRead()
-    }
-
-    private fun restoreRead(node: P2pNode) {
-        val saved = readSealed(KEY_READ)
-        // Never recorded: this version is the first to keep track, all there is counts as seen.
-        val counts = HashMap<String, Int>()
-        if (saved == null) {
-            node.messages.value.forEach { (peerId, conversation) -> counts[peerId] = conversation.count { !it.outgoing } }
-        } else {
-            try {
-                val json = JSONObject(saved)
-                for (peerId in json.keys()) counts[peerId] = json.getInt(peerId)
-            } catch (e: JSONException) {
-                Log.w(TAG, "Unreadable read marks", e)
-            }
+    private fun withOldReadMarks(conversations: Map<String, List<ChatMessage>>): Map<String, List<ChatMessage>> {
+        val saved = readSealed(KEY_READ) ?: return conversations
+        prefs.edit().remove(KEY_READ).apply()
+        val counts = try {
+            JSONObject(saved)
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable read marks", e)
+            return conversations
         }
-        readCounts.value = counts
-        if (saved == null) saveRead()
-    }
-
-    private fun saveRead() {
-        writeSealed(KEY_READ, JSONObject(readCounts.value as Map<*, *>).toString())
+        return conversations.mapValues { (peerId, conversation) ->
+            var left = counts.optInt(peerId, 0)
+            conversation.map { message -> if (message.outgoing || left-- > 0) message else message.copy(seen = false) }
+        }
     }
 
     private val _journal = MutableStateFlow<List<String>>(emptyList())
@@ -537,6 +553,8 @@ class MessagesApplication : Application() {
         applyStartAtBoot()
         // Locked with a PIN or password and not opened yet: [onUnlocked] takes over from here.
         if (!_hasProfile.value || !lock.unsealed.value) return
+        // The phone may have slept through the time a message was due to go.
+        node.expire()
         markRead()
         NodeService.clearMessages(this)
         NodeService.start(this)
@@ -668,6 +686,7 @@ class MessagesApplication : Application() {
                 if (contact.optBoolean("request")) {
                     // Someone who asked and has not been answered yet: still not a contact.
                     node.restoreRequest(id, contact.optString("name").ifBlank { null }, contact.optString("onion").ifBlank { null })
+                    restoreTimer(node, id, contact)
                 } else {
                     node.addContact(
                         id,
@@ -677,11 +696,20 @@ class MessagesApplication : Application() {
                         contact.optString("invite").ifBlank { null },
                     )
                     node.setNickname(id, contact.optString("nickname").ifBlank { null })
+                    restoreTimer(node, id, contact)
+                    if (contact.optBoolean("keep")) {
+                        val age = contact.optLong("keep_age").takeIf { it > 0 }
+                        node.setRetention(id, Retention(age, contact.optInt("keep_count").takeIf { it > 0 }))
+                    }
                 }
             }
         } catch (e: JSONException) {
             Log.w(TAG, "Unreadable contacts", e)
         }
+    }
+
+    private fun restoreTimer(node: P2pNode, id: String, contact: JSONObject) {
+        node.restoreTimer(id, MessageTimer.of(contact.optLong("ttl"), contact.optBoolean("ttl_seen")), contact.optLong("ttl_at"))
     }
 
     private fun saveContacts(contacts: List<SavedContact>) {
@@ -691,6 +719,9 @@ class MessagesApplication : Application() {
                 JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
                     .put("onion", contact.onion.orEmpty()).put("request", contact.request)
                     .put("nickname", contact.nickname.orEmpty()).put("invite", contact.invite.orEmpty())
+                    .put("ttl", contact.timer?.ms ?: 0).put("ttl_seen", contact.timer?.afterSeen == true)
+                    .put("ttl_at", contact.timerSetAt).put("keep", contact.retention != null)
+                    .put("keep_age", contact.retention?.maxAgeMs ?: 0).put("keep_count", contact.retention?.maxCount ?: 0)
             )
         }
         writeSealed(KEY_CONTACTS, json.toString())
@@ -753,6 +784,9 @@ class MessagesApplication : Application() {
         val request: Boolean,
         val nickname: String?,
         val invite: String?,
+        val timer: MessageTimer?,
+        val timerSetAt: Long,
+        val retention: Retention?,
     )
 
     private companion object {
@@ -777,6 +811,10 @@ class MessagesApplication : Application() {
         const val KEY_CONTACTS = "contacts"
         const val KEY_BLOCKED = "blocked"
         const val KEY_READ = "read"
+        const val KEY_KEEP_AGE = "keep_age_ms"
+        const val KEY_KEEP_COUNT = "keep_count"
+        const val KEY_DEFAULT_TIMER = "default_timer_ms"
+        const val KEY_DEFAULT_TIMER_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
         const val KEY_SERVICE_KEY = "service_key"

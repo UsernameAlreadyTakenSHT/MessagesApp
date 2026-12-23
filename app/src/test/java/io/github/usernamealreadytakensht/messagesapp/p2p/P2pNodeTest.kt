@@ -1010,4 +1010,264 @@ class P2pNodeTest {
         alice.block(bob.id)
         assertTrue(alice.deletions.value.isEmpty())
     }
+
+    /** A clock the test moves forward, shared by the nodes made with [timed]. */
+    private var ahead = 0L
+    private val timedNodes = ArrayList<P2pNode>()
+    private fun timed(name: String) =
+        P2pNode(Keys.generate(), name, scope) { System.currentTimeMillis() + ahead }.also { timedNodes += it }
+
+    private suspend fun stopTimed() = timedNodes.forEach { it.stop() }
+
+    /** Makes contacts of two nodes, with a link between them. */
+    private suspend fun befriend(one: P2pNode, other: P2pNode) {
+        one.addContact(other.id)
+        other.addContact(one.id)
+        one.onPeerDiscovered(other.id, "other", routeTo(other))
+        other.onPeerDiscovered(one.id, "one", routeTo(one))
+        one.connectTo(other.id)
+        one.awaitState(other.id, LinkState.CONNECTED)
+        other.awaitState(one.id, LinkState.CONNECTED)
+    }
+
+    private suspend fun P2pNode.awaitTimer(peerId: String, timer: MessageTimer?) = withTimeout(5_000) {
+        peers.first { it[peerId] != null && it[peerId]?.timer == timer && (timer == null || it[peerId]!!.timerSetAt > 0) }
+    }
+
+    private fun P2pNode.texts(peerId: String) = messages.value[peerId].orEmpty().map { it.text }
+
+    @Test
+    fun `a message with a time on it goes from both sides once that time has passed`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            val minute = MessageTimer(60_000)
+            carol.setTimer(dave.id, minute)
+            // One choice for both: what Dave writes from now on goes too.
+            dave.awaitTimer(carol.id, minute)
+
+            carol.sendText(dave.id, "bref")
+            assertEquals(minute, dave.awaitMessage(carol.id) { it.text == "bref" }.timer)
+            carol.awaitMessage(dave.id) { it.text == "bref" && it.status == ChatMessage.Status.DELIVERED }
+            dave.sendText(carol.id, "aussi")
+            assertEquals(minute, carol.awaitMessage(dave.id) { it.text == "aussi" }.timer)
+            dave.awaitMessage(carol.id) { it.text == "aussi" && it.status == ChatMessage.Status.DELIVERED }
+
+            ahead = 50_000
+            carol.expire()
+            dave.expire()
+            assertEquals(listOf("bref", "aussi"), carol.texts(dave.id))
+            assertEquals(listOf("bref", "aussi"), dave.texts(carol.id))
+
+            ahead = 70_000
+            carol.expire()
+            dave.expire()
+            assertEquals(emptyList<String>(), carol.texts(dave.id))
+            assertEquals(emptyList<String>(), dave.texts(carol.id))
+            // Each side did it by its own clock: there was nobody to tell.
+            assertTrue(carol.deletions.value.isEmpty() && dave.deletions.value.isEmpty())
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `a message that goes once seen stays until it is, then goes from both sides`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            carol.setTimer(dave.id, MessageTimer(60_000, afterSeen = true))
+            carol.sendText(dave.id, "secret")
+            val received = dave.awaitMessage(carol.id) { it.text == "secret" }
+            assertFalse(received.seen)
+            assertEquals(null, received.expiresAt)
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+
+            // Nobody looked: however long it takes, it waits.
+            ahead = 86_400_000
+            carol.expire()
+            dave.expire()
+            assertEquals(listOf("secret"), carol.texts(dave.id))
+            assertEquals(listOf("secret"), dave.texts(carol.id))
+
+            dave.markSeen(carol.id)
+            assertTrue(dave.messages.value[carol.id]!!.single().seen)
+            ahead += 50_000
+            dave.expire()
+            assertEquals(listOf("secret"), dave.texts(carol.id))
+
+            ahead += 20_000
+            dave.expire()
+            assertEquals(emptyList<String>(), dave.texts(carol.id))
+            // Whoever wrote it has no clock on it: told by the one who saw it.
+            withTimeout(5_000) { carol.messages.first { it[dave.id].orEmpty().isEmpty() } }
+            dave.awaitNoDeletion()
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `a message still on its way keeps its time for when it has left`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            carol.addContact(dave.id)
+            dave.addContact(carol.id)
+            carol.setTimer(dave.id, MessageTimer(60_000))
+            carol.sendText(dave.id, "plus tard")
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.FAILED }
+
+            ahead = 3_600_000
+            carol.expire()
+            assertEquals(listOf("plus tard"), carol.texts(dave.id))
+
+            // Dave shows up: it leaves, with the time chosen, counted from now.
+            carol.onPeerDiscovered(dave.id, "Dave", routeTo(dave))
+            dave.awaitMessage(carol.id) { it.text == "plus tard" }
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            carol.expire()
+            assertEquals(listOf("plus tard"), carol.texts(dave.id))
+            ahead += 61_000
+            carol.expire()
+            dave.expire()
+            assertEquals(emptyList<String>(), carol.texts(dave.id))
+            assertEquals(emptyList<String>(), dave.texts(carol.id))
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `a timer chosen out of reach is told when a link opens, and the later choice stands`(): Unit = runBlocking {
+        alice.addContact(bob.id)
+        bob.addContact(alice.id)
+        val hour = MessageTimer(3_600_000, afterSeen = true)
+        alice.setTimer(bob.id, hour)
+        assertEquals(null, bob.peers.value[alice.id]?.timer)
+
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        bob.awaitTimer(alice.id, hour)
+
+        bob.setTimer(alice.id, null)
+        alice.awaitTimer(bob.id, null)
+        assertEquals(null, bob.peers.value[alice.id]!!.timer)
+        val day = MessageTimer(86_400_000)
+        alice.setTimer(bob.id, day)
+        bob.awaitTimer(alice.id, day)
+    }
+
+    @Test
+    fun `a new conversation starts with the usual timer, unless the other chose first`(): Unit = runBlocking {
+        val week = MessageTimer(7 * 86_400_000L)
+        val hour = MessageTimer(3_600_000)
+        alice.defaultTimer = week
+        bob.defaultTimer = hour
+
+        // Alice reaches out: her choice travels with the request, and stands when Bob says yes.
+        alice.addContact(bob.id)
+        assertEquals(week, alice.peers.value[bob.id]!!.timer)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        withTimeout(5_000) { bob.peers.first { it[alice.id]?.isRequest == true && it[alice.id]?.timer == week } }
+        bob.acceptRequest(alice.id)
+        assertEquals(week, bob.peers.value[alice.id]!!.timer)
+
+        // With nobody choosing first, the one who says yes brings their own.
+        val carol = node("Carol")
+        try {
+            carol.connect(routeTo(bob))
+            withTimeout(5_000) { bob.peers.first { it[carol.id]?.isRequest == true } }
+            bob.acceptRequest(carol.id)
+            assertEquals(hour, bob.peers.value[carol.id]!!.timer)
+            withTimeout(5_000) { carol.peers.first { it[bob.id]?.timer == hour } }
+            // A change of the usual timer leaves the conversations that exist alone.
+            bob.defaultTimer = null
+            assertEquals(hour, bob.peers.value[carol.id]!!.timer)
+        } finally {
+            carol.stop()
+        }
+    }
+
+    @Test
+    fun `what this device no longer keeps is deleted here only`(): Unit = runBlocking {
+        conversation()
+        alice.awaitMessage(bob.id) { it.text == "trois" && it.status == ChatMessage.Status.DELIVERED }
+
+        alice.setRetention(Retention(maxCount = 2))
+        assertEquals(listOf("deux", "trois"), alice.texts(bob.id))
+        alice.sendText(bob.id, "quatre")
+        alice.awaitMessage(bob.id) { it.text == "quatre" && it.status == ChatMessage.Status.DELIVERED }
+        withTimeout(5_000) { alice.messages.first { it[bob.id].orEmpty().map { m -> m.text } == listOf("trois", "quatre") } }
+
+        // Bob was told nothing, and kept everything.
+        assertTrue(alice.deletions.value.isEmpty())
+        assertEquals(listOf("un", "deux", "trois", "quatre"), bob.texts(alice.id))
+    }
+
+    @Test
+    fun `old messages go with age, a conversation can have its own rule, and what waits is left`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        val erin = timed("Erin")
+        val ghost = timed("Ghost")
+        try {
+            befriend(carol, dave)
+            befriend(carol, erin)
+            carol.addContact(ghost.id)
+            carol.sendText(dave.id, "vieux")
+            carol.sendText(erin.id, "vieux")
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            carol.awaitMessage(erin.id) { it.status == ChatMessage.Status.DELIVERED }
+            carol.sendText(ghost.id, "jamais parti")
+            carol.awaitMessage(ghost.id) { it.status == ChatMessage.Status.FAILED }
+
+            ahead = 3 * 86_400_000L
+            carol.sendText(dave.id, "neuf")
+            carol.awaitMessage(dave.id) { it.text == "neuf" && it.status == ChatMessage.Status.DELIVERED }
+
+            // Erin's conversation keeps everything, whatever the others do.
+            carol.setRetention(erin.id, Retention())
+            carol.setRetention(Retention(maxAgeMs = 86_400_000))
+            assertEquals(listOf("neuf"), carol.texts(dave.id))
+            assertEquals(listOf("vieux"), carol.texts(erin.id))
+            assertEquals(listOf("jamais parti"), carol.texts(ghost.id))
+            assertEquals(listOf("vieux", "neuf"), dave.texts(carol.id))
+
+            // Back to the rule of the others: it goes too.
+            carol.setRetention(erin.id, null)
+            assertEquals(emptyList<String>(), carol.texts(erin.id))
+            // And a rule of its own can be the stricter one.
+            carol.setRetention(Retention())
+            carol.setRetention(dave.id, Retention(maxCount = 0))
+            assertEquals(emptyList<String>(), carol.texts(dave.id))
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `what ran out of time while the app was closed is gone when conversations come back`(): Unit = runBlocking {
+        val node = timed("Node")
+        val peerId = bob.id
+        val now = System.currentTimeMillis()
+        fun message(id: String, outgoing: Boolean, status: ChatMessage.Status, expiresAt: Long?) = ChatMessage(
+            id = id, peerId = peerId, text = id, timestamp = now - 10_000, outgoing = outgoing, status = status,
+            timer = MessageTimer(5_000), expiresAt = expiresAt,
+        )
+        node.restoreMessages(
+            mapOf(
+                peerId to listOf(
+                    message("due", false, ChatMessage.Status.RECEIVED, now - 1),
+                    message("not yet", false, ChatMessage.Status.RECEIVED, now + 60_000),
+                    // Never confirmed: it leaves again, and counts from then.
+                    message("unconfirmed", true, ChatMessage.Status.SENT, now - 1),
+                    message("delivered", true, ChatMessage.Status.DELIVERED, now - 1),
+                )
+            )
+        )
+        assertEquals(listOf("not yet", "unconfirmed"), node.texts(peerId))
+        stopTimed()
+    }
 }

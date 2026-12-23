@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +29,24 @@ class MessageRecordTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `when a message goes and whether it was seen are written down with it`() {
+        val plain = message("bonjour", true, ChatMessage.Status.RECEIVED, outgoing = false)
+        for (timer in listOf(null, MessageTimer(30_000), MessageTimer(604_800_000, afterSeen = true))) {
+            for (expiresAt in listOf(null, 1_766_500_030_123)) {
+                for (seen in listOf(true, false)) {
+                    val message = plain.copy(timer = timer, expiresAt = expiresAt, seen = seen)
+                    assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
+                }
+            }
+        }
+        // Written by a version that knew none of this: a message that stays, and was seen.
+        val old = MessageRecord.decode("""{"p":"a","i":"b","o":false,"x":"t","t":1,"s":"RECEIVED","e":true}""")
+        assertEquals(null, old.timer)
+        assertEquals(null, old.expiresAt)
+        assertTrue(old.seen)
     }
 
     @Test

@@ -86,15 +86,17 @@ class NodeService : Service() {
 
     /** Shows a notification for each message that arrives while the app is off screen. */
     private suspend fun announceIncoming() {
-        var known: Map<String, Int>? = null
+        var known: Set<Pair<String, String>>? = null
         app.node.messages.collect { all ->
-            val counts = all.mapValues { (_, messages) -> messages.count { !it.outgoing } }
+            // Told apart one by one: counting them would miss one that arrives as another goes.
+            val received = HashSet<Pair<String, String>>()
+            for ((peerId, messages) in all) for (message in messages) if (!message.outgoing) received += peerId to message.id
             // What was already there when the service started is not news.
             val before = known
-            known = counts
+            known = received
             if (before == null || app.isVisible) return@collect
             if (app.messageNotifications.value == MessageNotifications.OFF) return@collect
-            if (counts.any { (peerId, count) -> count > (before[peerId] ?: 0) }) announce()
+            if (received.any { it !in before }) announce()
         }
     }
 
