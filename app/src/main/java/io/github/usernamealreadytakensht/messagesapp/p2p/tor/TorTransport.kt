@@ -40,6 +40,8 @@ class TorTransport(
     private val context: Context,
     private val node: P2pNode,
     private val scope: CoroutineScope,
+    /** Where this profile's service key is kept: a profile has its own onion address. */
+    private val prefsName: String,
     private val onEvent: (String) -> Unit = {},
 ) {
     enum class Status { OFF, STARTING, ON }
@@ -47,7 +49,7 @@ class TorTransport(
     private val _status = MutableStateFlow(Status.OFF)
     val status: StateFlow<Status> = _status.asStateFlow()
 
-    private val prefs by lazy { context.getSharedPreferences("tor", Context.MODE_PRIVATE) }
+    private val prefs by lazy { context.getSharedPreferences(prefsName, Context.MODE_PRIVATE) }
     private var started = false
     private var service: TorService? = null
 

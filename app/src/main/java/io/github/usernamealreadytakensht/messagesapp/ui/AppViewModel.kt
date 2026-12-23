@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
+import io.github.usernamealreadytakensht.messagesapp.Profile
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
@@ -70,6 +71,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setMessageNotifications(choice: MessageNotifications) = app.setMessageNotifications(choice)
 
     val journal: StateFlow<List<String>> = app.journal
+
+    val otherProfiles: StateFlow<List<Profile>> = app.otherProfiles
+
+    fun newProfile(name: String) = app.newProfile(name)
+
+    fun switchProfile(id: String) = app.switchProfile(id)
+
+    fun deleteProfile(id: String) = app.deleteProfile(id)
+
+    /** Whether Wi-Fi and Bluetooth are used besides Tor. */
+    val nearby: StateFlow<Boolean> = app.nearby
+
+    fun setNearby(on: Boolean) = app.setNearby(on)
 
     /** Whether the options page is on screen. */
     var optionsOpen by mutableStateOf(false)

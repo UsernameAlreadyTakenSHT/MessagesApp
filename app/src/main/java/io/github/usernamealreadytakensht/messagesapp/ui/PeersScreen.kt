@@ -93,7 +93,8 @@ fun PeersScreen(
     val tor by viewModel.tor.collectAsState()
     // Read here so that the QR code is redrawn when the onion address arrives.
     val onion by viewModel.onion.collectAsState()
-    val relayAddress by viewModel.relayAddress.collectAsState()
+    val nearby by viewModel.nearby.collectAsState()
+    val otherProfiles by viewModel.otherProfiles.collectAsState()
     val relayOnline by viewModel.relayOnline.collectAsState()
 
     var dialog by rememberSaveable { mutableStateOf(Dialog.NONE) }
@@ -190,10 +191,10 @@ fun PeersScreen(
                 .fillMaxSize()
         ) {
             TransportRow(
+                nearby = nearby,
                 lan = port != null,
                 bluetooth = bluetooth == BluetoothTransport.Status.ON,
                 tor = tor,
-                relay = relayOnline.takeIf { relayAddress.isNotEmpty() },
             )
 
             if (peers.isEmpty()) {
@@ -221,6 +222,10 @@ fun PeersScreen(
                 viewModel.rename(newName)
                 profileOpen = false
             },
+            otherProfiles = otherProfiles,
+            onSwitch = viewModel::switchProfile,
+            onNew = viewModel::newProfile,
+            onDelete = viewModel::deleteProfile,
             onDismiss = { profileOpen = false },
         )
     }
@@ -239,7 +244,7 @@ fun PeersScreen(
 
 /** Which transports are up right now. */
 @Composable
-private fun TransportRow(lan: Boolean, bluetooth: Boolean, tor: TorTransport.Status, relay: Boolean?) {
+private fun TransportRow(nearby: Boolean, lan: Boolean, bluetooth: Boolean, tor: TorTransport.Status) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -248,14 +253,15 @@ private fun TransportRow(lan: Boolean, bluetooth: Boolean, tor: TorTransport.Sta
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Scrolls rather than wrap: with a large font they do not fit side by side.
-        TransportPill(stringResource(R.string.transport_lan), lan)
-        TransportPill(stringResource(R.string.transport_bluetooth), bluetooth)
+        // Wi-Fi and Bluetooth only show for someone who turned them on.
+        if (nearby) {
+            TransportPill(stringResource(R.string.transport_lan), lan)
+            TransportPill(stringResource(R.string.transport_bluetooth), bluetooth)
+        }
         TransportPill(
             stringResource(if (tor == TorTransport.Status.STARTING) R.string.transport_tor_starting else R.string.transport_tor),
             tor == TorTransport.Status.ON,
         )
-        // The relay is optional: it only shows for someone who set one up.
-        if (relay != null) TransportPill(stringResource(R.string.transport_internet), relay)
     }
 }
 

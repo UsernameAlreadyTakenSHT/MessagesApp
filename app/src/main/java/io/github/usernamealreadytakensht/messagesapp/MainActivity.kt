@@ -87,6 +87,8 @@ class MainActivity : ComponentActivity() {
                         permissionMissing = permissionMissing,
                         onGrantPermission = ::requestPermissions,
                         journal = viewModel.journal.collectAsState().value,
+                        nearby = viewModel.nearby.collectAsState().value,
+                        onNearby = viewModel::setNearby,
                         onBack = viewModel::closeOptions,
                     )
                 } else {

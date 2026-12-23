@@ -36,9 +36,9 @@
     <string name="transport_tor_starting">Tor · starting…</string>
     <string name="transport_internet">Relay</string>
 
-    <string name="searching_title">Looking for devices…</string>
-    <string name="searching_body">Open the app on another phone, on the same Wi-Fi or within Bluetooth range: it will show up here.</string>
-    <string name="permission_needed">The app needs access to the local network and to Bluetooth to find other phones, and notifications to tell you when a message arrives.</string>
+    <string name="searching_title">No contacts yet</string>
+    <string name="searching_body">Add someone with the + button: scan the QR code of their profile, or paste their link.</string>
+    <string name="permission_needed">Some permissions are missing: notifications, to tell you when a message arrives, and nearby devices if you turned them on.</string>
     <string name="permission_grant">Allow</string>
 
     <string name="state_connected">Connected · %1$s</string>
@@ -46,7 +46,7 @@
     <string name="state_available">In range · %1$s</string>
     <string name="state_tor">Reachable through Tor</string>
     <string name="state_internet">Reachable through the relay</string>
-    <string name="state_offline">Out of range</string>
+    <string name="state_offline">Offline</string>
 
     <string name="add">Add</string>
     <string name="close">Close</string>
@@ -54,7 +54,7 @@
     <string name="scan_prompt">Point at the QR code of your contact\'s profile</string>
     <string name="scan_invalid">This QR code is not a MessagesApp profile.</string>
     <string name="add_self">This is your own identifier.</string>
-    <string name="add_by_id">Add by identifier</string>
+    <string name="add_by_id">Add by link or identifier</string>
     <string name="add_by_id_field">Contact\'s identifier or link</string>
     <string name="add_by_id_invalid">This is not a valid identifier.</string>
     <string name="cancel">Cancel</string>
@@ -83,4 +83,17 @@
     <string name="notifications_off">No notifications</string>
     <string name="notifications_off_help">Messages wait in the app.</string>
     <string name="running_text">Staying reachable for your contacts</string>
+
+    <string name="profiles_other">Other profiles</string>
+    <string name="profiles_help">Each profile is a separate identity, with its own contacts, conversations and address. Only the one in use receives messages. Changing restarts the app.</string>
+    <string name="profile_switch">Change to this profile</string>
+    <string name="profile_new">New profile</string>
+    <string name="profile_new_help">A new identity is created on this phone. The app restarts on it.</string>
+    <string name="profile_new_confirm">Create</string>
+    <string name="profile_delete">Delete %1$s</string>
+    <string name="profile_delete_body">Its identity, contacts and conversations will be erased from this phone. This cannot be undone.</string>
+
+    <string name="options_nearby">Nearby devices</string>
+    <string name="nearby_title">Also use Wi-Fi and Bluetooth</string>
+    <string name="nearby_help">Off, everything goes through Tor. On, contacts around are reached directly, even without Internet, but anyone nearby can see this profile\'s identifier. Changing restarts the app.</string>
 </resources>

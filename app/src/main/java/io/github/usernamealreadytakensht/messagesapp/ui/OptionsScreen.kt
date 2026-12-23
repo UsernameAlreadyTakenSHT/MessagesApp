@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -43,6 +45,8 @@ fun OptionsScreen(
     permissionMissing: Boolean,
     onGrantPermission: () -> Unit,
     journal: List<String>,
+    nearby: Boolean,
+    onNearby: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -77,6 +81,25 @@ fun OptionsScreen(
                     selected = messageNotifications == MessageNotifications.OFF,
                     onSelect = { onMessageNotifications(MessageNotifications.OFF) },
                 )
+            }
+
+            Section(stringResource(R.string.options_nearby))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = nearby, role = Role.Switch, onValueChange = onNearby)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text(stringResource(R.string.nearby_title), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(R.string.nearby_help),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = nearby, onCheckedChange = null)
             }
 
             // Only for someone who refused a permission: nothing to say otherwise.

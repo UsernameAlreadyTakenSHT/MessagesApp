@@ -12,7 +12,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
  * The node holds the conversations in memory and is the one that changes them; this only mirrors
  * what it holds. Nothing here is encrypted beyond what Android does for an app's private files.
  */
-class MessageStore(context: Context) : SQLiteOpenHelper(context, "messages.db", null, 1) {
+class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 1) {
     /** What was last written, to save only what changed since. */
     private var saved: Map<String, List<ChatMessage>> = emptyMap()
 

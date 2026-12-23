@@ -1,7 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -38,6 +40,10 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.spec.ECGenParameterSpec
+import java.util.UUID
+
+/** A profile one can change to, as the list shows it. */
+data class Profile(val id: String, val name: String)
 
 /** What a message that arrives while the app is off screen puts in the notifications. */
 enum class MessageNotifications {
@@ -55,14 +61,96 @@ enum class MessageNotifications {
 class MessagesApplication : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val prefs by lazy { getSharedPreferences("profile", Context.MODE_PRIVATE) }
+    /** What belongs to the app whoever uses it: the list of profiles and the settings. */
+    private val appPrefs by lazy { getSharedPreferences("app", Context.MODE_PRIVATE) }
+
+    /**
+     * The profile in use. Each profile is a separate identity: its own key, name, contacts,
+     * conversations and Tor address. One is in use at a time, for the life of the process:
+     * changing it restarts the app, so that nothing of one profile lingers into another.
+     */
+    val activeProfile: String by lazy { appPrefs.getString(KEY_ACTIVE, null) ?: FIRST_PROFILE }
+
+    private val prefs by lazy { getSharedPreferences(prefsName(activeProfile), Context.MODE_PRIVATE) }
+
+    private fun profileIds(): List<String> {
+        val saved = appPrefs.getString(KEY_PROFILES, null) ?: return listOf(FIRST_PROFILE)
+        return try {
+            JSONArray(saved).let { ids -> List(ids.length(), ids::getString) }
+        } catch (_: JSONException) {
+            listOf(FIRST_PROFILE)
+        }
+    }
+
+    private val _otherProfiles by lazy { MutableStateFlow(readOtherProfiles()) }
+
+    /** The profiles one can change to: all but the one in use. */
+    val otherProfiles: StateFlow<List<Profile>> get() = _otherProfiles.asStateFlow()
+
+    private fun readOtherProfiles() = profileIds().filter { it != activeProfile }.map { id ->
+        Profile(id, getSharedPreferences(prefsName(id), Context.MODE_PRIVATE).getString(KEY_NAME, null) ?: id)
+    }
+
+    /** Creates a profile called [name] and changes to it. Its key is made on first use. */
+    fun newProfile(name: String) {
+        val clean = name.trim().take(MAX_NAME_LENGTH)
+        if (clean.isEmpty()) return
+        val id = UUID.randomUUID().toString().take(8)
+        getSharedPreferences(prefsName(id), Context.MODE_PRIVATE).edit().putString(KEY_NAME, clean).commit()
+        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds() + id).toString()).commit()
+        switchProfile(id)
+    }
+
+    /** Changes to the profile [id], which restarts the app. */
+    fun switchProfile(id: String) {
+        if (id == activeProfile || id !in profileIds()) return
+        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds()).toString()).putString(KEY_ACTIVE, id).commit()
+        restart()
+    }
+
+    /** Erases the profile [id] for good: key, contacts, conversations, Tor address. */
+    fun deleteProfile(id: String) {
+        if (id == activeProfile) return
+        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds() - id).toString()).commit()
+        deleteSharedPreferences(prefsName(id))
+        deleteSharedPreferences(torPrefsName(id))
+        deleteDatabase(databaseName(id))
+        try {
+            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(keyAlias(id))
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot delete the key of a profile", e)
+        }
+        _otherProfiles.value = readOtherProfiles()
+    }
+
+    /** Starts the app again from scratch, on whatever the settings now say. */
+    private fun restart() {
+        stopService(Intent(this, NodeService::class.java))
+        startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
+        Runtime.getRuntime().exit(0)
+    }
+
+    private val _nearby by lazy { MutableStateFlow(appPrefs.getBoolean(KEY_NEARBY, false)) }
+
+    /**
+     * Whether to also find and reach contacts directly, over Wi-Fi and Bluetooth. Off unless the
+     * user asks: it tells everyone around this profile's identifier, where Tor tells nobody.
+     */
+    val nearby: StateFlow<Boolean> get() = _nearby.asStateFlow()
+
+    /** Turns [nearby] on or off, which restarts the app. */
+    fun setNearby(on: Boolean) {
+        if (on == _nearby.value) return
+        appPrefs.edit().putBoolean(KEY_NEARBY, on).commit()
+        restart()
+    }
     private val signer: Signer by lazy { loadOrCreateIdentityKey() }
 
     val node: P2pNode by lazy {
         P2pNode(signer, profileName.value, scope).also { node ->
             node.onEvent = ::note
             restoreContacts(node)
-            val store = MessageStore(this)
+            val store = MessageStore(this, databaseName(activeProfile))
             node.restoreMessages(store.load())
             // A state flow hands over the latest state: a burst of changes is written once.
             scope.launch(Dispatchers.IO) { node.messages.collect(store::save) }
@@ -91,7 +179,7 @@ class MessagesApplication : Application() {
 
     private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
-    private val tor: TorTransport by lazy { TorTransport(this, node, scope, ::note) }
+    private val tor: TorTransport by lazy { TorTransport(this, node, scope, torPrefsName(activeProfile), ::note) }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
     private var retrying: Job? = null
@@ -131,7 +219,7 @@ class MessagesApplication : Application() {
     val relayOnline: StateFlow<Boolean> = _relayOnline.asStateFlow()
 
     private val _messageNotifications by lazy {
-        val saved = prefs.getString(KEY_MESSAGE_NOTIFICATIONS, null)
+        val saved = appPrefs.getString(KEY_MESSAGE_NOTIFICATIONS, null) ?: prefs.getString(KEY_MESSAGE_NOTIFICATIONS, null)
         MutableStateFlow(MessageNotifications.entries.firstOrNull { it.name == saved } ?: MessageNotifications.HIDDEN)
     }
 
@@ -139,18 +227,20 @@ class MessagesApplication : Application() {
     val messageNotifications: StateFlow<MessageNotifications> get() = _messageNotifications.asStateFlow()
 
     fun setMessageNotifications(choice: MessageNotifications) {
-        prefs.edit().putString(KEY_MESSAGE_NOTIFICATIONS, choice.name).apply()
+        appPrefs.edit().putString(KEY_MESSAGE_NOTIFICATIONS, choice.name).apply()
         _messageNotifications.value = choice
         if (choice == MessageNotifications.OFF) NodeService.clearMessages(this)
     }
 
     /** The runtime permissions the transports still lack on this version of Android. */
     fun missingPermissions(): List<String> =
-        (BluetoothTransport.PERMISSIONS +
-            listOfNotNull(
-                LOCAL_NETWORK_PERMISSION.takeIf { needsLocalNetworkPermission },
-                NOTIFICATIONS_PERMISSION.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
-            ))
+        (listOfNotNull(NOTIFICATIONS_PERMISSION.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }) +
+            // What finding devices around takes is only asked of someone who turned that on.
+            if (_nearby.value) {
+                BluetoothTransport.PERMISSIONS + listOfNotNull(LOCAL_NETWORK_PERMISSION.takeIf { needsLocalNetworkPermission })
+            } else {
+                emptyList()
+            })
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
 
     /** Gives the profile its name, which also creates its key, then goes on the air. */
@@ -183,7 +273,9 @@ class MessagesApplication : Application() {
         if (!_hasProfile.value) return
         scope.launch(Dispatchers.IO) {
             gate.withLock {
-                if (!canUseLocalNetwork()) {
+                if (!_nearby.value) {
+                    // Everything goes through Tor: nothing is said or listened to around.
+                } else if (!canUseLocalNetwork()) {
                     note("Wi-Fi off: the local network permission is not granted")
                 } else {
                     if (_port.value == null) {
@@ -199,10 +291,9 @@ class MessagesApplication : Application() {
                         lan.startDiscovery()
                     }
                 }
-                bluetooth.start()
+                if (_nearby.value) bluetooth.start()
                 tor.start()
                 tor.onForeground()
-                if (relay == null) connectRelay()
             }
             node.checkLinks()
             node.dialContacts()
@@ -232,6 +323,7 @@ class MessagesApplication : Application() {
         prefs.edit().putString(KEY_NAME, clean).apply()
         _profileName.value = clean
         node.name = clean
+        if (!_nearby.value) return
         scope.launch {
             gate.withLock {
                 lan.refreshRegistration()
@@ -279,16 +371,16 @@ class MessagesApplication : Application() {
      */
     private fun loadOrCreateIdentityKey(): Signer {
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        if (!keyStore.containsAlias(KEY_ALIAS)) {
-            val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+        if (!keyStore.containsAlias(keyAlias(activeProfile))) {
+            val spec = KeyGenParameterSpec.Builder(keyAlias(activeProfile), KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(ECGenParameterSpec(Keys.CURVE))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .build()
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply { initialize(spec) }
                 .generateKeyPair()
         }
-        val privateKey = keyStore.getKey(KEY_ALIAS, null) as PrivateKey
-        return KeyPairSigner(privateKey, keyStore.getCertificate(KEY_ALIAS).publicKey.encoded)
+        val privateKey = keyStore.getKey(keyAlias(activeProfile), null) as PrivateKey
+        return KeyPairSigner(privateKey, keyStore.getCertificate(keyAlias(activeProfile)).publicKey.encoded)
     }
 
     private fun restoreContacts(node: P2pNode) {
@@ -327,7 +419,18 @@ class MessagesApplication : Application() {
     private companion object {
         const val TAG = "MessagesApplication"
         const val KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "identity"
+        const val KEY_ACTIVE = "active"
+        const val KEY_PROFILES = "profiles"
+        const val KEY_NEARBY = "nearby"
+
+        /** The profile of an install that never had another: its storage keeps the old names. */
+        const val FIRST_PROFILE = "default"
+
+        fun prefsName(profile: String) = if (profile == FIRST_PROFILE) "profile" else "profile_$profile"
+        fun torPrefsName(profile: String) = if (profile == FIRST_PROFILE) "tor" else "tor_$profile"
+        fun databaseName(profile: String) = if (profile == FIRST_PROFILE) "messages.db" else "messages_$profile.db"
+        fun keyAlias(profile: String) = if (profile == FIRST_PROFILE) "identity" else "identity_$profile"
+
         const val KEY_NAME = "name"
         const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
