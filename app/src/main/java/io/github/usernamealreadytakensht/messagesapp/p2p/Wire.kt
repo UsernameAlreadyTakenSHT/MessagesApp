@@ -27,6 +27,9 @@ sealed interface Frame {
         val height: Int = 0,
     ) : Frame
 
+    /** The sender's screen was captured while this conversation was on it, see [Capture]. */
+    data class Captured(val msgId: String, val timestamp: Long, val timer: MessageTimer?, val what: Capture) : Frame
+
     /** The attachment of [msgId] is wanted from [offset] on: what comes before is already there. */
     data class Want(val msgId: String, val offset: Long) : Frame
 
@@ -105,6 +108,11 @@ object Wire {
                 frame.timer?.sentMs?.let { json.put("ttl", it) }
                 frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
             }
+            is Frame.Captured -> {
+                json.put("t", "captured").put("id", frame.msgId).put("ts", frame.timestamp).put("what", frame.what.name.lowercase())
+                frame.timer?.sentMs?.let { json.put("ttl", it) }
+                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+            }
             is Frame.Want -> json.put("t", "want").put("id", frame.msgId).put("off", frame.offset)
             is Frame.Chunk -> {
                 val id = frame.msgId.toByteArray(Charsets.UTF_8)
@@ -143,6 +151,11 @@ object Wire {
                         json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
                         json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
                     )
+                }
+                "captured" -> {
+                    val what = Capture.entries.firstOrNull { it.name.lowercase() == json.optString("what") }
+                        ?: return Frame.Unknown(type)
+                    Frame.Captured(json.getString("id"), json.getLong("ts"), timer(json), what)
                 }
                 "want" -> Frame.Want(json.getString("id"), json.getLong("off"))
                 "ack" -> Frame.Ack(json.getString("id"))

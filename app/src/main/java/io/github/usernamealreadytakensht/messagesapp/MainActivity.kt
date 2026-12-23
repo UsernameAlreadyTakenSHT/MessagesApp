@@ -9,7 +9,10 @@ import android.app.KeyguardManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
+import android.app.Activity
+import android.util.Log
 import android.view.WindowManager
+import java.util.function.Consumer
 import androidx.compose.runtime.LaunchedEffect
 import io.github.usernamealreadytakensht.messagesapp.ui.LockScreen
 import kotlinx.coroutines.Dispatchers
@@ -76,13 +79,14 @@ class MainActivity : ComponentActivity() {
         // Someone who has no profile yet is asked once it is created, not before saying hello.
         if (permissionMissing && savedInstanceState == null && app.hasProfile.value) requestPermissions()
 
-        protectScreen(app.lock.kind.value)
+        protectScreen(app.lock.kind.value, app.screenSecurity.value)
 
         setContent {
             AppTheme {
                 val lockKind by app.lock.kind.collectAsState()
                 val locked by app.lock.locked.collectAsState()
-                LaunchedEffect(lockKind) { protectScreen(lockKind) }
+                val screenSecurity by app.screenSecurity.collectAsState()
+                LaunchedEffect(lockKind, screenSecurity) { protectScreen(lockKind, screenSecurity) }
                 if (locked) {
                     LockScreen(
                         kind = lockKind,
@@ -159,6 +163,8 @@ class MainActivity : ComponentActivity() {
                         journal = viewModel.journal.collectAsState().value,
                         nearby = viewModel.nearby.collectAsState().value,
                         onNearby = viewModel::setNearby,
+                        screenSecurity = screenSecurity,
+                        onScreenSecurity = viewModel::setScreenSecurity,
                         invitations = viewModel.invitations.collectAsState().value,
                         onInvitations = viewModel::setInvitations,
                         retention = viewModel.retention.collectAsState().value,
@@ -187,11 +193,12 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * With a lock, what the app shows stays out of screenshots, screen recordings and the
-     * picture Android keeps for the list of recent apps.
+     * Unless the user chose otherwise, what the app shows stays out of screenshots, screen
+     * recordings and the picture Android keeps for the list of recent apps. With a lock it
+     * always does: the lock would hide nothing from that list otherwise.
      */
-    private fun protectScreen(kind: LockKind) {
-        if (kind == LockKind.NONE) {
+    private fun protectScreen(kind: LockKind, secure: Boolean) {
+        if (kind == LockKind.NONE && !secure) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -228,8 +235,48 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    /** What Android calls when a picture of the screen is taken with the app on it; Android 14 on. */
+    private val screenshots: Any? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Activity.ScreenCaptureCallback { app.onScreenshot() } else null
+
+    /** What Android calls when the app comes in or out of a screen recording; Android 15 on. */
+    private val recordings: Any? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            Consumer<Int> { state -> app.onScreenRecording(state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE) }
+        } else {
+            null
+        }
+
+    /**
+     * Has Android say when the screen is captured, so that the contact whose conversation is
+     * on it can be told. Older versions of Android say nothing of it.
+     */
+    private fun watchCaptures(on: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val callback = screenshots as Activity.ScreenCaptureCallback
+                if (on) registerScreenCaptureCallback(mainExecutor, callback) else unregisterScreenCaptureCallback(callback)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("UNCHECKED_CAST")
+                val callback = recordings as Consumer<Int>
+                if (on) {
+                    val state = windowManager.addScreenRecordingCallback(mainExecutor, callback)
+                    app.onScreenRecording(state == WindowManager.SCREEN_RECORDING_STATE_VISIBLE)
+                } else {
+                    windowManager.removeScreenRecordingCallback(callback)
+                    app.onScreenRecording(false)
+                }
+            }
+        } catch (e: RuntimeException) {
+            // A phone whose Android does not let apps know.
+            Log.w("MainActivity", "Cannot watch for captures of the screen", e)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        watchCaptures(true)
         app.lock.onReturn()
         systemLockAvailable = getSystemService(KeyguardManager::class.java).isDeviceSecure
         permissionMissing = app.missingPermissions().isNotEmpty()
@@ -258,6 +305,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        watchCaptures(false)
         // Turning the phone round is not leaving.
         if (!isChangingConfigurations) app.lock.onLeave()
         app.onBackground()

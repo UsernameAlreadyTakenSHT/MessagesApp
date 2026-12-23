@@ -179,6 +179,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Makes the link and QR code given out so far useless, and new ones to give instead. */
     fun newLink() = app.newAddress()
 
+    /** Whether the app stays out of screenshots and recordings, see [MessagesApplication.screenSecurity]. */
+    val screenSecurity: StateFlow<Boolean> = app.screenSecurity
+
+    fun setScreenSecurity(on: Boolean) = app.setScreenSecurity(on)
+
     /** Whether someone new can ask to be a contact, see [MessagesApplication.invitations]. */
     val invitations: StateFlow<Boolean> = app.invitations
 

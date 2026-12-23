@@ -81,11 +81,17 @@ internal fun SettingsRow(
 
 /** A line that is on or off: the whole of it is the switch. */
 @Composable
-internal fun SettingsSwitch(title: String, summary: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingsSwitch(
+    title: String,
+    summary: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .heightIn(min = 56.dp)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -96,7 +102,7 @@ internal fun SettingsSwitch(title: String, summary: String?, checked: Boolean, o
                 Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

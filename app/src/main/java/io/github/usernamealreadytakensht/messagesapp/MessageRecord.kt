@@ -2,6 +2,7 @@ package io.github.usernamealreadytakensht.messagesapp
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
+import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.json.JSONException
 import org.json.JSONObject
@@ -24,6 +25,7 @@ internal object MessageRecord {
         message.timer?.seenMs?.let { json.put("n", it) }
         message.expiresAt?.let { json.put("d", it) }
         if (!message.seen) json.put("r", false)
+        message.capture?.let { json.put("c", it.name) }
         message.attachment?.let {
             json.put(
                 "m",
@@ -51,6 +53,7 @@ internal object MessageRecord {
             expiresAt = if (json.has("d")) json.getLong("d") else null,
             // Not said of a message from before this was kept: those count as seen.
             seen = json.optBoolean("r", true),
+            capture = if (json.has("c")) Capture.valueOf(json.getString("c")) else null,
             attachment = json.optJSONObject("m")?.let {
                 Attachment(
                     Attachment.Kind.valueOf(it.getString("k")), it.getLong("z"), it.getString("h"), it.optLong("u"),

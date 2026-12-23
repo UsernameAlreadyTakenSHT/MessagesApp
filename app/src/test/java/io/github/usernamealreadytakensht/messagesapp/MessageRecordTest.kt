@@ -2,6 +2,7 @@ package io.github.usernamealreadytakensht.messagesapp
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
+import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,6 +30,14 @@ class MessageRecordTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `that a screen was captured is written down`() {
+        for (what in Capture.entries) {
+            val message = message("", true, ChatMessage.Status.RECEIVED, outgoing = false).copy(capture = what)
+            assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }
     }
 

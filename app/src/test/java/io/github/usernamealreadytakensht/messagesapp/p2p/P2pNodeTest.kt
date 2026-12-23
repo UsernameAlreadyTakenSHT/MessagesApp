@@ -1334,6 +1334,46 @@ class P2pNodeTest {
     private suspend fun P2pNode.awaitAttachment(peerId: String) = awaitMessage(peerId) { it.attachment != null }
 
     @Test
+    fun `a contact is told that the screen was captured, and whoever captured cannot take it back`(): Unit = runBlocking {
+        conversation()
+        alice.postCapture(bob.id, Capture.SCREENSHOT)
+        // Twice in a row is said once.
+        alice.postCapture(bob.id, Capture.SCREENSHOT)
+
+        val told = bob.awaitMessage(alice.id) { it.capture == Capture.SCREENSHOT }
+        assertFalse(told.outgoing)
+        assertFalse(told.seen)
+        assertEquals("", told.text)
+        val said = alice.awaitMessage(bob.id) { it.capture != null && it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(1, alice.messages.value[bob.id]!!.count { it.capture != null })
+
+        // Alice tries to delete it, as her own app would not let her; and as another app might.
+        alice.deleteMessage(bob.id, said.id, outgoing = true)
+        assertTrue(alice.messages.value[bob.id]!!.any { it.id == said.id })
+        alice.sendText(bob.id, "after")
+        bob.awaitMessage(alice.id) { it.text == "after" }
+        assertTrue(bob.messages.value[alice.id]!!.any { it.capture == Capture.SCREENSHOT })
+
+        // Another way of capturing is another thing to know.
+        alice.postCapture(bob.id, Capture.RECORDING)
+        bob.awaitMessage(alice.id) { it.capture == Capture.RECORDING }
+    }
+
+    @Test
+    fun `someone who only asked to be a contact is not told that the screen was captured`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        bob.awaitState(alice.id, LinkState.CONNECTED)
+        alice.sendText(bob.id, "hello")
+        bob.awaitMessage(alice.id) { it.text == "hello" }
+
+        // Bob looks at the request and captures it: nothing is written, and Alice is not accepted.
+        bob.postCapture(alice.id, Capture.SCREENSHOT)
+        assertTrue(bob.messages.value[alice.id]!!.none { it.capture != null })
+        assertTrue(bob.peers.value[alice.id]!!.isRequest)
+    }
+
+    @Test
     fun `an attachment reaches the peer whole, in pieces, and comes back acknowledged`(): Unit = runBlocking {
         conversation()
         val (aliceFiles, _) = alice.withFiles()

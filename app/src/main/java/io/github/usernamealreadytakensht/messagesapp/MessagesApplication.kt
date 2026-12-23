@@ -13,6 +13,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
+import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Deletion
 import io.github.usernamealreadytakensht.messagesapp.p2p.Keys
@@ -157,6 +158,43 @@ class MessagesApplication : Application() {
         if (on == _nearby.value) return
         appPrefs.edit().putBoolean(KEY_NEARBY, on).commit()
         restart()
+    }
+
+    private val _screenSecurity by lazy { MutableStateFlow(appPrefs.getBoolean(KEY_SCREEN_SECURITY, true)) }
+
+    /**
+     * Whether what the app shows stays out of screenshots, screen recordings and the picture
+     * Android keeps for the list of recent apps. For every profile alike.
+     */
+    val screenSecurity: StateFlow<Boolean> get() = _screenSecurity.asStateFlow()
+
+    fun setScreenSecurity(on: Boolean) {
+        appPrefs.edit().putBoolean(KEY_SCREEN_SECURITY, on).apply()
+        _screenSecurity.value = on
+    }
+
+    /** Whether Android says the app is in a screen recording right now. */
+    @Volatile
+    private var recorded = false
+
+    /** Whether the app keeps itself out of what captures the screen, as [MainActivity] sets it. */
+    private val screenProtected get() = _screenSecurity.value || lock.kind.value != LockKind.NONE
+
+    /** Android says a picture of the screen was taken while the app was on it. */
+    fun onScreenshot() = captured(if (screenProtected) Capture.SCREENSHOT_BLOCKED else Capture.SCREENSHOT)
+
+    /** Android says the app started, or stopped, being in a screen recording. */
+    fun onScreenRecording(visible: Boolean) {
+        recorded = visible
+        if (visible) captured(if (screenProtected) Capture.RECORDING_BLOCKED else Capture.RECORDING)
+    }
+
+    /** Whoever the conversation on screen is with is told that it was captured. */
+    private fun captured(what: Capture) {
+        val peerId = reading ?: return
+        // Behind the lock, no conversation is on screen to be captured.
+        if (!isVisible || lock.locked.value) return
+        node.postCapture(peerId, what)
     }
 
     private val _startAtBoot by lazy { MutableStateFlow(appPrefs.getBoolean(KEY_START_AT_BOOT, false)) }
@@ -394,6 +432,8 @@ class MessagesApplication : Application() {
 
     fun setReading(peerId: String?) {
         reading = peerId
+        // A conversation opened while the screen is being recorded is in the recording too.
+        if (peerId != null && recorded) captured(if (screenProtected) Capture.RECORDING_BLOCKED else Capture.RECORDING)
         markRead()
     }
 
@@ -841,6 +881,7 @@ class MessagesApplication : Application() {
         const val KEY_PROFILES = "profiles"
         const val KEY_NEARBY = "nearby"
         const val KEY_START_AT_BOOT = "start_at_boot"
+        const val KEY_SCREEN_SECURITY = "screen_security"
 
         /** The profile of an install that never had another: its storage keeps the old names. */
         const val FIRST_PROFILE = "default"

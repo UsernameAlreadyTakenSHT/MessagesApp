@@ -82,9 +82,12 @@ internal class SealedSource(private val reader: SealedFile.Reader) : MediaDataSo
     override fun close() = reader.close()
 }
 
-/** "1:05" for a minute and five seconds. */
-internal fun clock(ms: Long): String {
-    val seconds = (ms.coerceAtLeast(0) + 500) / 1000
+/**
+ * "1:05" for a minute and five seconds. How long something lasts is said in whole seconds
+ * [up] from what it is, so that nothing that can be heard is said to last no time at all.
+ */
+internal fun clock(ms: Long, up: Boolean = false): String {
+    val seconds = (ms.coerceAtLeast(0) + if (up) 999 else 0) / 1000
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
@@ -194,9 +197,9 @@ internal fun Thumbnail(media: MediaFiles, attachment: Attachment) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
             }
             Text(
-                clock(attachment.durationMs),
+                clock(attachment.durationMs, up = true),
                 Modifier
-                    .align(Alignment.BottomStart)
+                    .align(Alignment.TopStart)
                     .padding(8.dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -326,7 +329,7 @@ internal fun VoiceRow(player: VoicePlayer, attachment: Attachment, content: Colo
         )
         Text(
             if (unavailable) stringResource(R.string.media_unavailable)
-            else clock(if (mine) player.positionMs.toLong() else attachment.durationMs),
+            else if (mine) clock(player.positionMs.toLong()) else clock(attachment.durationMs, up = true),
             style = MaterialTheme.typography.labelMedium,
             color = content,
         )
@@ -548,7 +551,7 @@ private fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
                 trackColor = Color.White.copy(alpha = 0.3f),
                 drawStopIndicator = {},
             )
-            Text(clock(durationMs.toLong()), color = Color.White, style = MaterialTheme.typography.labelMedium)
+            Text(clock(durationMs.toLong(), up = true), color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

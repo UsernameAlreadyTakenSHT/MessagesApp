@@ -83,6 +83,8 @@ fun OptionsScreen(
     journal: List<String>,
     nearby: Boolean,
     onNearby: (Boolean) -> Unit,
+    screenSecurity: Boolean,
+    onScreenSecurity: (Boolean) -> Unit,
     invitations: Boolean,
     onInvitations: (Boolean) -> Unit,
     retention: Retention,
@@ -178,13 +180,24 @@ fun OptionsScreen(
                             }
                         ),
                     ) { page = OptionsPage.LOCK }
+                    // With a lock it is not a choice: the lock would hide nothing from the list of recent apps.
+                    SettingsSwitch(
+                        stringResource(R.string.screen_security_title),
+                        stringResource(
+                            if (lockKind == LockKind.NONE) R.string.screen_security_help else R.string.screen_security_locked
+                        ),
+                        checked = screenSecurity || lockKind != LockKind.NONE,
+                        enabled = lockKind == LockKind.NONE,
+                        onChange = onScreenSecurity,
+                    )
+                    SettingsNote(stringResource(R.string.capture_note))
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.options_contacts))
                     SettingsSwitch(
                         stringResource(R.string.invitations_title),
                         stringResource(R.string.invitations_help),
                         invitations,
-                        onInvitations,
+                        onChange = onInvitations,
                     )
                     SettingsRow(
                         stringResource(R.string.options_blocked),
@@ -265,7 +278,7 @@ fun OptionsScreen(
                         stringResource(R.string.start_at_boot_title),
                         stringResource(R.string.start_at_boot_help),
                         startAtBoot,
-                        onStartAtBoot,
+                        onChange = onStartAtBoot,
                     )
                     SettingsRow(
                         stringResource(R.string.options_battery),
@@ -274,7 +287,7 @@ fun OptionsScreen(
                     )
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.options_nearby))
-                    SettingsSwitch(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
+                    SettingsSwitch(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onChange = onNearby)
                 }
 
                 OptionsPage.HELP -> {

@@ -83,3 +83,23 @@ data class Transfer(
         fun key(peerId: String, msgId: String, outgoing: Boolean) = "${if (outgoing) '>' else '<'}$peerId/$msgId"
     }
 }
+
+/**
+ * A way a screen is captured while a conversation is on it, which the other side is told of.
+ *
+ * The device that was captured is the one that says so: an app that was changed, or a second
+ * phone held in front of the first, says nothing.
+ */
+enum class Capture {
+    /** A picture of the screen was taken. */
+    SCREENSHOT,
+
+    /** The screen started being recorded, or was already when the conversation was opened. */
+    RECORDING,
+
+    /** A picture of the screen was taken, in which the app kept itself from showing. */
+    SCREENSHOT_BLOCKED,
+
+    /** The screen started being recorded, and the app kept itself out of the recording. */
+    RECORDING_BLOCKED,
+}

@@ -21,6 +21,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- To ask, from the options, that Android does not put the app to sleep in the background. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- To know when the screen is captured with a conversation on it, and tell the contact.
+         Android 14 and later for screenshots, 15 and later for recordings. -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_RECORDING" />
     <!-- To lock the app with the fingerprint or the screen lock of the phone. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 

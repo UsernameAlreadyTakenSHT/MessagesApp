@@ -22,6 +22,17 @@ class WireTest {
     }
 
     @Test
+    fun `a captured screen is said with what captured it`() {
+        for (what in Capture.entries) {
+            val frame = Frame.Captured("c1", 7, MessageTimer(60_000, 5_000), what)
+            assertEquals(frame, Wire.decode(Wire.encode(frame)))
+        }
+        assertEquals(Frame.Captured("c2", 8, null, Capture.SCREENSHOT), Wire.decode(Wire.encode(Frame.Captured("c2", 8, null, Capture.SCREENSHOT))))
+        // A way of capturing that this version does not know is a frame it does not know.
+        assertEquals(Frame.Unknown("captured"), Wire.decode("""{"t":"captured","id":"a","ts":1,"what":"hologram"}""".toByteArray()))
+    }
+
+    @Test
     fun `an attachment is announced, asked for and sent in pieces`() {
         val media = Frame.Media("m1", 5, MessageTimer(60_000, 5_000), Attachment.Kind.VIDEO, 123_456, "hash", 9_000, 640, 480)
         assertEquals(media, Wire.decode(Wire.encode(media)))

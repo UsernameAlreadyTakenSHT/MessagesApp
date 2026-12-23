@@ -121,6 +121,11 @@ data class ChatMessage(
     val seen: Boolean = true,
     /** The picture, film or voice it carries, if any. */
     val attachment: Attachment? = null,
+    /**
+     * Set on what stands in a conversation in place of words to say that its writer's screen
+     * was captured while the conversation was on it.
+     */
+    val capture: Capture? = null,
 ) {
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED

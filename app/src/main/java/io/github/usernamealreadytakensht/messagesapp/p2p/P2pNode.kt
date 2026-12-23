@@ -770,8 +770,21 @@ class P2pNode(
         if (file(peerId, "", attachment)) scope.launch { flush(peerId, connect = true) }
     }
 
+    /**
+     * This device's screen was captured while the conversation with [peerId] was on it: the
+     * contact is told, and it is written in the conversation on both sides. Someone who only
+     * asked to be a contact is told nothing, this included.
+     */
+    fun postCapture(peerId: String, what: Capture) {
+        if (_peers.value[peerId]?.isContact != true) return
+        // Said once: a screen that is captured twice in a row is one thing to know.
+        val last = _messages.value[peerId].orEmpty().lastOrNull { it.outgoing }
+        if (last != null && last.capture == what && now() - last.timestamp < CAPTURE_QUIET_MS) return
+        if (file(peerId, "", capture = what)) scope.launch { flush(peerId, connect = true) }
+    }
+
     /** Puts a new outgoing message at the end of the conversation; false if it may not go. */
-    private fun file(peerId: String, text: String, attachment: Attachment? = null): Boolean {
+    private fun file(peerId: String, text: String, attachment: Attachment? = null, capture: Capture? = null): Boolean {
         if (peerId in _blocked.value) return false
         // Writing back to someone who asked is saying yes.
         acceptRequest(peerId)
@@ -784,6 +797,7 @@ class P2pNode(
             status = ChatMessage.Status.SENDING,
             timer = _peers.value[peerId]?.timer,
             attachment = attachment,
+            capture = capture,
         ))
         return true
     }
@@ -797,6 +811,8 @@ class P2pNode(
      * runs something else, to forget what it already received.
      */
     fun deleteMessage(peerId: String, msgId: String, outgoing: Boolean) {
+        // Whoever captured a screen does not get to take back that it was said.
+        if (outgoing && isCapture(peerId, msgId, outgoing = true)) return
         if (remove(peerId, msgId, outgoing)) owe(peerId, listOf(Deletion(msgId, outgoing)))
     }
 
@@ -811,6 +827,9 @@ class P2pNode(
         }
         scope.launch { flush(peerId, connect = true) }
     }
+
+    private fun isCapture(peerId: String, msgId: String, outgoing: Boolean) =
+        _messages.value[peerId].orEmpty().any { it.id == msgId && it.outgoing == outgoing && it.capture != null }
 
     /** Takes a message out of a conversation; false if it was not there. */
     private fun remove(peerId: String, msgId: String, outgoing: Boolean): Boolean {
@@ -859,8 +878,11 @@ class P2pNode(
                 if (_messages.value[peerId].orEmpty().none { it.outgoing && it.id == message.id }) continue
                 val sent = try {
                     val attachment = message.attachment
+                    val capture = message.capture
                     link.send(
-                        if (attachment == null) {
+                        if (capture != null) {
+                            Frame.Captured(message.id, message.timestamp, message.timer, capture)
+                        } else if (attachment == null) {
                             Frame.Text(message.id, message.text, message.timestamp, message.timer)
                         } else {
                             Frame.Media(
@@ -1026,6 +1048,13 @@ class P2pNode(
                         }
                     }
 
+                    is Frame.Captured -> {
+                        if (receive(peerId, frame.msgId, "", frame.timestamp, frame.timer, capture = frame.what)) {
+                            note("${label(peerId)} captured the screen")
+                            link.send(Frame.Ack(frame.msgId))
+                        }
+                    }
+
                     is Frame.Media -> offer(link, frame)
                     is Frame.Want -> startUpload(link, frame)
                     is Frame.Chunk -> if (take(peerId, frame)) link.send(Frame.Ack(frame.msgId))
@@ -1036,7 +1065,9 @@ class P2pNode(
                     }
                     is Frame.Delete -> {
                         // What they wrote is what we received, and the other way round.
-                        if (remove(peerId, frame.msgId, outgoing = !frame.mine)) note("${label(peerId)} deleted a message")
+                        // That they captured the screen stays written here, whatever they ask.
+                        val kept = frame.mine && isCapture(peerId, frame.msgId, outgoing = false)
+                        if (!kept && remove(peerId, frame.msgId, outgoing = !frame.mine)) note("${label(peerId)} deleted a message")
                         // Deleted by its writer while it was still arriving: the rest is not wanted.
                         if (frame.mine) dropReceptions(peerId, frame.msgId)
                         link.send(Frame.Deleted(frame.msgId, frame.mine))
@@ -1121,6 +1152,7 @@ class P2pNode(
         timestamp: Long,
         timer: MessageTimer?,
         attachment: Attachment? = null,
+        capture: Capture? = null,
     ): Boolean {
         var kept = true
         _messages.update { all ->
@@ -1154,6 +1186,7 @@ class P2pNode(
                 expiresAt = timer?.sentMs?.let { latest + it },
                 seen = false,
                 attachment = attachment,
+                capture = capture,
             ))
         }
         return kept
@@ -1387,6 +1420,9 @@ class P2pNode(
         const val MAX_REQUEST_MESSAGES = 20
         const val MAX_REQUEST_TEXT = 2_000
         const val MAX_NICKNAME_LENGTH = 40
+
+        /** For this long after saying that the screen was captured, the same is not said again. */
+        const val CAPTURE_QUIET_MS = 3_000L
 
         /** How many attachments can be arriving from one peer at once; a new one pushes the oldest out. */
         const val MAX_RECEPTIONS = 2
