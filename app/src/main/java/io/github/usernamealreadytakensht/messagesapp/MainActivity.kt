@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
                         onMessageNotifications = viewModel::setMessageNotifications,
                         permissionMissing = permissionMissing,
                         onGrantPermission = ::requestPermissions,
+                        journal = viewModel.journal.collectAsState().value,
                         onBack = viewModel::closeOptions,
                     )
                 } else {

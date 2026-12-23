@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,6 +60,7 @@ class MessagesApplication : Application() {
 
     val node: P2pNode by lazy {
         P2pNode(signer, profileName.value, scope).also { node ->
+            node.onEvent = ::note
             restoreContacts(node)
             val store = MessageStore(this)
             node.restoreMessages(store.load())
@@ -75,9 +77,21 @@ class MessagesApplication : Application() {
         }
     }
 
+    private val _journal = MutableStateFlow<List<String>>(emptyList())
+
+    /** What happened on the network side lately, oldest first, for finding out what fails. */
+    val journal: StateFlow<List<String>> = _journal.asStateFlow()
+
+    /** Adds a line to the [journal], stamped with the time. Only the last ones are kept. */
+    fun note(event: String) {
+        Log.i(TAG, event)
+        val line = "${java.time.LocalTime.now().withNano(0)}  $event"
+        _journal.update { (it + line).takeLast(JOURNAL_SIZE) }
+    }
+
     private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
-    private val tor: TorTransport by lazy { TorTransport(this, node, scope) }
+    private val tor: TorTransport by lazy { TorTransport(this, node, scope, ::note) }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
     private var retrying: Job? = null
@@ -169,12 +183,15 @@ class MessagesApplication : Application() {
         if (!_hasProfile.value) return
         scope.launch(Dispatchers.IO) {
             gate.withLock {
-                if (canUseLocalNetwork()) {
+                if (!canUseLocalNetwork()) {
+                    note("Wi-Fi off: the local network permission is not granted")
+                } else {
                     if (_port.value == null) {
                         try {
                             _port.value = node.start(P2pNode.DEFAULT_PORT)
+                            note("Listening on the local network, port ${_port.value}")
                         } catch (e: IOException) {
-                            Log.w(TAG, "Cannot listen for peers", e)
+                            note("Cannot listen on the local network: ${e.message}")
                         }
                     }
                     _port.value?.let { port ->
@@ -201,15 +218,12 @@ class MessagesApplication : Application() {
         }
     }
 
-    /** The app left the screen: stop searching, but keep open links and stay reachable. */
+    /**
+     * The app left the screen. Everything goes on behind the notification, searching included:
+     * a contact that shows up meanwhile is linked to, and gets what was waiting for it.
+     */
     fun onBackground() {
         isVisible = false
-        scope.launch {
-            gate.withLock {
-                lan.stopDiscovery()
-                bluetooth.stopScan()
-            }
-        }
     }
 
     fun rename(name: String) {
@@ -319,6 +333,7 @@ class MessagesApplication : Application() {
         const val KEY_CONTACTS = "contacts"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
+        const val JOURNAL_SIZE = 300
         const val RETRY_INTERVAL_MS = 15_000L
 
         /** Android 17 put reaching devices on the local network behind a runtime permission. */

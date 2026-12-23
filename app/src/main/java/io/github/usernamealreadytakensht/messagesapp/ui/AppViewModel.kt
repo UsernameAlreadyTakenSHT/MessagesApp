@@ -69,6 +69,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMessageNotifications(choice: MessageNotifications) = app.setMessageNotifications(choice)
 
+    val journal: StateFlow<List<String>> = app.journal
+
     /** Whether the options page is on screen. */
     var optionsOpen by mutableStateOf(false)
         private set

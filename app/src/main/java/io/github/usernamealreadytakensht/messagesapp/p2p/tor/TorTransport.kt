@@ -40,6 +40,7 @@ class TorTransport(
     private val context: Context,
     private val node: P2pNode,
     private val scope: CoroutineScope,
+    private val onEvent: (String) -> Unit = {},
 ) {
     enum class Status { OFF, STARTING, ON }
 
@@ -61,6 +62,7 @@ class TorTransport(
                 run()
             } catch (e: Exception) {
                 Log.w(TAG, "Tor is not available", e)
+                onEvent("Tor failed to start: ${e.message ?: e.javaClass.simpleName}")
                 node.routeByOnion = null
                 node.announceOnion(null)
                 _status.value = Status.OFF
@@ -101,6 +103,7 @@ class TorTransport(
         node.announceOnion(onion)
         _status.value = Status.ON
         Log.i(TAG, "Reachable through Tor")
+        onEvent("Tor ready, reachable at ${onion.take(8)}…")
 
         node.dialContacts()
         while (true) {

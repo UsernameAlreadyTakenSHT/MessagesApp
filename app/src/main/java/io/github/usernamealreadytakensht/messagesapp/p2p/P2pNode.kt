@@ -57,6 +57,25 @@ class P2pNode(
     @Volatile
     var routeAnywhere: ((peerId: String) -> Route?)? = null
 
+    /**
+     * Told what happens on the network side, in words: who was seen, each attempt to connect and
+     * why it failed. For someone trying to find out why a message does not go through.
+     */
+    @Volatile
+    var onEvent: ((String) -> Unit)? = null
+
+    private fun note(event: String) {
+        onEvent?.invoke(event)
+    }
+
+    /** A peer as the journal names it: its name and the start of its id. */
+    private fun label(peerId: String) = "${_peers.value[peerId]?.name ?: "?"} (${peerId.take(6)})"
+
+    private fun describe(route: Route) = when (route) {
+        is TcpRoute -> "${route.transport} ${route.endpoint.host}:${route.endpoint.port}"
+        else -> route.transport.toString()
+    }
+
     private val lock = Mutex()
     private val links = HashMap<String, PeerLink>()
     /** Connection attempts in progress, each completed when it ends, whatever the outcome. */
@@ -138,6 +157,7 @@ class P2pNode(
      */
     fun onPeerDiscovered(id: String, name: String, route: Route, nameIsHint: Boolean = false) {
         if (id == this.id) return
+        val isNews = _peers.value[id]?.routes?.get(route.transport) != route
         _peers.update { peers ->
             val known = peers[id]
             peers + (id to (known?.copy(
@@ -145,6 +165,7 @@ class P2pNode(
                 routes = known.routes + (route.transport to route),
             ) ?: PeerInfo(id, name, routes = mapOf(route.transport to route))))
         }
+        if (isNews) note("Seen ${label(id)} at ${describe(route)}")
         dialIfContact(id)
     }
 
@@ -176,6 +197,7 @@ class P2pNode(
 
     /** Records that the peer [id] can no longer be reached through [transport]. */
     fun onPeerLost(id: String, transport: Transport) {
+        if (_peers.value[id]?.routes?.containsKey(transport) == true) note("Lost sight of ${label(id)} on $transport")
         _peers.update { peers ->
             val known = peers[id] ?: return@update peers
             val left = known.copy(routes = known.routes - transport)
@@ -290,7 +312,8 @@ class P2pNode(
     suspend fun accept(duplex: Duplex, transport: Transport) {
         try {
             adopt(handshake(duplex, transport, initiatedByUs = false), null)
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            note("Incoming $transport connection dropped: ${e.message}")
             duplex.close()
         }
     }
@@ -309,7 +332,15 @@ class P2pNode(
             val peer = _peers.value[peerId] ?: return false
             val routes = peer.routes.values.sortedBy { it.transport } +
                 listOfNotNull(peer.onion?.let { routeByOnion?.invoke(it) }, routeAnywhere?.invoke(peerId))
-            if (routes.isEmpty()) return false
+            if (routes.isEmpty()) {
+                val tor = when {
+                    peer.onion == null -> "its Tor address is not known yet"
+                    routeByOnion == null -> "Tor is not ready here"
+                    else -> "Tor gave no route"
+                }
+                note("No way to reach ${label(peerId)}: not seen nearby, $tor")
+                return false
+            }
             connecting[peerId] = attempt
             setState(peerId, LinkState.CONNECTING)
             routes
@@ -321,9 +352,12 @@ class P2pNode(
         }
         try {
             for (route in routes) {
+                note("Dialing ${label(peerId)} by ${describe(route)}")
                 try {
-                    connect(route)
-                } catch (_: IOException) {
+                    val answered = connect(route)
+                    if (answered != peerId) note("${describe(route)} led to someone else (${answered.take(6)})")
+                } catch (e: IOException) {
+                    note("${describe(route)} to ${label(peerId)} failed: ${e.message ?: e.javaClass.simpleName}")
                 }
                 if (linkFor(peerId) != null) break
             }
@@ -363,6 +397,7 @@ class P2pNode(
         } catch (_: IOException) {
             false
         }
+        note(if (sent) "Message handed to the link to ${label(peerId)}" else "Message to ${label(peerId)} could not leave")
         advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
         // A link may have opened just as this attempt gave up.
         if (!sent) linkFor(peerId)?.let { resendFailed(it) }
@@ -463,6 +498,7 @@ class P2pNode(
             link.close()
             return
         }
+        note("Linked to ${label(peerId)} by ${link.transport}, ${if (link.initiatedByUs) "dialed from here" else "dialed by them"}")
         scope.launch(Dispatchers.IO) { readLoop(link) }
         scope.launch { pingLoop(link) }
         scope.launch {
@@ -486,13 +522,17 @@ class P2pNode(
                         link.send(Frame.Ack(frame.msgId))
                     }
 
-                    is Frame.Ack -> advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                    is Frame.Ack -> {
+                        note("${label(peerId)} confirmed a message")
+                        advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                    }
                     is Frame.Address -> setOnion(peerId, frame.onion)
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
                 }
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            note("Link to ${label(peerId)} by ${link.transport} ended: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             link.close()
             withContext(NonCancellable) {

@@ -74,6 +74,8 @@
     <string name="new_message">New message</string>
 
     <string name="options">Options</string>
+    <string name="options_journal">Connection journal</string>
+    <string name="journal_help">What the app tried lately and why it failed. It stays on this phone.</string>
     <string name="options_permissions">Permissions</string>
     <string name="options_notifications">Message notifications</string>
     <string name="notifications_hidden">Notify, hiding contact and message</string>

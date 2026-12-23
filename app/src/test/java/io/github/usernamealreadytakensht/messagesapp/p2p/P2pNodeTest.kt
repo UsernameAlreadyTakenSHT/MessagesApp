@@ -428,6 +428,8 @@ class P2pNodeTest {
         assertFalse(alice.peers.value.containsKey(carol))
 
         alice.connect(routeTo(bob))
+        // Bob can only close a link he has finished accepting.
+        bob.awaitState(alice.id, LinkState.CONNECTED)
         bob.stop()
         alice.awaitState(bob.id, LinkState.DISCONNECTED)
         alice.onPeerLost(bob.id, Transport.LAN)

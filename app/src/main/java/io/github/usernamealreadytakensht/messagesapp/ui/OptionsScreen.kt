@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,7 +26,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
@@ -38,6 +42,7 @@ fun OptionsScreen(
     onMessageNotifications: (MessageNotifications) -> Unit,
     permissionMissing: Boolean,
     onGrantPermission: () -> Unit,
+    journal: List<String>,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -90,6 +95,32 @@ fun OptionsScreen(
                         Text(stringResource(R.string.permission_grant))
                     }
                 }
+            }
+
+            Section(stringResource(R.string.options_journal))
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.journal_help),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val context = LocalContext.current
+                FilledTonalButton(
+                    onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("journal", journal.joinToString("\n")))
+                    },
+                    enabled = journal.isNotEmpty(),
+                ) {
+                    Text(stringResource(R.string.copy))
+                }
+                // Newest first: what just failed is what someone comes here for.
+                Text(
+                    journal.asReversed().joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(bottom = 24.dp),
+                )
             }
         }
     }
