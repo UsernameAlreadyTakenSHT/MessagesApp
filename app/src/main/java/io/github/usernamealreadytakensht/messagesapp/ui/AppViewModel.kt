@@ -79,6 +79,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Deletes a message of the open conversation, for both sides. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
 
+    /** The app is about to show another screen of its own: coming back does not ask to unlock. */
+    fun expectReturn() = app.lock.expectReturn()
+
+    /** Makes the link and QR code given out so far useless, and new ones to give instead. */
+    fun newLink() = app.newAddress()
+
     fun rename(name: String) = app.rename(name)
 
     val messageNotifications: StateFlow<MessageNotifications> = app.messageNotifications

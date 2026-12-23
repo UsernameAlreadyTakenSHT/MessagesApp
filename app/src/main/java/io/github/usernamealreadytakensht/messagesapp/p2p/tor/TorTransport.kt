@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.freehaven.tor.control.TorControlCommands
 import net.freehaven.tor.control.TorControlConnection
@@ -53,6 +54,52 @@ class TorTransport(
     private var started = false
     private var service: TorService? = null
 
+    /** The onion service as published: how to talk to Tor, the local port, the address. */
+    private class Published(val control: TorControlConnection, val localPort: Int, val onion: String)
+
+    /** Null until the service is published. Read and changed under [publishing]. */
+    private var published: Published? = null
+    private val publishing = Any()
+
+    /**
+     * Gives this profile a new onion address and retires the old one, which then leads
+     * nowhere: a link or QR code handed out before stops working. Who the user is does not
+     * change. Contacts with an open link are told the new address at once, the others the next
+     * time one opens, which this device must then be the one to start.
+     *
+     * Before Tor is up this only forgets the old key: the next start makes the new address.
+     */
+    suspend fun newAddress() = withContext(Dispatchers.IO) {
+        val onion = synchronized(publishing) {
+            val current = published
+            if (current == null) {
+                prefs.edit().remove(KEY_SERVICE_KEY).commit()
+                return@synchronized null
+            }
+            val reply = current.control.addOnion(NEW_KEY, mapOf(Onion.PORT to "$LOOPBACK:${current.localPort}"))
+            val onion = reply[TorControlCommands.HS_ADDRESS]?.takeIf(Onion::isValid)
+                ?: throw IOException("Tor gave no onion address")
+            val key = reply[TorControlCommands.HS_PRIVKEY] ?: throw IOException("Tor gave no service key")
+            // Kept before the old one is dropped: whatever happens next, there is an address.
+            prefs.edit().putString(KEY_SERVICE_KEY, key).commit()
+            try {
+                current.control.delOnion(current.onion)
+            } catch (e: IOException) {
+                Log.w(TAG, "Cannot retire the old onion address", e)
+            }
+            published = Published(current.control, current.localPort, onion)
+            onion
+        }
+        if (onion == null) {
+            onEvent("The Tor address will be new at the next start")
+        } else {
+            onEvent("New Tor address ${onion.take(8)}…, the old one is retired")
+            node.announceOnion(onion)
+            // Those who are not linked right now only learn it from a link opened from here.
+            node.dialContacts()
+        }
+    }
+
     /** Starts Tor and the onion service. Does nothing if already started. */
     @Synchronized
     fun start() {
@@ -68,6 +115,7 @@ class TorTransport(
                 node.routeByOnion = null
                 node.announceOnion(null)
                 _status.value = Status.OFF
+                synchronized(publishing) { published = null }
                 synchronized(this@TorTransport) { started = false }
             }
         }
@@ -100,7 +148,9 @@ class TorTransport(
             }
         }
 
-        val onion = publish(control, server.localPort)
+        val onion = synchronized(publishing) {
+            publish(control, server.localPort).also { published = Published(control, server.localPort, it) }
+        }
         node.routeByOnion = { address -> SocksRoute(socksPort, "$address.onion", Onion.PORT) }
         node.announceOnion(onion)
         _status.value = Status.ON

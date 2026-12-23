@@ -166,6 +166,7 @@ fun PeersScreen(
                 FloatingActionButtonMenuItem(
                     onClick = {
                         menuOpen = false
+                        viewModel.expectReturn()
                         scanner.launch(
                             ScanOptions()
                                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -229,6 +230,7 @@ fun PeersScreen(
             onSwitch = viewModel::switchProfile,
             onNew = viewModel::newProfile,
             suggestName = viewModel::suggestName,
+            onNewLink = viewModel::newLink,
             onDelete = viewModel::deleteProfile,
             onDismiss = { profileOpen = false },
         )

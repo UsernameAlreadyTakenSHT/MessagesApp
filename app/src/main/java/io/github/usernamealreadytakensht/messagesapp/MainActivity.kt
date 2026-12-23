@@ -1,6 +1,16 @@
 package io.github.usernamealreadytakensht.messagesapp
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.CancellationSignal
+import android.view.WindowManager
+import androidx.compose.runtime.LaunchedEffect
+import io.github.usernamealreadytakensht.messagesapp.ui.LockScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -43,6 +53,9 @@ class MainActivity : ComponentActivity() {
     /** Whether Android lets the app run in the background without putting it to sleep. */
     private var batteryUnrestricted by mutableStateOf(false)
 
+    /** Whether the phone has a lock of its own that the app can rely on. */
+    private var systemLockAvailable by mutableStateOf(false)
+
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             permissionMissing = app.missingPermissions().isNotEmpty()
@@ -57,8 +70,32 @@ class MainActivity : ComponentActivity() {
         // Someone who has no profile yet is asked once it is created, not before saying hello.
         if (permissionMissing && savedInstanceState == null && app.hasProfile.value) requestPermissions()
 
+        protectScreen(app.lock.kind.value)
+
         setContent {
             AppTheme {
+                val lockKind by app.lock.kind.collectAsState()
+                val locked by app.lock.locked.collectAsState()
+                LaunchedEffect(lockKind) { protectScreen(lockKind) }
+                if (locked) {
+                    LockScreen(
+                        kind = lockKind,
+                        waitMs = app.lock::waitMs,
+                        onSubmit = { secret ->
+                            // Made slow on purpose: off the thread that draws.
+                            withContext(Dispatchers.Default) { app.lock.open(secret) }
+                                .also { if (it == AppLock.Attempt.Opened) app.onUnlocked() }
+                        },
+                        onSystemUnlock = {
+                            askSystem {
+                                app.lock.openedBySystem()
+                                app.onUnlocked()
+                            }
+                        },
+                    )
+                    return@AppTheme
+                }
+
                 val hasProfile by app.hasProfile.collectAsState()
                 if (!hasProfile) {
                     WelcomeScreen(app.suggestedName) { name ->
@@ -108,6 +145,9 @@ class MainActivity : ComponentActivity() {
                         onAllowBattery = ::askBatteryExemption,
                         blocked = viewModel.blocked.collectAsState().value,
                         onUnblock = viewModel::unblock,
+                        lockKind = lockKind,
+                        systemLockAvailable = systemLockAvailable,
+                        onLock = ::chooseLock,
                         onBack = viewModel::closeOptions,
                     )
                 } else {
@@ -120,8 +160,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * With a lock, what the app shows stays out of screenshots, screen recordings and the
+     * picture Android keeps for the list of recent apps.
+     */
+    private fun protectScreen(kind: LockKind) {
+        if (kind == LockKind.NONE) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    /** Applies the lock the user chose in the options. */
+    private fun chooseLock(kind: LockKind, secret: String) {
+        when (kind) {
+            LockKind.NONE -> app.lock.clear()
+            // Only once the phone's own lock is seen to work here: no locking oneself out.
+            LockKind.SYSTEM -> askSystem { app.lock.setSystem() }
+            // Stretching the secret takes a moment.
+            else -> app.scope.launch { app.lock.setSecret(kind, secret) }
+        }
+    }
+
+    /**
+     * Has the phone check who holds it, with fingerprint or face where set up and its own PIN,
+     * pattern or password otherwise, and calls [onSuccess] if it vouches for them.
+     */
+    private fun askSystem(onSuccess: () -> Unit) {
+        val prompt = BiometricPrompt.Builder(this).setTitle(getString(R.string.lock_system_prompt))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            prompt.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            prompt.setDeviceCredentialAllowed(true)
+        }
+        prompt.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) = onSuccess()
+        })
+    }
+
     override fun onStart() {
         super.onStart()
+        app.lock.onReturn()
+        systemLockAvailable = getSystemService(KeyguardManager::class.java).isDeviceSecure
         permissionMissing = app.missingPermissions().isNotEmpty()
         app.onForeground()
     }
@@ -148,6 +232,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // Turning the phone round is not leaving.
+        if (!isChangingConfigurations) app.lock.onLeave()
         app.onBackground()
     }
 

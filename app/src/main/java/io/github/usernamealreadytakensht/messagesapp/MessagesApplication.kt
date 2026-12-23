@@ -121,6 +121,7 @@ class MessagesApplication : Application() {
         deleteSharedPreferences(prefsName(id))
         deleteSharedPreferences(torPrefsName(id))
         deleteDatabase(databaseName(id))
+        StorageKey.delete(storageKeyAlias(id))
         try {
             KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(keyAlias(id))
         } catch (e: Exception) {
@@ -196,6 +197,12 @@ class MessagesApplication : Application() {
             restoreContacts(node)
             restoreBlocked(node)
             restoreDeletions(node)
+            val key = StorageKey.forMessages(prefs, KEY_STORAGE_KEY, storageKeyAlias(activeProfile))
+            val store = MessageStore(this, databaseName(activeProfile), MessageCipher(key))
+            key.fill(0)
+            node.restoreMessages(store.load())
+            // Only once the conversations are back: what was read is told from what is there,
+            // and marks checked against nothing at all would all be dropped.
             restoreRead(node)
             scope.launch {
                 node.messages.collect { messages ->
@@ -205,8 +212,6 @@ class MessagesApplication : Application() {
             }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
-            val store = MessageStore(this, databaseName(activeProfile))
-            node.restoreMessages(store.load())
             // A state flow hands over the latest state: a burst of changes is written once.
             scope.launch(Dispatchers.IO) { node.messages.collect(store::save) }
             scope.launch {
@@ -219,6 +224,25 @@ class MessagesApplication : Application() {
                     .collect(::saveContacts)
             }
         }
+    }
+
+    /** What keeps the screens closed to anyone but the user, for every profile alike. */
+    val lock: AppLock by lazy {
+        AppLock(
+            object : LockSettings {
+                override fun read(key: String) = appPrefs.getString(key, null)
+
+                override fun write(values: Map<String, String?>) {
+                    appPrefs.edit().apply { for ((key, value) in values) putString(key, value) }.commit()
+                }
+            },
+            bind = { data -> StorageKey.bind(LOCK_KEY_ALIAS, data) },
+        )
+    }
+
+    /** The screens were just opened: what is on them now counts as seen. */
+    fun onUnlocked() {
+        if (_hasProfile.value) markRead()
     }
 
     /** How many of each peer's messages the user has seen, by peer id. */
@@ -243,7 +267,8 @@ class MessagesApplication : Application() {
     /** Counts as seen what the conversation on screen holds, if the app is on screen at all. */
     private fun markRead() {
         val peerId = reading ?: return
-        if (!isVisible) return
+        // Behind the lock nothing is on screen, whatever conversation was open before.
+        if (!isVisible || lock.locked.value) return
         val count = node.messages.value[peerId].orEmpty().count { !it.outgoing }
         if (readCounts.value[peerId] == count) return
         readCounts.update { it + (peerId to count) }
@@ -325,6 +350,17 @@ class MessagesApplication : Application() {
 
     val bluetoothStatus: StateFlow<BluetoothTransport.Status> get() = bluetooth.status
     val torStatus: StateFlow<TorTransport.Status> get() = tor.status
+
+    /** Replaces this profile's Tor address: the link and QR code given out so far stop working. */
+    fun newAddress() {
+        scope.launch {
+            try {
+                tor.newAddress()
+            } catch (e: IOException) {
+                note("Cannot make a new Tor address: ${e.message}")
+            }
+        }
+    }
 
     /** Where this device can be reached through Tor, or null while it cannot. */
     val onion: StateFlow<String?> get() = node.onion
@@ -616,6 +652,7 @@ class MessagesApplication : Application() {
         fun torPrefsName(profile: String) = if (profile == FIRST_PROFILE) "tor" else "tor_$profile"
         fun databaseName(profile: String) = if (profile == FIRST_PROFILE) "messages.db" else "messages_$profile.db"
         fun keyAlias(profile: String) = if (profile == FIRST_PROFILE) "identity" else "identity_$profile"
+        fun storageKeyAlias(profile: String) = if (profile == FIRST_PROFILE) "storage" else "storage_$profile"
 
         const val KEY_NAME = "name"
         const val KEY_RELAY = "relay"
@@ -623,6 +660,8 @@ class MessagesApplication : Application() {
         const val KEY_BLOCKED = "blocked"
         const val KEY_READ = "read"
         const val KEY_DELETIONS = "deletions"
+        const val KEY_STORAGE_KEY = "storage_key"
+        const val LOCK_KEY_ALIAS = "app_lock"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val JOURNAL_SIZE = 300

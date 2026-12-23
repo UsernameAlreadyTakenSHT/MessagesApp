@@ -873,10 +873,10 @@ class P2pNodeTest {
         alice.sendText(bob.id, "regretté")
         val message = alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.FAILED }
         alice.deleteMessage(bob.id, message.id, message.outgoing)
-        alice.post(bob.id, "gardé")
 
+        // Bob comes within reach: the next message finds its own way to him.
         alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
-        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "gardé")
         bob.awaitMessage(alice.id) { it.text == "gardé" }
         alice.awaitNoDeletion()
         assertEquals(listOf("gardé"), bob.messages.value[alice.id]!!.map { it.text })

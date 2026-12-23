@@ -2,10 +2,14 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +19,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -27,6 +36,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.usernamealreadytakensht.messagesapp.LockKind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,7 +52,15 @@ import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.R
 
-/** The app's settings. */
+/** The pages the options are sorted into. */
+private enum class OptionsPage(val title: Int, val detail: Int, val icon: ImageVector) {
+    NOTIFICATIONS(R.string.options_notifications, R.string.options_notifications_detail, Icons.Filled.Notifications),
+    PRIVACY(R.string.options_privacy, R.string.options_privacy_detail, Icons.Filled.Lock),
+    CONNECTION(R.string.options_connection, R.string.options_connection_detail, Icons.Filled.Share),
+    TROUBLESHOOTING(R.string.options_troubleshooting, R.string.options_troubleshooting_detail, Icons.Filled.Build),
+}
+
+/** The app's settings: a list of pages, each opening on what it holds. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OptionsScreen(
@@ -54,14 +77,21 @@ fun OptionsScreen(
     onAllowBattery: () -> Unit,
     blocked: List<Pair<String, String>>,
     onUnblock: (String) -> Unit,
+    lockKind: LockKind,
+    systemLockAvailable: Boolean,
+    onLock: (LockKind, String) -> Unit,
     onBack: () -> Unit,
 ) {
+    var page by rememberSaveable { mutableStateOf<OptionsPage?>(null) }
+    // From a page, back leads to the list; from the list, out of the options.
+    BackHandler(enabled = page != null) { page = null }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.options)) },
+                title = { Text(stringResource(page?.title ?: R.string.options)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (page == null) onBack() else page = null }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -71,122 +101,168 @@ fun OptionsScreen(
         Column(
             Modifier
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                // Room for the keyboard: what is typed here must stay in sight.
+                .imePadding()
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp)
         ) {
-            Section(stringResource(R.string.options_notifications))
-            Column(Modifier.selectableGroup()) {
-                Choice(
-                    title = stringResource(R.string.notifications_hidden),
-                    detail = stringResource(R.string.notifications_hidden_help),
-                    selected = messageNotifications == MessageNotifications.HIDDEN,
-                    onSelect = { onMessageNotifications(MessageNotifications.HIDDEN) },
-                )
-                Choice(
-                    title = stringResource(R.string.notifications_off),
-                    detail = stringResource(R.string.notifications_off_help),
-                    selected = messageNotifications == MessageNotifications.OFF,
-                    onSelect = { onMessageNotifications(MessageNotifications.OFF) },
-                )
-            }
-
-            Section(stringResource(R.string.options_startup))
-            Toggle(
-                stringResource(R.string.start_at_boot_title),
-                stringResource(R.string.start_at_boot_help),
-                startAtBoot,
-                onStartAtBoot,
-            )
-
-            Section(stringResource(R.string.options_battery))
-            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(if (batteryUnrestricted) R.string.battery_allowed else R.string.battery_restricted),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!batteryUnrestricted) {
-                    FilledTonalButton(onClick = onAllowBattery) { Text(stringResource(R.string.battery_allow)) }
+            when (page) {
+                null -> for (entry in OptionsPage.entries) {
+                    // Someone who refused a permission is shown where to give it.
+                    val warn = entry == OptionsPage.CONNECTION && permissionMissing
+                    PageRow(entry, warn) { page = entry }
                 }
-            }
 
-            Section(stringResource(R.string.options_nearby))
-            Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
+                OptionsPage.NOTIFICATIONS -> Column(Modifier.selectableGroup()) {
+                    Choice(
+                        title = stringResource(R.string.notifications_hidden),
+                        detail = stringResource(R.string.notifications_hidden_help),
+                        selected = messageNotifications == MessageNotifications.HIDDEN,
+                        onSelect = { onMessageNotifications(MessageNotifications.HIDDEN) },
+                    )
+                    Choice(
+                        title = stringResource(R.string.notifications_off),
+                        detail = stringResource(R.string.notifications_off_help),
+                        selected = messageNotifications == MessageNotifications.OFF,
+                        onSelect = { onMessageNotifications(MessageNotifications.OFF) },
+                    )
+                }
 
-            Section(stringResource(R.string.options_blocked))
-            if (blocked.isEmpty()) {
-                Text(
-                    stringResource(R.string.blocked_none),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                )
-            }
-            for ((id, name) in blocked) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text(name, style = MaterialTheme.typography.bodyLarge)
-                        // The start of the id: two people can go by the same name.
+                OptionsPage.PRIVACY -> {
+                    Section(stringResource(R.string.options_lock))
+                    LockSection(lockKind, systemLockAvailable, onLock)
+
+                    Section(stringResource(R.string.options_blocked))
+                    if (blocked.isEmpty()) {
                         Text(
-                            groupedId(id.take(8)),
+                            stringResource(R.string.blocked_none),
                             style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                         )
                     }
-                    TextButton(onClick = { onUnblock(id) }) { Text(stringResource(R.string.blocked_unblock)) }
+                    for ((id, name) in blocked) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                                Text(name, style = MaterialTheme.typography.bodyLarge)
+                                // The start of the id: two people can go by the same name.
+                                Text(
+                                    groupedId(id.take(8)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onUnblock(id) }) { Text(stringResource(R.string.blocked_unblock)) }
+                        }
+                    }
                 }
-            }
 
-            // Only for someone who refused a permission: nothing to say otherwise.
-            if (permissionMissing) {
-                Section(stringResource(R.string.options_permissions))
-                Column(
-                    Modifier.padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.permission_needed),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                OptionsPage.CONNECTION -> {
+                    // Only for someone who refused a permission: nothing to say otherwise.
+                    if (permissionMissing) {
+                        Section(stringResource(R.string.options_permissions))
+                        Column(
+                            Modifier.padding(horizontal = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.permission_needed),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FilledTonalButton(onClick = onGrantPermission) {
+                                Text(stringResource(R.string.permission_grant))
+                            }
+                        }
+                    }
+
+                    Section(stringResource(R.string.options_startup))
+                    Toggle(
+                        stringResource(R.string.start_at_boot_title),
+                        stringResource(R.string.start_at_boot_help),
+                        startAtBoot,
+                        onStartAtBoot,
                     )
-                    FilledTonalButton(onClick = onGrantPermission) {
-                        Text(stringResource(R.string.permission_grant))
+
+                    Section(stringResource(R.string.options_battery))
+                    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(if (batteryUnrestricted) R.string.battery_allowed else R.string.battery_restricted),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!batteryUnrestricted) {
+                            FilledTonalButton(onClick = onAllowBattery) { Text(stringResource(R.string.battery_allow)) }
+                        }
+                    }
+
+                    Section(stringResource(R.string.options_nearby))
+                    Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
+                }
+
+                OptionsPage.TROUBLESHOOTING -> {
+                    Section(stringResource(R.string.options_journal))
+                    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.journal_help),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val context = LocalContext.current
+                        FilledTonalButton(
+                            onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("journal", journal.joinToString("\n")))
+                            },
+                            enabled = journal.isNotEmpty(),
+                        ) {
+                            Text(stringResource(R.string.copy))
+                        }
+                        // Newest first: what just failed is what someone comes here for.
+                        Text(
+                            journal.asReversed().joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
                     }
                 }
             }
-
-            Section(stringResource(R.string.options_journal))
-            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.journal_help),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val context = LocalContext.current
-                FilledTonalButton(
-                    onClick = {
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("journal", journal.joinToString("\n")))
-                    },
-                    enabled = journal.isNotEmpty(),
-                ) {
-                    Text(stringResource(R.string.copy))
-                }
-                // Newest first: what just failed is what someone comes here for.
-                Text(
-                    journal.asReversed().joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(bottom = 24.dp),
-                )
-            }
         }
+    }
+}
+
+/** One line of the list of pages: what it is about, and a hint of what is inside. */
+@Composable
+private fun PageRow(page: OptionsPage, warn: Boolean, onOpen: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(page.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f).padding(horizontal = 24.dp)) {
+            Text(stringResource(page.title), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(if (warn) R.string.options_permission_missing else page.detail),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -201,18 +277,22 @@ private fun Section(title: String) {
 }
 
 @Composable
-private fun Choice(title: String, detail: String, selected: Boolean, onSelect: () -> Unit) {
+internal fun Choice(title: String, detail: String, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The row is the control: the button only shows the state.
-        RadioButton(selected = selected, onClick = null)
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
         Column(Modifier.padding(start = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 detail,
                 style = MaterialTheme.typography.bodyMedium,

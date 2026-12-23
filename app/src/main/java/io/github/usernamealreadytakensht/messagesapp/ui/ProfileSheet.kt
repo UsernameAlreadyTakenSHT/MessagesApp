@@ -59,6 +59,7 @@ fun ProfileSheet(
     onSwitch: (id: String) -> Unit,
     onNew: (name: String) -> Unit,
     suggestName: () -> String,
+    onNewLink: () -> Unit,
     onDelete: (id: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -66,6 +67,29 @@ fun ProfileSheet(
     val context = LocalContext.current
     var creating by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
+    var renewingLink by rememberSaveable { mutableStateOf(false) }
+
+    if (renewingLink) {
+        AlertDialog(
+            onDismissRequest = { renewingLink = false },
+            title = { Text(stringResource(R.string.link_new_title)) },
+            text = { Text(stringResource(R.string.link_new_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renewingLink = false
+                        onNewLink()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.link_new)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renewingLink = false }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 
     if (creating) {
         var newName by rememberSaveable { mutableStateOf(suggestName()) }
@@ -174,6 +198,10 @@ fun ProfileSheet(
                         ) {
                             Text(stringResource(R.string.share))
                         }
+                    }
+                    // For a code or link that went where it should not have.
+                    TextButton(onClick = { renewingLink = true }, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(R.string.link_new))
                     }
                 }
             }
