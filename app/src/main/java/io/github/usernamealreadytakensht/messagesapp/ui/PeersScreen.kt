@@ -222,6 +222,7 @@ fun PeersScreen(
             name = name,
             id = viewModel.selfId,
             contactLink = remember(name, onion) { viewModel.contactLink() },
+            invitations = viewModel.invitations.collectAsState().value,
             onSave = { newName ->
                 viewModel.rename(newName)
                 profileOpen = false

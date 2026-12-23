@@ -56,8 +56,26 @@ class P2pNode(
 
     private val _onion = MutableStateFlow<String?>(null)
 
-    /** Where this device can be reached through Tor, or null while it cannot. */
+    /**
+     * Where contacts reach this device through Tor, or null while they cannot. Told to contacts
+     * only, over a link: it is in no link or QR code.
+     */
     val onion: StateFlow<String?> = _onion.asStateFlow()
+
+    private val _invite = MutableStateFlow<String?>(null)
+
+    /**
+     * The address that goes in this device's link and QR code, or null while there is none:
+     * where someone who is not a contact yet comes to ask.
+     */
+    val invite: StateFlow<String?> = _invite.asStateFlow()
+
+    /**
+     * Whether someone unknown who dials in becomes a request for the user to answer. When not,
+     * such a link is closed at once; contacts and requests already waiting are not affected.
+     */
+    @Volatile
+    var acceptsRequests: Boolean = true
 
     /** A route of last resort to a peer that no discovery sees, or null if there is none. */
     @Volatile
@@ -208,14 +226,24 @@ class P2pNode(
         scope.launch { connectTo(id) }
     }
 
-    /** Records this device's own onion address and tells every connected peer about it. */
-    suspend fun announceOnion(onion: String?) {
+    /**
+     * Records this device's own onion addresses, see [onion] and [invite], and tells every
+     * contact with an open link. Someone who only asked is told nothing.
+     */
+    suspend fun announceOnion(onion: String?, invite: String? = null) {
         _onion.value = onion
+        _invite.value = invite
         for (link in lock.withLock { links.values.toList() }) {
-            try {
-                link.send(Frame.Address(onion))
-            } catch (_: IOException) {
-            }
+            if (_peers.value[link.remote.id]?.isContact == true) sendAddress(link)
+        }
+    }
+
+    /** Tells the contact at the other end of [link] where this device is dialed, if anywhere. */
+    private suspend fun sendAddress(link: PeerLink) {
+        val onion = _onion.value ?: return
+        try {
+            link.send(Frame.Address(onion, _invite.value))
+        } catch (_: IOException) {
         }
     }
 
@@ -236,11 +264,19 @@ class P2pNode(
      * under the start of its id until it connects and tells its own.
      *
      * @param verified the id came from the person (typed in, scanned), see [PeerInfo.isVerified].
-     * @param onion where the person can be reached through Tor, if they said so.
+     * @param onion where the person said, over a link, that their contacts reach them.
+     * @param invite the address in the person's link or QR code, see [PeerInfo.invite].
      */
-    fun addContact(id: String, name: String? = null, verified: Boolean = false, onion: String? = null) {
+    fun addContact(
+        id: String,
+        name: String? = null,
+        verified: Boolean = false,
+        onion: String? = null,
+        invite: String? = null,
+    ) {
         if (id == this.id) return
         val address = onion?.takeIf(Onion::isValid)
+        val asked = invite?.takeIf(Onion::isValid)
         // Adding someone by hand says it all: no longer blocked, no longer waiting for an answer.
         _blocked.update { it - id }
         _peers.update { peers ->
@@ -250,7 +286,8 @@ class P2pNode(
                 isRequest = false,
                 isVerified = known.isVerified || verified,
                 onion = address ?: known.onion,
-            ) ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified, onion = address)))
+                invite = asked ?: known.invite,
+            ) ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified, onion = address, invite = asked)))
         }
     }
 
@@ -287,12 +324,7 @@ class P2pNode(
                 connectTo(id)
             } else {
                 // What a contact is told when a link opens, and this one was not yet.
-                _onion.value?.let { onion ->
-                    try {
-                        link.send(Frame.Address(onion))
-                    } catch (_: IOException) {
-                    }
-                }
+                sendAddress(link)
             }
         }
     }
@@ -436,11 +468,14 @@ class P2pNode(
             val peer = _peers.value[peerId] ?: return false
             // Someone who asked and got no answer yet is not called back.
             if (peer.isRequest) return false
+            // The address it keeps for its contacts first; the one of its link if that one is
+            // not known yet, or was changed while this device was away.
+            val onions = listOfNotNull(peer.onion, peer.invite).distinct()
             val routes = peer.routes.values.sortedBy { it.transport } +
-                listOfNotNull(peer.onion?.let { routeByOnion?.invoke(it) }, routeAnywhere?.invoke(peerId))
+                onions.mapNotNull { routeByOnion?.invoke(it) } + listOfNotNull(routeAnywhere?.invoke(peerId))
             if (routes.isEmpty()) {
                 val tor = when {
-                    peer.onion == null -> "its Tor address is not known yet"
+                    onions.isEmpty() -> "its Tor address is not known yet"
                     routeByOnion == null -> "Tor is not ready here"
                     else -> "Tor gave no route"
                 }
@@ -662,6 +697,10 @@ class P2pNode(
             }
             val before = _peers.value[peerId]
             val stranger = before?.isContact != true && before?.isRequest != true && !link.initiatedByUs
+            if (stranger && !acceptsRequests) {
+                note("Refused ${link.remote.name} (${peerId.take(6)}): not taking new contacts")
+                return@withLock false
+            }
             if (stranger && _peers.value.values.count { it.isRequest } >= MAX_REQUESTS) {
                 note("Refused ${link.remote.name} (${peerId.take(6)}): too many requests waiting")
                 return@withLock false
@@ -710,12 +749,7 @@ class P2pNode(
             return
         }
         scope.launch {
-            _onion.value?.let { onion ->
-                try {
-                    link.send(Frame.Address(onion))
-                } catch (_: IOException) {
-                }
-            }
+            sendAddress(link)
             resendFailed(link)
         }
     }
@@ -746,7 +780,7 @@ class P2pNode(
                         if (rest.isEmpty()) all - peerId else all + (peerId to rest)
                     }
 
-                    is Frame.Address -> setOnion(peerId, frame.onion)
+                    is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
                 }
@@ -864,11 +898,12 @@ class P2pNode(
         }
     }
 
-    private fun setOnion(peerId: String, onion: String?) {
+    private fun setOnion(peerId: String, onion: String?, invite: String?) {
         if (onion != null && !Onion.isValid(onion)) return
+        if (invite != null && !Onion.isValid(invite)) return
         _peers.update { peers ->
             val known = peers[peerId] ?: return@update peers
-            peers + (peerId to known.copy(onion = onion))
+            peers + (peerId to known.copy(onion = onion, invite = invite))
         }
     }
 

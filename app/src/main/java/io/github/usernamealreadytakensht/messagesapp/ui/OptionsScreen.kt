@@ -71,6 +71,8 @@ fun OptionsScreen(
     journal: List<String>,
     nearby: Boolean,
     onNearby: (Boolean) -> Unit,
+    invitations: Boolean,
+    onInvitations: (Boolean) -> Unit,
     startAtBoot: Boolean,
     onStartAtBoot: (Boolean) -> Unit,
     batteryUnrestricted: Boolean,
@@ -109,10 +111,19 @@ fun OptionsScreen(
                 .padding(bottom = 24.dp)
         ) {
             when (page) {
-                null -> for (entry in OptionsPage.entries) {
-                    // Someone who refused a permission is shown where to give it.
-                    val warn = entry == OptionsPage.CONNECTION && permissionMissing
-                    PageRow(entry, warn) { page = entry }
+                null -> {
+                    for (entry in OptionsPage.entries) {
+                        // Someone who refused a permission is shown where to give it.
+                        val warn = entry == OptionsPage.CONNECTION && permissionMissing
+                        PageRow(entry, warn) { page = entry }
+                    }
+                    // The emoji font asks to be named wherever it is used.
+                    Text(
+                        stringResource(R.string.credits_emoji),
+                        Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 OptionsPage.NOTIFICATIONS -> Column(Modifier.selectableGroup()) {
@@ -133,6 +144,14 @@ fun OptionsScreen(
                 OptionsPage.PRIVACY -> {
                     Section(stringResource(R.string.options_lock))
                     LockSection(lockKind, systemLockAvailable, onLock)
+
+                    Section(stringResource(R.string.options_invitations))
+                    Toggle(
+                        stringResource(R.string.invitations_title),
+                        stringResource(R.string.invitations_help),
+                        invitations,
+                        onInvitations,
+                    )
 
                     Section(stringResource(R.string.options_blocked))
                     if (blocked.isEmpty()) {

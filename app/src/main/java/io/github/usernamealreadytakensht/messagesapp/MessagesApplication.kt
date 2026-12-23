@@ -198,6 +198,7 @@ class MessagesApplication : Application() {
     val node: P2pNode by lazy {
         P2pNode(signer, profileName.value, scope).also { node ->
             node.onEvent = ::note
+            node.acceptsRequests = prefs.getBoolean(KEY_INVITATIONS, true)
             restoreContacts(node)
             restoreBlocked(node)
             restoreDeletions(node)
@@ -220,7 +221,7 @@ class MessagesApplication : Application() {
                 node.peers
                     .map { peers ->
                         peers.values.filter { it.isContact || it.isRequest }
-                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname) }
+                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname, it.invite) }
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
@@ -382,18 +383,60 @@ class MessagesApplication : Application() {
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
     private val tor: TorTransport by lazy {
         val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
-        val keys = object : TorTransport.ServiceKeyStore {
-            override fun load() = readSealed(KEY_SERVICE_KEY, torPrefs)
+        fun keys(name: String) = object : TorTransport.ServiceKeyStore {
+            override fun load() = readSealed(name, torPrefs)
 
             override fun save(key: String?) {
                 if (key == null) {
-                    torPrefs.edit().remove(KEY_SERVICE_KEY).commit()
+                    torPrefs.edit().remove(name).commit()
                 } else {
-                    writeSealed(KEY_SERVICE_KEY, key, now = true, to = torPrefs)
+                    writeSealed(name, key, now = true, to = torPrefs)
                 }
             }
         }
-        TorTransport(this, node, scope, keys, ::note)
+        // The key from before there were two addresses is the one of the links handed out so
+        // far, so it stays the one for invitations; contacts move to the other as links open.
+        TorTransport(this, node, scope, keys(KEY_CONTACT_KEY), keys(KEY_SERVICE_KEY), _invitations.value, ::note)
+    }
+
+    private val _invitations by lazy { MutableStateFlow(prefs.getBoolean(KEY_INVITATIONS, true)) }
+
+    /**
+     * Whether someone who is not a contact can ask to be one. When not, this profile's link and
+     * QR code lead nowhere, and nobody can tell from them whether this device is on.
+     */
+    val invitations: StateFlow<Boolean> get() = _invitations.asStateFlow()
+
+    fun setInvitations(on: Boolean) {
+        if (on == _invitations.value) return
+        prefs.edit().putBoolean(KEY_INVITATIONS, on).apply()
+        _invitations.value = on
+        node.acceptsRequests = on
+        scope.launch {
+            try {
+                tor.setInvitations(on)
+            } catch (e: IOException) {
+                note("Cannot ${if (on) "open" else "close"} invitations: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Drops the contact [peerId], or with [block] shuts it out for good. It was told the address
+     * contacts dial, so that address is replaced: the others get the new one, this one keeps an
+     * address that leads nowhere and can no longer tell whether this device is on.
+     */
+    fun forget(peerId: String, block: Boolean) {
+        scope.launch {
+            val told = node.peers.value[peerId]?.isContact == true
+            if (block) node.block(peerId) else node.removeContact(peerId)
+            if (!told) return@launch
+            try {
+                tor.newAddress()
+            } catch (e: IOException) {
+                note("Cannot make a new Tor address for contacts: ${e.message}")
+            }
+        }
     }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
@@ -420,19 +463,22 @@ class MessagesApplication : Application() {
     val bluetoothStatus: StateFlow<BluetoothTransport.Status> get() = bluetooth.status
     val torStatus: StateFlow<TorTransport.Status> get() = tor.status
 
-    /** Replaces this profile's Tor address: the link and QR code given out so far stop working. */
+    /**
+     * Replaces the address in this profile's link and QR code: those given out so far stop
+     * working. Contacts are not affected.
+     */
     fun newAddress() {
         scope.launch {
             try {
-                tor.newAddress()
+                tor.newInvite()
             } catch (e: IOException) {
-                note("Cannot make a new Tor address: ${e.message}")
+                note("Cannot make a new link: ${e.message}")
             }
         }
     }
 
-    /** Where this device can be reached through Tor, or null while it cannot. */
-    val onion: StateFlow<String?> get() = node.onion
+    /** The address that goes in this profile's link and QR code, or null while there is none. */
+    val onion: StateFlow<String?> get() = node.invite
 
     private val _relayAddress by lazy { MutableStateFlow(prefs.getString(KEY_RELAY, "").orEmpty()) }
 
@@ -628,6 +674,7 @@ class MessagesApplication : Application() {
                         contact.optString("name").ifBlank { null },
                         contact.optBoolean("verified"),
                         contact.optString("onion").ifBlank { null },
+                        contact.optString("invite").ifBlank { null },
                     )
                     node.setNickname(id, contact.optString("nickname").ifBlank { null })
                 }
@@ -643,7 +690,7 @@ class MessagesApplication : Application() {
             json.put(
                 JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
                     .put("onion", contact.onion.orEmpty()).put("request", contact.request)
-                    .put("nickname", contact.nickname.orEmpty())
+                    .put("nickname", contact.nickname.orEmpty()).put("invite", contact.invite.orEmpty())
             )
         }
         writeSealed(KEY_CONTACTS, json.toString())
@@ -705,6 +752,7 @@ class MessagesApplication : Application() {
         val onion: String?,
         val request: Boolean,
         val nickname: String?,
+        val invite: String?,
     )
 
     private companion object {
@@ -732,6 +780,8 @@ class MessagesApplication : Application() {
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
         const val KEY_SERVICE_KEY = "service_key"
+        const val KEY_CONTACT_KEY = "contact_key"
+        const val KEY_INVITATIONS = "invitations"
 
         /** In front of a value that is kept encrypted. */
         const val SEALED = "enc1:"

@@ -21,7 +21,11 @@ sealed interface Frame {
     data class Deleted(val msgId: String, val mine: Boolean) : Frame
 
     /** Where the sender can be reached through Tor from now on, or null for nowhere. */
-    data class Address(val onion: String?) : Frame
+    /**
+     * Where the sender can be dialed through Tor: [onion] is for its contacts only, [invite]
+     * is the address of its link and QR code, there for whoever it gave them to.
+     */
+    data class Address(val onion: String?, val invite: String? = null) : Frame
 
     data object Ping : Frame
 
@@ -54,7 +58,7 @@ object Wire {
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
-            is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "")
+            is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
             is Frame.Unknown -> json.put("t", frame.type)
@@ -71,7 +75,7 @@ object Wire {
                 "ack" -> Frame.Ack(json.getString("id"))
                 "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
                 "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
-                "addr" -> Frame.Address(json.optString("onion").ifEmpty { null })
+                "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong
                 else -> Frame.Unknown(type)

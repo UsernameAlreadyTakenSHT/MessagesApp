@@ -32,7 +32,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val bluetooth: StateFlow<BluetoothTransport.Status> = app.bluetoothStatus
     val tor: StateFlow<TorTransport.Status> = app.torStatus
 
-    /** This device's onion address, which goes in its QR code once Tor is ready. */
+    /** The onion address that goes in this profile's QR code, once Tor is ready and invitations are open. */
     val onion: StateFlow<String?> = app.onion
     val relayAddress: StateFlow<String> = app.relayAddress
     val relayOnline: StateFlow<Boolean> = app.relayOnline
@@ -85,6 +85,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Makes the link and QR code given out so far useless, and new ones to give instead. */
     fun newLink() = app.newAddress()
 
+    /** Whether someone new can ask to be a contact, see [MessagesApplication.invitations]. */
+    val invitations: StateFlow<Boolean> = app.invitations
+
+    fun setInvitations(on: Boolean) = app.setInvitations(on)
+
     fun rename(name: String) = app.rename(name)
 
     val messageNotifications: StateFlow<MessageNotifications> = app.messageNotifications
@@ -134,7 +139,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun addContact(scannedOrTyped: String): AddResult {
         val link = ContactLink.parse(scannedOrTyped) ?: return AddResult.INVALID
         if (link.id == selfId) return AddResult.SELF
-        node.addContact(link.id, link.name, verified = true, onion = link.onion)
+        node.addContact(link.id, link.name, verified = true, invite = link.onion)
         openChat(link.id)
         return AddResult.ADDED
     }
@@ -143,7 +148,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeContact(peerId: String) {
         if (openPeerId == peerId) closeChat()
-        app.scope.launch { node.removeContact(peerId) }
+        app.forget(peerId, block = false)
     }
 
     /** Who is blocked: id and the name each had then, by name. */
@@ -155,7 +160,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun block(peerId: String) {
         if (openPeerId == peerId) closeChat()
-        app.scope.launch { node.block(peerId) }
+        app.forget(peerId, block = true)
     }
 
     fun unblock(peerId: String) = node.unblock(peerId)

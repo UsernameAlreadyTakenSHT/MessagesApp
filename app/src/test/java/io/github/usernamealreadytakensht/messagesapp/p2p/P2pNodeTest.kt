@@ -343,6 +343,7 @@ class P2pNodeTest {
         alice.connect(routeTo(bob))
         withTimeout(5_000) { bob.peers.first { it[alice.id]?.onion == "a".repeat(56) } }
 
+        bob.acceptRequest(alice.id)
         bob.announceOnion(bobOnion)
         withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == bobOnion } }
 
@@ -351,6 +352,75 @@ class P2pNodeTest {
         bob.announceOnion("b".repeat(55) + "c")
         withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == "b".repeat(55) + "c" } }
         assertEquals("a".repeat(56), bob.peers.value[alice.id]?.onion)
+    }
+
+    private val bobInvite = "d".repeat(56)
+
+    @Test
+    fun `someone who only asked is told no address, a contact is told both`(): Unit = runBlocking {
+        bob.announceOnion(bobOnion, bobInvite)
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "bonjour")
+        bob.awaitMessage(alice.id) { it.text == "bonjour" }
+        // Still told nothing when the addresses change.
+        bob.announceOnion(bobOnion, bobInvite)
+        delay(300)
+        assertEquals(null, alice.peers.value[bob.id]?.onion)
+        assertEquals(null, alice.peers.value[bob.id]?.invite)
+
+        bob.acceptRequest(alice.id)
+        val told = withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == bobOnion } }[bob.id]!!
+        assertEquals(bobInvite, told.invite)
+
+        // Invitations closed: the address of the link is gone, the other stays.
+        bob.announceOnion(bobOnion, null)
+        withTimeout(5_000) { alice.peers.first { it[bob.id]?.invite == null } }
+        assertEquals(bobOnion, alice.peers.value[bob.id]?.onion)
+    }
+
+    @Test
+    fun `the address of the link is dialed until the other is known, and when it no longer answers`(): Unit =
+        runBlocking {
+            val proxy = fakeTor(mapOf("$bobInvite.onion" to bob.start()))
+            alice.routeByOnion = { SocksRoute(proxy, "$it.onion", Onion.PORT) }
+            bob.addContact(alice.id)
+
+            // From a link or QR code: only the address for invitations is known.
+            alice.addContact(bob.id, "Bob", verified = true, invite = bobInvite)
+            alice.sendText(bob.id, "par le lien")
+            bob.awaitMessage(alice.id) { it.text == "par le lien" }
+
+            // Bob says where his contacts dial, then changes it while Alice is away.
+            bob.announceOnion(bobOnion, bobInvite)
+            withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == bobOnion } }
+            bob.stop()
+            alice.awaitState(bob.id, LinkState.DISCONNECTED)
+            val later = fakeTor(mapOf("$bobInvite.onion" to bob.start()))
+            alice.routeByOnion = { SocksRoute(later, "$it.onion", Onion.PORT) }
+
+            alice.sendText(bob.id, "encore")
+            bob.awaitMessage(alice.id) { it.text == "encore" }
+            alice.awaitMessage(bob.id) { it.text == "encore" && it.status == ChatMessage.Status.DELIVERED }
+        }
+
+    @Test
+    fun `with invitations closed a stranger is turned away, a contact is not`(): Unit = runBlocking {
+        alice.start()
+        bob.acceptsRequests = false
+
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "bonjour")
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        delay(300)
+        assertFalse(alice.id in bob.peers.value)
+        assertTrue(bob.messages.value[alice.id].isNullOrEmpty())
+
+        // Someone bob added himself gets through, whoever dials.
+        bob.addContact(alice.id)
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "et maintenant ?")
+        bob.awaitMessage(alice.id) { it.text == "et maintenant ?" }
+        assertTrue(bob.peers.value[alice.id]!!.isContact)
     }
 
     /** Someone holding [signer]'s key who links to Alice, then stops reading: a phone asleep. */

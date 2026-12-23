@@ -54,6 +54,7 @@ fun ProfileSheet(
     name: String,
     id: String,
     contactLink: String,
+    invitations: Boolean,
     onSave: (name: String) -> Unit,
     otherProfiles: List<Profile>,
     onSwitch: (id: String) -> Unit,
@@ -163,6 +164,15 @@ fun ProfileSheet(
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.profile_id), style = MaterialTheme.typography.titleMedium)
+                    if (!invitations) {
+                        // A code that leads nowhere is not shown: it would be scanned for nothing.
+                        Text(groupedId(id), fontFamily = FontFamily.Monospace)
+                        Text(
+                            stringResource(R.string.profile_invitations_off),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
                     QrCode(
                         contactLink,
                         description = stringResource(R.string.profile_qr),
@@ -203,6 +213,7 @@ fun ProfileSheet(
                     // For a code or link that went where it should not have.
                     TextButton(onClick = { renewingLink = true }, shapes = ButtonDefaults.shapes()) {
                         Text(stringResource(R.string.link_new))
+                    }
                     }
                 }
             }

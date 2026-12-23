@@ -29,7 +29,10 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *   name shown really is theirs.
  * @property nickname what the user chose to call it, in place of the name it gives itself.
  * @property onion where it says it can be reached through Tor, without the `.onion` suffix. Only
- *   a hint on where to dial: the handshake still decides who answered.
+ *   a hint on where to dial: the handshake still decides who answered. It tells this to its
+ *   contacts alone, over a link.
+ * @property invite the address in its link and QR code, which anyone holding them can dial. Tried
+ *   when [onion] is not known yet or no longer answers.
  */
 data class PeerInfo(
     val id: String,
@@ -42,6 +45,7 @@ data class PeerInfo(
     val isVerified: Boolean = false,
     val onion: String? = null,
     val nickname: String? = null,
+    val invite: String? = null,
 ) {
     /** The name to show: the user's own for this peer if there is one, else the peer's. */
     val shownName: String get() = nickname ?: name

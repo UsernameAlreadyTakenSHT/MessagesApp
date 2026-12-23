@@ -143,6 +143,8 @@ class MainActivity : ComponentActivity() {
                         journal = viewModel.journal.collectAsState().value,
                         nearby = viewModel.nearby.collectAsState().value,
                         onNearby = viewModel::setNearby,
+                        invitations = viewModel.invitations.collectAsState().value,
+                        onInvitations = viewModel::setInvitations,
                         startAtBoot = viewModel.startAtBoot.collectAsState().value,
                         onStartAtBoot = viewModel::setStartAtBoot,
                         batteryUnrestricted = batteryUnrestricted,

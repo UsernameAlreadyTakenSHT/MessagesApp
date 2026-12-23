@@ -3,7 +3,15 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -307,7 +315,7 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
                 }
             }
             Text(
-                message.text,
+                remember(message.text) { withEmojis(message.text) },
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (message.outgoing) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurface,
@@ -338,19 +346,46 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MessageInput(onSend: (String) -> Unit) {
-    var draft by rememberSaveable { mutableStateOf("") }
+    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    // The emojis take the place of the keyboard: one or the other, never both.
+    var emojiOpen by rememberSaveable { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
+    val touches = remember { MutableInteractionSource() }
+    LaunchedEffect(touches) {
+        // Touching the field asks for the keyboard, which the system then brings up.
+        touches.interactions.collect { if (it is PressInteraction.Press) emojiOpen = false }
+    }
+    BackHandler(enabled = emojiOpen) { emojiOpen = false }
+
+    Column {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        EmojiButton(
+            open = emojiOpen,
+            onClick = {
+                if (emojiOpen) {
+                    emojiOpen = false
+                    focus.requestFocus()
+                    keyboard?.show()
+                } else {
+                    keyboard?.hide()
+                    emojiOpen = true
+                }
+            },
+        )
         // Drawn by hand: the ready-made field is never less than 56 dp high, a lot for one line.
         BasicTextField(
             value = draft,
             onValueChange = { draft = it },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).padding(end = 4.dp).focusRequester(focus),
+            visualTransformation = EmojiTransformation,
+            interactionSource = touches,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -363,7 +398,7 @@ private fun MessageInput(onSend: (String) -> Unit) {
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (draft.isEmpty()) {
+                    if (draft.text.isEmpty()) {
                         Text(
                             stringResource(R.string.message_hint),
                             style = MaterialTheme.typography.bodyLarge,
@@ -376,11 +411,11 @@ private fun MessageInput(onSend: (String) -> Unit) {
         )
         FilledIconButton(
             onClick = {
-                onSend(draft)
-                draft = ""
+                onSend(draft.text)
+                draft = TextFieldValue()
             },
             shapes = IconButtonDefaults.shapes(),
-            enabled = draft.isNotBlank(),
+            enabled = draft.text.isNotBlank(),
             modifier = Modifier.size(44.dp),
         ) {
             Icon(
@@ -389,5 +424,18 @@ private fun MessageInput(onSend: (String) -> Unit) {
                 modifier = Modifier.size(20.dp),
             )
         }
+    }
+    if (emojiOpen) {
+        EmojiPanel(
+            onPick = { emoji ->
+                // In place of what is selected, or where the cursor is; the cursor ends after it.
+                val start = draft.selection.min
+                draft = TextFieldValue(
+                    draft.text.replaceRange(start, draft.selection.max, emoji),
+                    TextRange(start + emoji.length),
+                )
+            },
+        )
+    }
     }
 }

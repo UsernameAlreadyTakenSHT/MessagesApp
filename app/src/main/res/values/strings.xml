@@ -10,7 +10,23 @@
     <string name="share">Share</string>
     <string name="link_new">New link</string>
     <string name="link_new_title">Make a new link?</string>
-    <string name="link_new_body">The QR code and link you gave out so far stop working: nobody can reach you with them any more. Your contacts stay, and are told the new address the next time you are connected to them. Until then they cannot reach you first.</string>
+    <string name="link_new_body">The QR code and link you gave out so far stop working: nobody can add you with them any more, nor tell whether you are connected. Your contacts are not affected.</string>
+    <string name="profile_invitations_off">Your link and QR code are switched off: nobody new can add you. To be added, turn on \"Accept new contacts\" in the options, under Privacy.</string>
+    <string name="options_invitations">New contacts</string>
+    <string name="invitations_title">Accept new contacts</string>
+    <string name="invitations_help">On, whoever has your link or QR code can ask to be a contact, and can tell whether this phone is connected. Off, they lead nowhere: nobody new can reach you. Your contacts are not affected either way.</string>
+    <string name="emoji_open">Emoji</string>
+    <string name="emoji_keyboard">Keyboard</string>
+    <string name="emoji_smileys">Smileys</string>
+    <string name="emoji_people">People</string>
+    <string name="emoji_animals">Animals and nature</string>
+    <string name="emoji_food">Food and drink</string>
+    <string name="emoji_travel">Travel and places</string>
+    <string name="emoji_activities">Activities</string>
+    <string name="emoji_objects">Objects</string>
+    <string name="emoji_symbols">Symbols</string>
+    <string name="emoji_flags">Flags</string>
+    <string name="credits_emoji">Emojis by OpenMoji, the open-source emoji and icon project. License: CC BY-SA 4.0.</string>
     <string name="share_text">Add me on MessagesApp: %1$s</string>
     <string name="copied">Identifier copied</string>
 
@@ -129,7 +145,7 @@
     <string name="options_lock">App lock</string>
     <string name="options_notifications_detail">What a new message shows</string>
     <string name="options_privacy">Privacy</string>
-    <string name="options_privacy_detail">App lock, blocked people</string>
+    <string name="options_privacy_detail">App lock, new contacts, blocked people</string>
     <string name="options_connection">Connection</string>
     <string name="options_connection_detail">Start-up, battery, devices nearby</string>
     <string name="options_troubleshooting">Troubleshooting</string>
