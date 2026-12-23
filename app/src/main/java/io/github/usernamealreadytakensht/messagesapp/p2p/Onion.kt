@@ -32,7 +32,8 @@ data class SocksRoute(
     override suspend fun dial(): Duplex = withContext(Dispatchers.IO) {
         val socket = Socket()
         try {
-            socket.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), proxyPort), PROXY_TIMEOUT_MS)
+            // Spelled out: Android's loopback address is the IPv6 one, where Tor does not listen.
+            socket.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), proxyPort), PROXY_TIMEOUT_MS)
             // Reaching an onion service takes Tor a while; never wait for it forever.
             socket.soTimeout = CONNECT_TIMEOUT_MS
             val output = socket.getOutputStream()
