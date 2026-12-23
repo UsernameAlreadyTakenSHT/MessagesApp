@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
@@ -19,6 +20,27 @@ class WireTest {
         // The two clocks are apart: each has its own time, and a wrong one leaves the other be.
         assertEquals(MessageTimer(604_800_000, 300_000), text(""","ttl":604800000,"ttl_seen":300000""").timer)
         assertEquals(MessageTimer(seenMs = MessageTimer.MIN_MS), text(""","ttl":-1,"ttl_seen":5""").timer)
+    }
+
+    @Test
+    fun `a message to look at once, and one that answers another, say so`() {
+        val frames = listOf(
+            Frame.Text("a", "hello", 7, null, Once(), null),
+            Frame.Text("b", "hello", 7, MessageTimer(60_000), Once(10_000), Reply("a", true)),
+            Frame.Text("c", "hello", 7, null, null, Reply("a", false)),
+            Frame.Media("d", 7, null, Attachment.Kind.IMAGE, 10, "h", 0, 4, 3, Once(30_000), Reply("c", true)),
+            Frame.Media("e", 7, null, Attachment.Kind.AUDIO, 10, "h", 900, 0, 0, null, Reply("c", false)),
+            Frame.Opened("a"),
+        )
+        for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
+        // Under a name of its own, so that a version from before leaves it alone.
+        assertTrue(String(Wire.encode(frames[0])).contains("\"text_once\""))
+        assertTrue(String(Wire.encode(frames[3])).contains("\"media_once\""))
+        // How long it stays open is brought within what is accepted.
+        val long = Wire.decode("""{"t":"text_once","id":"a","text":"x","ts":1,"show":999999999}""".toByteArray()) as Frame.Text
+        assertEquals(Once(Once.MAX_MS), long.once)
+        val plain = Wire.decode("""{"t":"text","id":"a","text":"x","ts":1,"show":5000}""".toByteArray()) as Frame.Text
+        assertEquals(null, plain.once)
     }
 
     @Test

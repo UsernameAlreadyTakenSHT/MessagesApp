@@ -7,8 +7,19 @@ import java.nio.ByteBuffer
 
 /** What two peers say to each other. New features add new frames; unknown ones are ignored. */
 sealed interface Frame {
-    /** A message. With a [timer], one that both sides delete in time, see [MessageTimer]. */
-    data class Text(val msgId: String, val text: String, val timestamp: Long, val timer: MessageTimer? = null) : Frame
+    /**
+     * A message. With a [timer], one that both sides delete in time, see [MessageTimer]; with
+     * [once], one that is looked at once. [reply] is the message it answers, as whoever sends
+     * the frame has it: theirs or not.
+     */
+    data class Text(
+        val msgId: String,
+        val text: String,
+        val timestamp: Long,
+        val timer: MessageTimer? = null,
+        val once: Once? = null,
+        val reply: Reply? = null,
+    ) : Frame
 
     /**
      * A message that carries an attachment, announced: what it is, how large, and what its
@@ -25,7 +36,12 @@ sealed interface Frame {
         val durationMs: Long = 0,
         val width: Int = 0,
         val height: Int = 0,
+        val once: Once? = null,
+        val reply: Reply? = null,
     ) : Frame
+
+    /** The message [msgId], written by the peer to be looked at once, was opened. Answered by an [Ack]. */
+    data class Opened(val msgId: String) : Frame
 
     /** The sender's screen was captured while this conversation was on it, see [Capture]. */
     data class Captured(val msgId: String, val timestamp: Long, val timer: MessageTimer?, val what: Capture) : Frame
@@ -41,7 +57,7 @@ sealed interface Frame {
         override fun hashCode() = 31 * (31 * msgId.hashCode() + offset.hashCode()) + data.contentHashCode()
     }
 
-    /** The peer received the message [msgId]. */
+    /** The peer received the message [msgId], or what was said of it in an [Opened]. */
     data class Ack(val msgId: String) : Frame
 
     /**
@@ -94,20 +110,25 @@ object Wire {
         val json = JSONObject()
         when (frame) {
             is Frame.Text -> {
-                json.put("t", "text").put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+                json.put("t", if (frame.once == null) "text" else "text_once")
+                    .put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
                 frame.timer?.sentMs?.let { json.put("ttl", it) }
                 frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+                extras(json, frame.once, frame.reply)
             }
             is Frame.Timer -> json.put("t", "timer").put("ttl", frame.timer?.sentMs ?: 0)
                 .put("ttl_seen", frame.timer?.seenMs ?: 0).put("at", frame.setAt)
 
             is Frame.Media -> {
-                json.put("t", "media").put("id", frame.msgId).put("ts", frame.timestamp)
+                json.put("t", if (frame.once == null) "media" else "media_once")
+                    .put("id", frame.msgId).put("ts", frame.timestamp)
                     .put("kind", frame.kind.name.lowercase()).put("size", frame.size).put("hash", frame.hash)
                     .put("dur", frame.durationMs).put("w", frame.width).put("h", frame.height)
                 frame.timer?.sentMs?.let { json.put("ttl", it) }
                 frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+                extras(json, frame.once, frame.reply)
             }
+            is Frame.Opened -> json.put("t", "opened").put("id", frame.msgId)
             is Frame.Captured -> {
                 json.put("t", "captured").put("id", frame.msgId).put("ts", frame.timestamp).put("what", frame.what.name.lowercase())
                 frame.timer?.sentMs?.let { json.put("ttl", it) }
@@ -138,9 +159,15 @@ object Wire {
         try {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             return when (val type = json.getString("t")) {
-                "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"), timer(json))
+                // One to be looked at once goes by another name: a version that knows nothing of
+                // it leaves it alone, where it would have shown it like any other.
+                "text", "text_once" -> Frame.Text(
+                    json.getString("id"), json.getString("text"), json.getLong("ts"), timer(json),
+                    if (type == "text_once") Once.of(json.optLong("show")) else null, reply(json),
+                )
                 "timer" -> Frame.Timer(timer(json), json.getLong("at"))
-                "media" -> {
+                "opened" -> Frame.Opened(json.getString("id"))
+                "media", "media_once" -> {
                     val kind = Attachment.Kind.entries.firstOrNull { it.name.lowercase() == json.optString("kind") }
                         // A kind of attachment from a newer version: nothing to do with it.
                         ?: return Frame.Unknown(type)
@@ -150,6 +177,7 @@ object Wire {
                         json.optLong("dur").coerceIn(0, Attachment.MAX_DURATION_MS),
                         json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
                         json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
+                        if (type == "media_once") Once.of(json.optLong("show")) else null, reply(json),
                     )
                 }
                 "captured" -> {
@@ -190,6 +218,19 @@ object Wire {
 
     /** More than a SHA-256 takes, written as text. */
     private const val MAX_HASH_LENGTH = 64
+
+    /** What a message can have besides what it says: looked at once, and an answer to another. */
+    private fun extras(json: JSONObject, once: Once?, reply: Reply?) {
+        once?.let { json.put("show", it.visibleMs ?: 0) }
+        reply?.let { json.put("re", it.msgId).put("re_mine", it.outgoing) }
+    }
+
+    /** The message a frame says it answers; null when it says none. */
+    private fun reply(json: JSONObject): Reply? =
+        json.optString("re").take(MAX_ID_LENGTH).ifEmpty { null }?.let { Reply(it, json.optBoolean("re_mine")) }
+
+    /** More than the id of a message takes. */
+    private const val MAX_ID_LENGTH = 64
 
     /** The timer a frame carries, brought within what is accepted; null when it has none. */
     private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen"))

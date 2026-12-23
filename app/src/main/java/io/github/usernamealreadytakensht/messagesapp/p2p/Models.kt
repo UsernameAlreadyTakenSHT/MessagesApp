@@ -95,10 +95,40 @@ data class MessageTimer(val sentMs: Long? = null, val seenMs: Long? = null) {
 data class Retention(val maxAgeMs: Long? = null, val maxCount: Int? = null)
 
 /**
- * A message deleted here that the peer has not been told about yet: its id, and whether this
- * device was the one that wrote it.
+ * Something done here to a message that the peer has not been told about yet: its id, and
+ * whether this device was the one that wrote it. The message was deleted; or, with [opened],
+ * it was one to be looked at once, and it was.
  */
-data class Deletion(val msgId: String, val outgoing: Boolean)
+data class Deletion(val msgId: String, val outgoing: Boolean, val opened: Boolean = false)
+
+/**
+ * Set on a message that is looked at once: it stays closed in the conversation until whoever
+ * it was written to opens it, and what it says is gone when they close it. Its writer keeps
+ * nothing of it once it arrived, and is told when it was opened.
+ *
+ * Like every deletion here, the peer's app does it: nothing can force a device that runs
+ * something else to forget what it received.
+ *
+ * @property visibleMs how long it stays open before it closes by itself; null for as long as
+ *   its reader leaves it open.
+ * @property opened whether whoever it was written to opened it.
+ */
+data class Once(val visibleMs: Long? = null, val opened: Boolean = false) {
+    companion object {
+        const val MIN_MS = 1_000L
+        const val MAX_MS = 300_000L
+
+        /** One within what is accepted from anyone; a time that is null, zero or less is none. */
+        fun of(visibleMs: Long?) = Once(visibleMs?.takeIf { it > 0 }?.coerceIn(MIN_MS, MAX_MS))
+    }
+}
+
+/**
+ * The message another one answers: its id, and whether this device wrote it. Only where to
+ * find it, never what it says: a message that was deleted is not kept alive by its answers,
+ * and nobody can be made to have said what they did not.
+ */
+data class Reply(val msgId: String, val outgoing: Boolean)
 
 data class ChatMessage(
     val id: String,
@@ -126,9 +156,24 @@ data class ChatMessage(
      * was captured while the conversation was on it.
      */
     val capture: Capture? = null,
+    /** Set on a message that is looked at once, see [Once]. */
+    val once: Once? = null,
+    /** The message of the same conversation this one answers, if any. */
+    val reply: Reply? = null,
 ) {
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED
+
+    /**
+     * Whether what a message to be looked at once says has no reason to be here any more: its
+     * reader opened it, or it reached them. See [spent].
+     */
+    val isOver: Boolean get() = once != null && (if (outgoing) status == Status.DELIVERED else once.opened)
+
+    /** The same without what it says: its words gone, and its attachment no longer kept. */
+    fun spent(): ChatMessage =
+        if (text.isEmpty() && attachment?.file.isNullOrEmpty()) this
+        else copy(text = "", attachment = attachment?.copy(file = "", key = ""))
 
     enum class Status {
         /** Being written to the link. */

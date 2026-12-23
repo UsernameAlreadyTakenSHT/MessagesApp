@@ -841,7 +841,7 @@ class MessagesApplication : Application() {
             for (peerId in saved.keys()) {
                 val entries = saved.getJSONArray(peerId)
                 deletions[peerId] = List(entries.length()) { i ->
-                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out")) }
+                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out"), it.optBoolean("op")) }
                 }
             }
             node.restoreDeletions(deletions)
@@ -854,7 +854,9 @@ class MessagesApplication : Application() {
         val json = JSONObject()
         for ((peerId, pending) in deletions) {
             json.put(peerId, JSONArray().also { entries ->
-                for (deletion in pending) entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing))
+                for (deletion in pending) {
+                    entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing).put("op", deletion.opened))
+                }
             })
         }
         // At once: a deletion the peer was promised must survive the app being killed.

@@ -3,6 +3,8 @@ package io.github.usernamealreadytakensht.messagesapp
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
+import io.github.usernamealreadytakensht.messagesapp.p2p.Once
+import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,6 +32,19 @@ class MessageRecordTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `a message to look at once and the message it answers are written down`() {
+        val base = message("secret", true, ChatMessage.Status.RECEIVED, outgoing = false)
+        for (message in listOf(
+            base.copy(once = Once()),
+            base.copy(once = Once(10_000, opened = true)),
+            base.copy(reply = Reply("another", outgoing = true)),
+            base.copy(once = Once(5_000), reply = Reply("another", outgoing = false)),
+        )) {
+            assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }
     }
 

@@ -17,6 +17,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1332,6 +1333,91 @@ class P2pNodeTest {
     }
 
     private suspend fun P2pNode.awaitAttachment(peerId: String) = awaitMessage(peerId) { it.attachment != null }
+
+    @Test
+    fun `a message to look at once opens one time, and its writer keeps nothing and is told`(): Unit = runBlocking {
+        conversation()
+        alice.sendText(bob.id, "secret", once = Once(10_000))
+
+        val closed = bob.awaitMessage(alice.id) { it.once != null }
+        assertEquals(Once(10_000), closed.once)
+        // Its writer keeps nothing of it once it arrived.
+        val delivered = alice.awaitMessage(bob.id) { it.id == closed.id && it.status == ChatMessage.Status.DELIVERED }
+        assertEquals("", delivered.text)
+        assertEquals(Once(10_000), delivered.once)
+
+        val opened = bob.open(alice.id, closed.id)
+        assertEquals("secret", opened?.text)
+        // There is no second look.
+        assertNull(bob.open(alice.id, closed.id))
+        alice.awaitMessage(bob.id) { it.id == closed.id && it.once?.opened == true }
+        withTimeout(5_000) { bob.deletions.first { it.isEmpty() } }
+
+        // Still there while it is on screen, gone once it is closed.
+        assertEquals("secret", bob.messages.value[alice.id]!!.first { it.id == closed.id }.text)
+        bob.spend(alice.id, closed.id)
+        val left = bob.messages.value[alice.id]!!.first { it.id == closed.id }
+        assertEquals("", left.text)
+        assertEquals(Once(10_000, opened = true), left.once)
+
+        // One that was not opened is not taken away by being closed.
+        alice.sendText(bob.id, "another", once = Once())
+        val other = bob.awaitMessage(alice.id) { it.once == Once() }
+        bob.spend(alice.id, other.id)
+        assertEquals("another", bob.messages.value[alice.id]!!.last().text)
+    }
+
+    @Test
+    fun `a picture to look at once is no longer kept by its writer, nor by its reader after`(): Unit = runBlocking {
+        conversation()
+        val (aliceFiles, _) = alice.withFiles()
+        val (bobFiles, _) = bob.withFiles()
+        val bytes = Random(7).nextBytes(Attachment.CHUNK_BYTES + 99)
+        val sent = aliceFiles.seal(bytes.inputStream(), Attachment.Kind.IMAGE, width = 4, height = 3)
+        alice.postMedia(bob.id, sent, once = Once())
+
+        val closed = bob.awaitMessage(alice.id) { it.attachment != null }
+        assertEquals(Once(), closed.once)
+        val delivered = alice.awaitMessage(bob.id) { it.id == closed.id && it.status == ChatMessage.Status.DELIVERED }
+        // What it was is still known; where it was kept is not.
+        assertEquals(sent.copy(file = "", key = ""), delivered.attachment)
+
+        val opened = bob.open(alice.id, closed.id)!!
+        assertTrue(bytes.contentEquals(bobFiles.bytes(opened.attachment!!)))
+        bob.spend(alice.id, closed.id)
+        assertEquals("", bob.messages.value[alice.id]!!.first { it.id == closed.id }.attachment!!.file)
+    }
+
+    @Test
+    fun `a message to look at once that was open when the app stopped is not shown again`() {
+        fun message(id: String, outgoing: Boolean, status: ChatMessage.Status, once: Once?) =
+            ChatMessage(id, bob.id, "secret", 1, outgoing, status, once = once)
+        alice.restoreMessages(mapOf(bob.id to listOf(
+            message("opened", false, ChatMessage.Status.RECEIVED, Once(opened = true)),
+            message("closed", false, ChatMessage.Status.RECEIVED, Once()),
+            message("arrived", true, ChatMessage.Status.DELIVERED, Once()),
+            message("waiting", true, ChatMessage.Status.SENT, Once()),
+            message("plain", false, ChatMessage.Status.RECEIVED, null),
+        )))
+        val texts = alice.messages.value[bob.id]!!.associate { it.id to it.text }
+        assertEquals(mapOf("opened" to "", "closed" to "secret", "arrived" to "", "waiting" to "secret", "plain" to "secret"), texts)
+    }
+
+    @Test
+    fun `an answer says which message it answers, and each side knows whose that was`(): Unit = runBlocking {
+        conversation()
+        alice.sendText(bob.id, "question")
+        val question = bob.awaitMessage(alice.id) { it.text == "question" }
+
+        bob.sendText(alice.id, "answer", reply = Reply(question.id, outgoing = false))
+        assertEquals(Reply(question.id, outgoing = false), bob.messages.value[alice.id]!!.last().reply)
+        val answer = alice.awaitMessage(bob.id) { it.text == "answer" }
+        assertEquals(Reply(question.id, outgoing = true), answer.reply)
+
+        // An answer to nothing that is there is a message like any other.
+        bob.sendText(alice.id, "lost", reply = Reply("no such message", outgoing = false))
+        assertNull(alice.awaitMessage(bob.id) { it.text == "lost" }.reply)
+    }
 
     @Test
     fun `a contact is told that the screen was captured, and whoever captured cannot take it back`(): Unit = runBlocking {

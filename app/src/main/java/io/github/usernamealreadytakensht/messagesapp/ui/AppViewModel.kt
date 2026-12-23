@@ -18,6 +18,8 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Once
+import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
@@ -80,13 +82,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** A name to offer for a new profile. */
     fun suggestName(): String = app.suggestedName
 
-    fun send(text: String) {
+    /** Sends [text] to the open conversation: with [once], to be looked at once; in answer to [reply]. */
+    fun send(text: String, once: Once? = null, reply: Reply? = null) {
         val peerId = openPeerId ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         // Filed right here, in the order typed: two messages in a row must not swap places.
-        node.post(peerId, trimmed)
+        node.post(peerId, trimmed, once, reply)
     }
+
+    /** Opens a message that is looked at once: what it says, or null if it was opened before. */
+    fun openOnce(message: ChatMessage): ChatMessage? = node.open(message.peerId, message.id)
+
+    /** A message opened with [openOnce] left the screen: what it says goes. */
+    fun spendOnce(message: ChatMessage) = node.spend(message.peerId, message.id)
 
     /** Where the pictures, films and voices of this profile's conversations are kept. */
     val media: MediaFiles = app.media
@@ -98,16 +107,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun captureFile(): File = app.captureFile()
 
     /** Sends a picture that was just taken to the open conversation. */
-    fun sendPicture(jpeg: ByteArray, width: Int, height: Int) {
+    fun sendPicture(jpeg: ByteArray, width: Int, height: Int, once: Once? = null, reply: Reply? = null) {
         val peerId = openPeerId ?: return
         // On the application's scope: it goes even if the screen is left meanwhile.
         app.scope.launch(Dispatchers.IO) {
-            keep(peerId) { media.seal(jpeg.inputStream(), Attachment.Kind.IMAGE, width = width, height = height) }
+            keep(peerId, once, reply) { media.seal(jpeg.inputStream(), Attachment.Kind.IMAGE, width = width, height = height) }
         }
     }
 
     /** Sends a film or a voice that was just recorded in [file], of which nothing is left after. */
-    fun sendRecording(file: File, kind: Attachment.Kind, durationMs: Long) {
+    fun sendRecording(file: File, kind: Attachment.Kind, durationMs: Long, once: Once? = null, reply: Reply? = null) {
         val peerId = openPeerId
         if (peerId == null) {
             file.delete()
@@ -115,7 +124,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         app.scope.launch(Dispatchers.IO) {
             try {
-                keep(peerId) {
+                keep(peerId, once, reply) {
                     val (width, height) = if (kind == Attachment.Kind.VIDEO) frameSize(file) else 0 to 0
                     file.inputStream().use { media.seal(it, kind, durationMs, width, height) }
                 }
@@ -125,9 +134,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun keep(peerId: String, seal: () -> Attachment) {
+    private suspend fun keep(peerId: String, once: Once?, reply: Reply?, seal: () -> Attachment) {
         try {
-            node.postMedia(peerId, seal())
+            node.postMedia(peerId, seal(), once, reply)
         } catch (e: IOException) {
             app.note("Cannot keep what was just taken: ${e.message}")
             withContext(Dispatchers.Main) { Toast.makeText(app, R.string.media_failed, Toast.LENGTH_LONG).show() }

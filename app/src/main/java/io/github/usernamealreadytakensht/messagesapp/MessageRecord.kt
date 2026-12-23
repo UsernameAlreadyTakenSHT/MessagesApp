@@ -4,6 +4,8 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Once
+import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -26,6 +28,8 @@ internal object MessageRecord {
         message.expiresAt?.let { json.put("d", it) }
         if (!message.seen) json.put("r", false)
         message.capture?.let { json.put("c", it.name) }
+        message.once?.let { json.put("v", JSONObject().put("s", it.visibleMs ?: 0).put("o", it.opened)) }
+        message.reply?.let { json.put("q", JSONObject().put("i", it.msgId).put("o", it.outgoing)) }
         message.attachment?.let {
             json.put(
                 "m",
@@ -54,6 +58,8 @@ internal object MessageRecord {
             // Not said of a message from before this was kept: those count as seen.
             seen = json.optBoolean("r", true),
             capture = if (json.has("c")) Capture.valueOf(json.getString("c")) else null,
+            once = json.optJSONObject("v")?.let { Once.of(it.optLong("s")).copy(opened = it.optBoolean("o")) },
+            reply = json.optJSONObject("q")?.let { Reply(it.getString("i"), it.getBoolean("o")) },
             attachment = json.optJSONObject("m")?.let {
                 Attachment(
                     Attachment.Kind.valueOf(it.getString("k")), it.getLong("z"), it.getString("h"), it.optLong("u"),

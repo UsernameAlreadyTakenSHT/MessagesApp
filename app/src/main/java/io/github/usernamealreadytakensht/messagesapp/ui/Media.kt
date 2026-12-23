@@ -107,6 +107,11 @@ internal object Pictures {
 
     fun cached(attachment: Attachment, side: Int): Bitmap? = cache.get(key(attachment, side))
 
+    /** What was decoded of [attachment] is not held any longer: it was to be looked at once. */
+    fun forget(attachment: Attachment) {
+        for (side in listOf(THUMBNAIL_SIDE, FULL_SIDE)) cache.remove(key(attachment, side))
+    }
+
     suspend fun load(media: MediaFiles, attachment: Attachment, side: Int): Bitmap? = withContext(Dispatchers.IO) {
         cached(attachment, side) ?: try {
             if (attachment.kind == Attachment.Kind.VIDEO) frame(media, attachment, side) else still(media.bytes(attachment), side)
@@ -371,7 +376,7 @@ private fun Unavailable() {
 
 /** A picture as large as the screen lets it be; two fingers make it larger and move it about. */
 @Composable
-private fun FullPicture(media: MediaFiles, attachment: Attachment) {
+internal fun FullPicture(media: MediaFiles, attachment: Attachment) {
     val picture by rememberPicture(media, attachment, Pictures.FULL_SIDE)
     val bitmap = picture?.bitmap
     if (bitmap == null) {
@@ -403,7 +408,7 @@ private fun FullPicture(media: MediaFiles, attachment: Attachment) {
 
 /** A film, played from the kept file. Touching it stops it and starts it again. */
 @Composable
-private fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
+internal fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
     val player = remember { MediaPlayer() }
     var released by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }

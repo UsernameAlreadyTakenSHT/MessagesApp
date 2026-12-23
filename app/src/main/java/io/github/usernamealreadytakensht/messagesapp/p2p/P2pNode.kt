@@ -154,7 +154,9 @@ class P2pNode(
             messages.map { message ->
                 val unconfirmed = message.outgoing &&
                     (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.SENT)
-                if (unconfirmed) message.copy(status = ChatMessage.Status.FAILED) else message
+                val restored = if (unconfirmed) message.copy(status = ChatMessage.Status.FAILED) else message
+                // One that was open when the app stopped was looked at: there is no second look.
+                if (restored.isOver) restored.spent() else restored
             }
         }
         // What ran out of time while the app was closed is gone before anyone looks.
@@ -748,8 +750,8 @@ class P2pNode(
      * message that could not leave is sent again when a link to the peer opens. Returns once
      * the attempt is over.
      */
-    suspend fun sendText(peerId: String, text: String) {
-        if (file(peerId, text)) flush(peerId, connect = true)
+    suspend fun sendText(peerId: String, text: String, once: Once? = null, reply: Reply? = null) {
+        if (file(peerId, text, once = once, reply = reply)) flush(peerId, connect = true)
     }
 
     /**
@@ -757,8 +759,8 @@ class P2pNode(
      * leaves behind the scenes. Messages posted one after the other from the same thread show,
      * leave and arrive in that order, however close together.
      */
-    fun post(peerId: String, text: String) {
-        if (file(peerId, text)) scope.launch { flush(peerId, connect = true) }
+    fun post(peerId: String, text: String, once: Once? = null, reply: Reply? = null) {
+        if (file(peerId, text, once = once, reply = reply)) scope.launch { flush(peerId, connect = true) }
     }
 
     /**
@@ -766,8 +768,71 @@ class P2pNode(
      * film or a voice in place of words. It is announced first, and its bytes leave once the
      * peer asks for them.
      */
-    fun postMedia(peerId: String, attachment: Attachment) {
-        if (file(peerId, "", attachment)) scope.launch { flush(peerId, connect = true) }
+    fun postMedia(peerId: String, attachment: Attachment, once: Once? = null, reply: Reply? = null) {
+        if (file(peerId, "", attachment, once = once, reply = reply)) scope.launch { flush(peerId, connect = true) }
+    }
+
+    /**
+     * Opens a message that [peerId] wrote to be looked at once, and returns it as it was, with
+     * what it says; null if there is no such message, or it was opened before. From then on it
+     * counts as looked at, whatever happens next: [spend] takes what it says away once it is
+     * closed, and so does the next start of the app. Its writer is told.
+     */
+    fun open(peerId: String, msgId: String): ChatMessage? {
+        // Someone who only asked is told nothing: what they wrote waits for an answer first.
+        if (_peers.value[peerId]?.isContact != true) return null
+        var found: ChatMessage? = null
+        _messages.update { all ->
+            found = null
+            val conversation = all[peerId] ?: return@update all
+            val next = conversation.map { message ->
+                val once = message.once
+                if (message.outgoing || message.id != msgId || once == null || once.opened) return@map message
+                found = message
+                message.copy(once = once.copy(opened = true))
+            }
+            if (found == null) all else all + (peerId to next)
+        }
+        if (found != null) owe(peerId, listOf(Deletion(msgId, outgoing = false, opened = true)))
+        return found
+    }
+
+    /** What the message [msgId], opened with [open], says is no longer on screen: it goes. */
+    fun spend(peerId: String, msgId: String) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            if (conversation.none { !it.outgoing && it.id == msgId && it.isOver }) return@update all
+            all + (peerId to conversation.map { if (!it.outgoing && it.id == msgId && it.isOver) it.spent() else it })
+        }
+    }
+
+    /** [peerId] says it opened the message [msgId], written here to be looked at once. */
+    private fun markOpened(peerId: String, msgId: String) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            if (conversation.none { it.outgoing && it.id == msgId && it.once?.opened == false }) return@update all
+            all + (peerId to conversation.map { message ->
+                val once = message.once
+                if (!message.outgoing || message.id != msgId || once == null || once.opened) return@map message
+                // Opened, hence received, even if the word that it arrived got lost.
+                message.copy(once = once.copy(opened = true), status = ChatMessage.Status.DELIVERED, encrypted = message.encrypted?.let { true })
+                    .spent()
+            })
+        }
+    }
+
+    /** The peer knows of [done]: it is no longer owed to it. */
+    private fun settle(peerId: String, done: Deletion): Boolean {
+        var settled = false
+        _deletions.update { all ->
+            settled = false
+            val pending = all[peerId] ?: return@update all
+            if (done !in pending) return@update all
+            settled = true
+            val rest = pending - done
+            if (rest.isEmpty()) all - peerId else all + (peerId to rest)
+        }
+        return settled
     }
 
     /**
@@ -784,10 +849,21 @@ class P2pNode(
     }
 
     /** Puts a new outgoing message at the end of the conversation; false if it may not go. */
-    private fun file(peerId: String, text: String, attachment: Attachment? = null, capture: Capture? = null): Boolean {
+    private fun file(
+        peerId: String,
+        text: String,
+        attachment: Attachment? = null,
+        capture: Capture? = null,
+        once: Once? = null,
+        reply: Reply? = null,
+    ): Boolean {
         if (peerId in _blocked.value) return false
         // Writing back to someone who asked is saying yes.
         acceptRequest(peerId)
+        // An answer is to something that is there, and that is a message.
+        val answered = reply?.takeIf { asked ->
+            _messages.value[peerId].orEmpty().any { it.id == asked.msgId && it.outgoing == asked.outgoing && it.capture == null }
+        }
         append(ChatMessage(
             id = UUID.randomUUID().toString(),
             peerId = peerId,
@@ -798,6 +874,8 @@ class P2pNode(
             timer = _peers.value[peerId]?.timer,
             attachment = attachment,
             capture = capture,
+            once = once?.copy(opened = false),
+            reply = answered,
         ))
         return true
     }
@@ -883,11 +961,12 @@ class P2pNode(
                         if (capture != null) {
                             Frame.Captured(message.id, message.timestamp, message.timer, capture)
                         } else if (attachment == null) {
-                            Frame.Text(message.id, message.text, message.timestamp, message.timer)
+                            Frame.Text(message.id, message.text, message.timestamp, message.timer, message.once, message.reply)
                         } else {
                             Frame.Media(
                                 message.id, message.timestamp, message.timer, attachment.kind, attachment.size,
                                 attachment.hash, attachment.durationMs, attachment.width, attachment.height,
+                                message.once, message.reply,
                             )
                         }
                     )
@@ -906,7 +985,7 @@ class P2pNode(
             if (broken) return
             for (deletion in _deletions.value[peerId].orEmpty()) {
                 try {
-                    link.send(Frame.Delete(deletion.msgId, deletion.outgoing))
+                    link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing))
                 } catch (_: IOException) {
                     return
                 }
@@ -1043,7 +1122,7 @@ class P2pNode(
                 when (val frame = link.read()) {
                     is Frame.Text -> {
                         // What is not kept is not confirmed: its sender will offer it again.
-                        if (receive(peerId, frame.msgId, frame.text, frame.timestamp, frame.timer)) {
+                        if (receive(peerId, frame.msgId, frame.text, frame.timestamp, frame.timer, once = frame.once, reply = frame.reply)) {
                             link.send(Frame.Ack(frame.msgId))
                         }
                     }
@@ -1060,8 +1139,16 @@ class P2pNode(
                     is Frame.Chunk -> if (take(peerId, frame)) link.send(Frame.Ack(frame.msgId))
 
                     is Frame.Ack -> {
-                        note("${label(peerId)} confirmed a message")
-                        advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                        // The answer to a message, or to the word that one of theirs was opened.
+                        if (!settle(peerId, Deletion(frame.msgId, outgoing = false, opened = true))) {
+                            note("${label(peerId)} confirmed a message")
+                            advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                        }
+                    }
+
+                    is Frame.Opened -> {
+                        markOpened(peerId, frame.msgId)
+                        link.send(Frame.Ack(frame.msgId))
                     }
                     is Frame.Delete -> {
                         // What they wrote is what we received, and the other way round.
@@ -1073,11 +1160,7 @@ class P2pNode(
                         link.send(Frame.Deleted(frame.msgId, frame.mine))
                     }
 
-                    is Frame.Deleted -> _deletions.update { all ->
-                        val pending = all[peerId] ?: return@update all
-                        val rest = pending - Deletion(frame.msgId, frame.mine)
-                        if (rest.isEmpty()) all - peerId else all + (peerId to rest)
-                    }
+                    is Frame.Deleted -> settle(peerId, Deletion(frame.msgId, frame.mine))
 
                     is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
                     is Frame.Timer -> adoptTimer(peerId, frame)
@@ -1153,6 +1236,8 @@ class P2pNode(
         timer: MessageTimer?,
         attachment: Attachment? = null,
         capture: Capture? = null,
+        once: Once? = null,
+        reply: Reply? = null,
     ): Boolean {
         var kept = true
         _messages.update { all ->
@@ -1187,6 +1272,9 @@ class P2pNode(
                 seen = false,
                 attachment = attachment,
                 capture = capture,
+                once = once?.copy(opened = false),
+                // Theirs is what was received from them, and the other way round.
+                reply = reply?.let { Reply(it.msgId, outgoing = !it.outgoing) },
             ))
         }
         return kept
@@ -1294,7 +1382,10 @@ class P2pNode(
             announced.kind, announced.size, hash, announced.durationMs, announced.width, announced.height,
             whole.incoming.file, whole.incoming.key,
         )
-        val kept = receive(peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment)
+        val kept = receive(
+            peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment,
+            once = announced.once, reply = announced.reply,
+        )
         if (kept) note("${label(peerId)} sent an attachment") else whole.incoming.discard()
         return kept
     }
@@ -1367,7 +1458,9 @@ class P2pNode(
                 }
                 // Sent or confirmed: it went over a link, hence encrypted. A message from
                 // before encryption stays marked as such, even if it is sent again.
-                message.copy(status = status, encrypted = message.encrypted?.let { true }, expiresAt = expiresAt)
+                val moved = message.copy(status = status, encrypted = message.encrypted?.let { true }, expiresAt = expiresAt)
+                // One to be looked at once reached its reader: its writer keeps nothing of it.
+                if (moved.isOver) moved.spent() else moved
             })
         }
     }

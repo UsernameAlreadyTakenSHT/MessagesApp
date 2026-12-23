@@ -136,6 +136,8 @@ class MainActivity : ComponentActivity() {
                         onExpectReturn = viewModel::expectReturn,
                         onSendPicture = viewModel::sendPicture,
                         onSendRecording = viewModel::sendRecording,
+                        onOpenOnce = viewModel::openOnce,
+                        onSpendOnce = viewModel::spendOnce,
                         onDelete = viewModel::deleteMessage,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
