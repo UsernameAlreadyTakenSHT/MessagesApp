@@ -46,6 +46,12 @@ data class ChatMessage(
     val timestamp: Long,
     val outgoing: Boolean,
     val status: Status,
+    /**
+     * Whether the message travelled encrypted: true once it went over an encrypted link, false
+     * while it has not left yet, null for a message from before links were encrypted, which
+     * may have travelled in the clear and is never said to be protected.
+     */
+    val encrypted: Boolean? = false,
 ) {
     enum class Status {
         /** Being written to the link. */

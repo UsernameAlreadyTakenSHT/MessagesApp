@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
@@ -155,13 +156,16 @@ fun ChatScreen(
 private fun Bubble(message: ChatMessage) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val time = timeFormat.format(Date(message.timestamp))
-    val footer = when (message.status) {
-        ChatMessage.Status.SENDING -> stringResource(R.string.status_sending)
-        ChatMessage.Status.SENT -> "$time · " + stringResource(R.string.status_sent)
-        ChatMessage.Status.DELIVERED -> "$time · " + stringResource(R.string.status_delivered)
-        ChatMessage.Status.FAILED -> stringResource(R.string.status_failed)
-        ChatMessage.Status.RECEIVED -> time
+    // What stands after the time, if anything; without a time, the status alone.
+    val (showTime, status) = when (message.status) {
+        ChatMessage.Status.SENDING -> false to stringResource(R.string.status_sending)
+        ChatMessage.Status.SENT -> true to stringResource(R.string.status_sent)
+        ChatMessage.Status.DELIVERED -> true to stringResource(R.string.status_delivered)
+        ChatMessage.Status.FAILED -> false to stringResource(R.string.status_failed)
+        ChatMessage.Status.RECEIVED -> true to null
     }
+    // The padlock only stands on a message that did travel, and did so encrypted.
+    val locked = showTime && message.encrypted == true
     val failed = message.status == ChatMessage.Status.FAILED
     // Round everywhere except the corner that points at whoever is speaking.
     val shape = if (message.outgoing) {
@@ -191,12 +195,25 @@ private fun Bubble(message: ChatMessage) {
                 else MaterialTheme.colorScheme.onSurface,
             )
         }
-        Text(
-            footer,
+        val footerColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
+        Row(
             Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (showTime) Text(time, style = MaterialTheme.typography.labelSmall, color = footerColor)
+            if (locked) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = stringResource(R.string.message_encrypted),
+                    modifier = Modifier.size(12.dp),
+                    tint = footerColor,
+                )
+            } else if (showTime && status != null) {
+                Text("·", style = MaterialTheme.typography.labelSmall, color = footerColor)
+            }
+            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = footerColor)
+        }
     }
 }
 

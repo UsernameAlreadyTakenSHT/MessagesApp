@@ -12,7 +12,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
  * The node holds the conversations in memory and is the one that changes them; this only mirrors
  * what it holds. Nothing here is encrypted beyond what Android does for an app's private files.
  */
-class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 1) {
+class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 2) {
     /** What was last written, to save only what changed since. */
     private var saved: Map<String, List<ChatMessage>> = emptyMap()
 
@@ -29,20 +29,25 @@ class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, n
                 text TEXT NOT NULL,
                 timestamp INTEGER NOT NULL,
                 status TEXT NOT NULL,
+                encrypted INTEGER,
                 UNIQUE (peer_id, id, outgoing)
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Version 2 records whether a message travelled encrypted. What was there before did
+        // not, or cannot be told: it keeps no value, which reads as "from before encryption".
+        if (oldVersion < 2) db.execSQL("ALTER TABLE messages ADD COLUMN encrypted INTEGER")
+    }
 
     /** Every conversation by peer id, oldest message first. */
     @Synchronized
     fun load(): Map<String, List<ChatMessage>> {
         val conversations = LinkedHashMap<String, MutableList<ChatMessage>>()
         readableDatabase.rawQuery(
-            "SELECT peer_id, id, outgoing, text, timestamp, status FROM messages ORDER BY seq", null,
+            "SELECT peer_id, id, outgoing, text, timestamp, status, encrypted FROM messages ORDER BY seq", null,
         ).use { rows ->
             while (rows.moveToNext()) {
                 val status = try {
@@ -57,6 +62,7 @@ class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, n
                     timestamp = rows.getLong(4),
                     outgoing = rows.getInt(2) != 0,
                     status = status,
+                    encrypted = if (rows.isNull(6)) null else rows.getInt(6) != 0,
                 )
                 conversations.getOrPut(message.peerId) { ArrayList() }.add(message)
             }
@@ -92,11 +98,14 @@ class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, n
                             put("text", message.text)
                             put("timestamp", message.timestamp)
                             put("status", message.status.name)
+                            put("encrypted", message.encrypted?.let { if (it) 1 else 0 })
                         }, SQLiteDatabase.CONFLICT_IGNORE)
                     } else {
-                        // Only the status of a message ever changes.
-                        db.update("messages", ContentValues().apply { put("status", message.status.name) },
-                            "peer_id = ? AND id = ? AND outgoing = ?", key)
+                        // Only the status of a message ever changes, and whether it went encrypted.
+                        db.update("messages", ContentValues().apply {
+                            put("status", message.status.name)
+                            put("encrypted", message.encrypted?.let { if (it) 1 else 0 })
+                        }, "peer_id = ? AND id = ? AND outgoing = ?", key)
                     }
                 }
             }

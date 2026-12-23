@@ -606,6 +606,8 @@ class P2pNode(
                 timestamp = frame.timestamp,
                 outgoing = false,
                 status = ChatMessage.Status.RECEIVED,
+                // A frame only ever arrives over a link, and every link is encrypted.
+                encrypted = true,
             ))
         }
     }
@@ -625,7 +627,9 @@ class P2pNode(
 
                     else -> message.status == ChatMessage.Status.SENDING
                 }
-                if (canAdvance) message.copy(status = status) else message
+                // Sent or confirmed: it went over a link, hence encrypted. A message from
+                // before encryption stays marked as such, even if it is sent again.
+                if (canAdvance) message.copy(status = status, encrypted = message.encrypted?.let { true }) else message
             })
         }
     }
