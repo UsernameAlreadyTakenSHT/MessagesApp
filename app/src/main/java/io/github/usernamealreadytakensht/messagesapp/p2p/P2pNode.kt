@@ -109,6 +109,16 @@ class P2pNode(
     /** Conversations by peer id, oldest message first. */
     val messages: StateFlow<Map<String, List<ChatMessage>>> = _messages.asStateFlow()
 
+    private val _deletions = MutableStateFlow<Map<String, List<Deletion>>>(emptyMap())
+
+    /** What was deleted here and the peer does not know yet, by peer id. Told when a link opens. */
+    val deletions: StateFlow<Map<String, List<Deletion>>> = _deletions.asStateFlow()
+
+    /** Puts back, from a previous run, the deletions peers were not told about. */
+    fun restoreDeletions(deletions: Map<String, List<Deletion>>) {
+        _deletions.value = deletions.filterValues { it.isNotEmpty() }
+    }
+
     /**
      * Puts back the conversations of a previous run, before anything else happens. What had
      * not been confirmed by the peer then is sent again when a link opens: at worst the peer
@@ -301,6 +311,7 @@ class P2pNode(
             links.remove(id)
         }?.close()
         _messages.update { it - id }
+        _deletions.update { it - id }
         _peers.update { it - id }
     }
 
@@ -343,7 +354,8 @@ class P2pNode(
     }
 
     private fun hasUnsent(peerId: String) =
-        _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED }
+        _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED } ||
+            !_deletions.value[peerId].isNullOrEmpty()
 
     /** Calls the peer [id] by a name of the user's choosing; null or blank goes back to its own. */
     fun setNickname(id: String, nickname: String?) {
@@ -369,6 +381,7 @@ class P2pNode(
     suspend fun removeContact(id: String) {
         lock.withLock { links.remove(id) }?.close()
         _messages.update { it - id }
+        _deletions.update { it - id }
         _peers.update { peers ->
             val known = peers[id] ?: return@update peers
             if (known.routes.isEmpty()) {
@@ -499,6 +512,40 @@ class P2pNode(
         return true
     }
 
+    /**
+     * Deletes a message of the conversation with [peerId], here at once and on the peer's
+     * device as soon as it can be told: there is no deleting for oneself only. [outgoing] says
+     * which of the two wrote it, since each side numbers its own messages.
+     *
+     * The peer's app does the deleting: nothing here can force a device that kept a copy, or
+     * runs something else, to forget what it already received.
+     */
+    fun deleteMessage(peerId: String, msgId: String, outgoing: Boolean) {
+        if (!remove(peerId, msgId, outgoing)) return
+        // Someone who only asked to be a contact is told nothing, this included.
+        if (_peers.value[peerId]?.isContact != true) return
+        _deletions.update { all ->
+            val deletion = Deletion(msgId, outgoing)
+            val pending = all[peerId].orEmpty()
+            if (deletion in pending) all else all + (peerId to (pending + deletion).takeLast(MAX_PENDING_DELETIONS))
+        }
+        scope.launch { flush(peerId, connect = true) }
+    }
+
+    /** Takes a message out of a conversation; false if it was not there. */
+    private fun remove(peerId: String, msgId: String, outgoing: Boolean): Boolean {
+        var removed = false
+        _messages.update { all ->
+            removed = false
+            val conversation = all[peerId] ?: return@update all
+            val rest = conversation.filterNot { it.id == msgId && it.outgoing == outgoing }
+            if (rest.size == conversation.size) return@update all
+            removed = true
+            all + (peerId to rest)
+        }
+        return removed
+    }
+
     /** One at a time per peer: whoever sends holds this, so nothing overtakes anything. */
     private val outboxes = ConcurrentHashMap<String, Mutex>()
 
@@ -506,6 +553,7 @@ class P2pNode(
      * Sends everything that waits for [peerId], in the order of the conversation: what was just
      * written and what could not leave before. With [connect], dials first if no link is up.
      * What cannot leave is marked as failed, and gets its next chance when a link opens.
+     * Deletions the peer has not confirmed follow, so that one never overtakes its message.
      */
     private suspend fun flush(peerId: String, connect: Boolean) {
         outboxes.computeIfAbsent(peerId) { Mutex() }.withLock {
@@ -513,7 +561,8 @@ class P2pNode(
                 message.outgoing &&
                     (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.FAILED)
             }
-            if (_messages.value[peerId].orEmpty().none(waiting)) return
+            val texts = _messages.value[peerId].orEmpty().any(waiting)
+            if (!texts && _deletions.value[peerId].isNullOrEmpty()) return
             val link = linkFor(peerId) ?: run {
                 if (connect) connectTo(peerId)
                 linkFor(peerId)
@@ -526,6 +575,8 @@ class P2pNode(
                     continue
                 }
                 if (message.status == ChatMessage.Status.FAILED && !retry(peerId, message.id)) continue
+                // Deleted while it waited: it does not leave.
+                if (_messages.value[peerId].orEmpty().none { it.outgoing && it.id == message.id }) continue
                 val sent = try {
                     link.send(Frame.Text(message.id, message.text, message.timestamp))
                     true
@@ -536,7 +587,18 @@ class P2pNode(
                 advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
                 if (!sent) broken = true
             }
-            if (link == null) note("Message to ${label(peerId)} could not leave")
+            if (link == null) {
+                if (texts) note("Message to ${label(peerId)} could not leave")
+                return
+            }
+            if (broken) return
+            for (deletion in _deletions.value[peerId].orEmpty()) {
+                try {
+                    link.send(Frame.Delete(deletion.msgId, deletion.outgoing))
+                } catch (_: IOException) {
+                    return
+                }
+            }
         }
     }
 
@@ -672,6 +734,18 @@ class P2pNode(
                         note("${label(peerId)} confirmed a message")
                         advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
                     }
+                    is Frame.Delete -> {
+                        // What they wrote is what we received, and the other way round.
+                        if (remove(peerId, frame.msgId, outgoing = !frame.mine)) note("${label(peerId)} deleted a message")
+                        link.send(Frame.Deleted(frame.msgId, frame.mine))
+                    }
+
+                    is Frame.Deleted -> _deletions.update { all ->
+                        val pending = all[peerId] ?: return@update all
+                        val rest = pending - Deletion(frame.msgId, frame.mine)
+                        if (rest.isEmpty()) all - peerId else all + (peerId to rest)
+                    }
+
                     is Frame.Address -> setOnion(peerId, frame.onion)
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
@@ -818,5 +892,8 @@ class P2pNode(
         const val MAX_REQUEST_MESSAGES = 20
         const val MAX_REQUEST_TEXT = 2_000
         const val MAX_NICKNAME_LENGTH = 40
+
+        /** How many deletions can wait for a peer that stays out of reach; the oldest go first. */
+        const val MAX_PENDING_DELETIONS = 500
     }
 }

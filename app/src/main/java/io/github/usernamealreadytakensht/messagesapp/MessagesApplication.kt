@@ -11,6 +11,7 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
+import io.github.usernamealreadytakensht.messagesapp.p2p.Deletion
 import io.github.usernamealreadytakensht.messagesapp.p2p.Keys
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import io.github.usernamealreadytakensht.messagesapp.p2p.Signer
@@ -194,6 +195,7 @@ class MessagesApplication : Application() {
             node.onEvent = ::note
             restoreContacts(node)
             restoreBlocked(node)
+            restoreDeletions(node)
             restoreRead(node)
             scope.launch {
                 node.messages.collect { messages ->
@@ -202,6 +204,7 @@ class MessagesApplication : Application() {
                 }
             }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
+            scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
             val store = MessageStore(this, databaseName(activeProfile))
             node.restoreMessages(store.load())
             // A state flow hands over the latest state: a burst of changes is written once.
@@ -562,6 +565,33 @@ class MessagesApplication : Application() {
         prefs.edit().putString(KEY_BLOCKED, json.toString()).commit()
     }
 
+    private fun restoreDeletions(node: P2pNode) {
+        try {
+            val saved = JSONObject(prefs.getString(KEY_DELETIONS, "{}") ?: "{}")
+            val deletions = HashMap<String, List<Deletion>>()
+            for (peerId in saved.keys()) {
+                val entries = saved.getJSONArray(peerId)
+                deletions[peerId] = List(entries.length()) { i ->
+                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out")) }
+                }
+            }
+            node.restoreDeletions(deletions)
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable list of deletions", e)
+        }
+    }
+
+    private fun saveDeletions(deletions: Map<String, List<Deletion>>) {
+        val json = JSONObject()
+        for ((peerId, pending) in deletions) {
+            json.put(peerId, JSONArray().also { entries ->
+                for (deletion in pending) entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing))
+            })
+        }
+        // At once: a deletion the peer was promised must survive the app being killed.
+        prefs.edit().putString(KEY_DELETIONS, json.toString()).commit()
+    }
+
     private data class SavedContact(
         val id: String,
         val name: String,
@@ -592,6 +622,7 @@ class MessagesApplication : Application() {
         const val KEY_CONTACTS = "contacts"
         const val KEY_BLOCKED = "blocked"
         const val KEY_READ = "read"
+        const val KEY_DELETIONS = "deletions"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val JOURNAL_SIZE = 300

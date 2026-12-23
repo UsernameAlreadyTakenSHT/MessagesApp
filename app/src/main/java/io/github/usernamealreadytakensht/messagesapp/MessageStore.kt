@@ -36,6 +36,11 @@ class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, n
         )
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        // What is deleted is overwritten in the file, not just marked as free space.
+        db.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Version 2 records whether a message travelled encrypted. What was there before did
         // not, or cannot be told: it keeps no value, which reads as "from before encryption".
@@ -86,6 +91,10 @@ class MessageStore(context: Context, name: String) : SQLiteOpenHelper(context, n
                 val known = before[peerId]
                 if (messages === known) continue
                 val knownByKey = known.orEmpty().associateBy { it.id to it.outgoing }
+                val keys = messages.mapTo(HashSet()) { it.id to it.outgoing }
+                for ((id, outgoing) in knownByKey.keys - keys) {
+                    db.delete("messages", "peer_id = ? AND id = ? AND outgoing = ?", arrayOf(peerId, id, if (outgoing) "1" else "0"))
+                }
                 for (message in messages) {
                     val old = knownByKey[message.id to message.outgoing]
                     if (old == message) continue

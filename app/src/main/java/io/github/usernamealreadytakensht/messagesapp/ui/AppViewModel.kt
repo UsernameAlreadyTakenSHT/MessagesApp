@@ -76,6 +76,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         node.post(peerId, trimmed)
     }
 
+    /** Deletes a message of the open conversation, for both sides. */
+    fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
+
     fun rename(name: String) = app.rename(name)
 
     val messageNotifications: StateFlow<MessageNotifications> = app.messageNotifications

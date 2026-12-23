@@ -1,6 +1,16 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.PersistableBundle
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +79,7 @@ fun ChatScreen(
     relayOnline: Boolean,
     messages: List<ChatMessage>,
     onSend: (String) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
     onAccept: () -> Unit,
@@ -152,7 +163,9 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(messages, key = { (if (it.outgoing) "out-" else "in-") + it.id }) { message ->
-                        Bubble(message)
+                        // Someone who only asked is told nothing: there, a message cannot be
+                        // deleted for both, so it is not offered.
+                        Bubble(message, peer.shownName, onDelete = if (peer.isRequest) null else ({ onDelete(message) }))
                     }
                 }
             }
@@ -161,6 +174,16 @@ fun ChatScreen(
             if (peer.isRequest) RequestBar(peer.shownName, onAccept, onBlock) else MessageInput(onSend)
         }
     }
+}
+
+/**
+ * Puts [text] on the clipboard, marked as private so that the system does not show it in its
+ * preview or keep it in the keyboard's history where that is supported.
+ */
+private fun copy(context: Context, text: String) {
+    val clip = ClipData.newPlainText("message", text)
+    clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
 }
 
 /** What stands in place of the message field for someone who is not a contact yet. */
@@ -196,8 +219,39 @@ private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) 
     }
 }
 
+/**
+ * One message. Held down, it offers to be copied or, with [onDelete], deleted, which always
+ * means for both sides.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Bubble(message: ChatMessage) {
+private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit)?) {
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    if (confirmingDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text(stringResource(R.string.message_delete_title)) },
+            text = { Text(stringResource(R.string.message_delete_body, peerName)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDelete = false
+                        onDelete()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text(stringResource(R.string.message_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val time = timeFormat.format(Date(message.timestamp))
     // What stands after the time, if anything; without a time, the status alone.
@@ -225,13 +279,36 @@ private fun Bubble(message: ChatMessage) {
         Box(
             Modifier
                 .widthIn(max = 300.dp)
+                .clip(shape)
                 .background(
                     if (message.outgoing) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape,
+                )
+                .combinedClickable(
+                    onLongClickLabel = stringResource(R.string.message_actions),
+                    onLongClick = { menuOpen = true },
+                    onClick = {},
                 )
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.message_copy)) },
+                    onClick = {
+                        menuOpen = false
+                        copy(context, message.text)
+                    },
+                )
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_delete)) },
+                        onClick = {
+                            menuOpen = false
+                            confirmingDelete = true
+                        },
+                    )
+                }
+            }
             Text(
                 message.text,
                 style = MaterialTheme.typography.bodyLarge,

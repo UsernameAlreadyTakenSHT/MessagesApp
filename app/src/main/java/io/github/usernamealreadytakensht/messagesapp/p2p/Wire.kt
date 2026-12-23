@@ -11,6 +11,15 @@ sealed interface Frame {
     /** The peer received the message [msgId]. */
     data class Ack(val msgId: String) : Frame
 
+    /**
+     * The message [msgId] is to be deleted on both sides. [mine] tells which of the two
+     * directions it belongs to: true if whoever sends this frame wrote the message.
+     */
+    data class Delete(val msgId: String, val mine: Boolean) : Frame
+
+    /** The peer did what a [Delete] with the same fields asked, or had nothing to delete. */
+    data class Deleted(val msgId: String, val mine: Boolean) : Frame
+
     /** Where the sender can be reached through Tor from now on, or null for nowhere. */
     data class Address(val onion: String?) : Frame
 
@@ -43,6 +52,8 @@ object Wire {
                 .put("ts", frame.timestamp)
 
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
+            is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
+            is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
@@ -58,6 +69,8 @@ object Wire {
             return when (val type = json.getString("t")) {
                 "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"))
                 "ack" -> Frame.Ack(json.getString("id"))
+                "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
+                "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null })
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong

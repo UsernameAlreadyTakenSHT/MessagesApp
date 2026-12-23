@@ -47,6 +47,12 @@ data class PeerInfo(
     val shownName: String get() = nickname ?: name
 }
 
+/**
+ * A message deleted here that the peer has not been told about yet: its id, and whether this
+ * device was the one that wrote it.
+ */
+data class Deletion(val msgId: String, val outgoing: Boolean)
+
 data class ChatMessage(
     val id: String,
     val peerId: String,

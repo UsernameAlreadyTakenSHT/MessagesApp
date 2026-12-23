@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         relayOnline = relayOnline,
                         messages = messages[openPeer.id].orEmpty(),
                         onSend = viewModel::send,
+                        onDelete = viewModel::deleteMessage,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
                         onAccept = { viewModel.acceptRequest(openPeer.id) },

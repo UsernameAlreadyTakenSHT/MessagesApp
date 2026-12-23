@@ -785,4 +785,129 @@ class P2pNodeTest {
         alice.setNickname(bob.id, " ")
         assertEquals("Bob", alice.peers.value[bob.id]!!.shownName)
     }
+
+    private suspend fun P2pNode.awaitTexts(peerId: String, texts: List<String>) = withTimeout(5_000) {
+        messages.first { all -> all[peerId].orEmpty().map { it.text } == texts }
+    }
+
+    private suspend fun P2pNode.awaitNoDeletion() = withTimeout(5_000) { deletions.first { it.isEmpty() } }
+
+    /** Alice and Bob, contacts of each other, with a conversation of three messages. */
+    private suspend fun conversation() {
+        alice.addContact(bob.id)
+        bob.addContact(alice.id)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        bob.onPeerDiscovered(alice.id, "Alice", routeTo(alice))
+        alice.sendText(bob.id, "un")
+        bob.awaitMessage(alice.id) { it.text == "un" }
+        bob.sendText(alice.id, "deux")
+        alice.awaitMessage(bob.id) { it.text == "deux" }
+        alice.sendText(bob.id, "trois")
+        bob.awaitMessage(alice.id) { it.text == "trois" }
+        alice.awaitTexts(bob.id, listOf("un", "deux", "trois"))
+        bob.awaitTexts(alice.id, listOf("un", "deux", "trois"))
+    }
+
+    @Test
+    fun `a message deleted by its author disappears on both sides`(): Unit = runBlocking {
+        conversation()
+        val message = alice.messages.value[bob.id]!!.first { it.text == "un" }
+        alice.deleteMessage(bob.id, message.id, message.outgoing)
+
+        assertEquals(listOf("deux", "trois"), alice.messages.value[bob.id]!!.map { it.text })
+        bob.awaitTexts(alice.id, listOf("deux", "trois"))
+        alice.awaitNoDeletion()
+    }
+
+    @Test
+    fun `a message deleted by whoever received it disappears on both sides too`(): Unit = runBlocking {
+        conversation()
+        val message = bob.messages.value[alice.id]!!.first { it.text == "trois" }
+        assertFalse(message.outgoing)
+        bob.deleteMessage(alice.id, message.id, message.outgoing)
+
+        alice.awaitTexts(bob.id, listOf("un", "deux"))
+        assertEquals(listOf("un", "deux"), bob.messages.value[alice.id]!!.map { it.text })
+        bob.awaitNoDeletion()
+        // Deleting what is no longer there does nothing, and leaves nothing waiting.
+        bob.deleteMessage(alice.id, message.id, message.outgoing)
+        assertTrue(bob.deletions.value.isEmpty())
+    }
+
+    @Test
+    fun `only the message meant is deleted, when both sides happen to use the same id`(): Unit = runBlocking {
+        conversation()
+        // Each side numbers its own messages: Bob's "deux" is told apart from anything of
+        // Alice's by who wrote it, not by its id alone.
+        val message = alice.messages.value[bob.id]!!.first { it.text == "deux" }
+        alice.deleteMessage(bob.id, message.id, !message.outgoing)
+        assertEquals(3, alice.messages.value[bob.id]!!.size)
+        assertTrue(alice.deletions.value.isEmpty())
+    }
+
+    @Test
+    fun `a deletion made while the peer is away reaches it at the next link`(): Unit = runBlocking {
+        conversation()
+        bob.stop()
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        alice.onPeerLost(bob.id, Transport.LAN)
+        val message = alice.messages.value[bob.id]!!.first { it.text == "deux" }
+        alice.deleteMessage(bob.id, message.id, message.outgoing)
+
+        assertEquals(listOf("un", "trois"), alice.messages.value[bob.id]!!.map { it.text })
+        assertEquals(listOf(Deletion(message.id, false)), alice.deletions.value[bob.id])
+        assertEquals(3, bob.messages.value[alice.id]!!.size)
+
+        // What a restart would bring back: the deletion still waits.
+        val waiting = alice.deletions.value
+        alice.restoreDeletions(waiting)
+        alice.connect(routeTo(bob))
+        bob.awaitTexts(alice.id, listOf("un", "trois"))
+        alice.awaitNoDeletion()
+    }
+
+    @Test
+    fun `a message deleted before it could leave never arrives`(): Unit = runBlocking {
+        alice.addContact(bob.id)
+        bob.addContact(alice.id)
+        alice.sendText(bob.id, "regretté")
+        val message = alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.FAILED }
+        alice.deleteMessage(bob.id, message.id, message.outgoing)
+        alice.post(bob.id, "gardé")
+
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        alice.connect(routeTo(bob))
+        bob.awaitMessage(alice.id) { it.text == "gardé" }
+        alice.awaitNoDeletion()
+        assertEquals(listOf("gardé"), bob.messages.value[alice.id]!!.map { it.text })
+    }
+
+    @Test
+    fun `someone who only asked to be a contact is not told about a deletion`(): Unit = runBlocking {
+        bob.start()
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "bonjour")
+        val message = bob.awaitMessage(alice.id) { it.text == "bonjour" }
+        assertTrue(bob.peers.value[alice.id]!!.isRequest)
+        bob.deleteMessage(alice.id, message.id, message.outgoing)
+
+        assertTrue(bob.messages.value[alice.id]!!.isEmpty())
+        assertTrue(bob.deletions.value.isEmpty())
+        alice.sendText(bob.id, "encore")
+        bob.awaitMessage(alice.id) { it.text == "encore" }
+        assertEquals(listOf("bonjour", "encore"), alice.messages.value[bob.id]!!.map { it.text })
+    }
+
+    @Test
+    fun `removing or blocking a contact drops the deletions meant for it`(): Unit = runBlocking {
+        conversation()
+        bob.stop()
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        alice.onPeerLost(bob.id, Transport.LAN)
+        val message = alice.messages.value[bob.id]!!.first()
+        alice.deleteMessage(bob.id, message.id, message.outgoing)
+        assertFalse(alice.deletions.value.isEmpty())
+        alice.block(bob.id)
+        assertTrue(alice.deletions.value.isEmpty())
+    }
 }

@@ -58,6 +58,11 @@
     <string name="add_by_id_field">Contact\'s identifier or link</string>
     <string name="add_by_id_invalid">This is not a valid identifier.</string>
     <string name="cancel">Cancel</string>
+    <string name="message_actions">Copy or delete</string>
+    <string name="message_copy">Copy</string>
+    <string name="message_delete">Delete</string>
+    <string name="message_delete_title">Delete this message?</string>
+    <string name="message_delete_body">It is deleted for you and for %1$s, on their device too. If they are out of reach, that happens the next time you are connected.</string>
 
     <string name="back">Back</string>
     <string name="message_hint">Message</string>
