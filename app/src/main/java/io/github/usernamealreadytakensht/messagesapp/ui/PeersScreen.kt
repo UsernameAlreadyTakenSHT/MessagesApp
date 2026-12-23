@@ -96,7 +96,6 @@ fun PeersScreen(
     // Read here so that the QR code is redrawn when the onion address arrives.
     val onion by viewModel.onion.collectAsState()
     val nearby by viewModel.nearby.collectAsState()
-    val otherProfiles by viewModel.otherProfiles.collectAsState()
     val relayOnline by viewModel.relayOnline.collectAsState()
     val unread by viewModel.unread.collectAsState()
 
@@ -217,25 +216,7 @@ fun PeersScreen(
         }
     }
 
-    if (profileOpen) {
-        ProfileSheet(
-            name = name,
-            id = viewModel.selfId,
-            contactLink = remember(name, onion) { viewModel.contactLink() },
-            invitations = viewModel.invitations.collectAsState().value,
-            onSave = { newName ->
-                viewModel.rename(newName)
-                profileOpen = false
-            },
-            otherProfiles = otherProfiles,
-            onSwitch = viewModel::switchProfile,
-            onNew = viewModel::newProfile,
-            suggestName = viewModel::suggestName,
-            onNewLink = viewModel::newLink,
-            onDelete = viewModel::deleteProfile,
-            onDismiss = { profileOpen = false },
-        )
-    }
+    if (profileOpen) OwnProfile(viewModel, onDismiss = { profileOpen = false })
 
     when (dialog) {
         Dialog.ADD_BY_ID -> AddByIdDialog(
@@ -355,6 +336,30 @@ internal fun PeerName(peer: PeerInfo, style: TextStyle) {
         )
         if (peer.isVerified) VerifiedTick(Modifier.size(18.dp))
     }
+}
+
+/** The user's own profile, from wherever it is asked for: the contacts or the options. */
+@Composable
+fun OwnProfile(viewModel: AppViewModel, onDismiss: () -> Unit) {
+    val name by viewModel.name.collectAsState()
+    val onion by viewModel.onion.collectAsState()
+    ProfileSheet(
+        name = name,
+        id = viewModel.selfId,
+        contactLink = remember(name, onion) { viewModel.contactLink() },
+        invitations = viewModel.invitations.collectAsState().value,
+        onSave = { newName ->
+            viewModel.rename(newName)
+            onDismiss()
+        },
+        otherProfiles = viewModel.otherProfiles.collectAsState().value,
+        onSwitch = viewModel::switchProfile,
+        onNew = viewModel::newProfile,
+        suggestName = viewModel::suggestName,
+        onNewLink = viewModel::newLink,
+        onDelete = viewModel::deleteProfile,
+        onDismiss = onDismiss,
+    )
 }
 
 /** A peer's initial on one of the expressive shapes; filled in when the link is up. */

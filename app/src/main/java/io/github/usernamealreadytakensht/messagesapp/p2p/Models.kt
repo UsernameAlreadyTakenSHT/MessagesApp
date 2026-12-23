@@ -61,21 +61,28 @@ data class PeerInfo(
 }
 
 /**
- * How long a message stays once its time starts running, the same on both devices.
+ * How long a message stays, the same on both devices. Two clocks, set apart from one another:
+ * either can be left out, and with both the message goes with the first that runs out.
  *
- * @property ms the time it is left.
- * @property afterSeen what starts it. False: leaving and arriving, so each device counts from
- *   then on its own. True: being seen by whoever it was written to, on whose device it then
- *   goes, taking the writer's copy with it.
+ * @property sentMs the time it is left from leaving and arriving, seen or not: each device
+ *   counts from then on its own. Null for no such clock.
+ * @property seenMs the time it is left from being seen by whoever it was written to, on whose
+ *   device it then goes, taking the writer's copy with it. Null for no such clock.
  */
-data class MessageTimer(val ms: Long, val afterSeen: Boolean = false) {
+data class MessageTimer(val sentMs: Long? = null, val seenMs: Long? = null) {
     companion object {
         const val MIN_MS = 1_000L
         const val MAX_MS = 366L * 24 * 3_600_000
 
-        /** A timer within what is accepted from anyone, or null for anything that is not a time. */
-        fun of(ms: Long, afterSeen: Boolean): MessageTimer? =
-            if (ms <= 0) null else MessageTimer(ms.coerceIn(MIN_MS, MAX_MS), afterSeen)
+        /**
+         * A timer within what is accepted from anyone. A time that is null, zero or less is a
+         * clock left out, and with both left out there is no timer: null.
+         */
+        fun of(sentMs: Long?, seenMs: Long?): MessageTimer? {
+            val sent = sentMs?.takeIf { it > 0 }?.coerceIn(MIN_MS, MAX_MS)
+            val seen = seenMs?.takeIf { it > 0 }?.coerceIn(MIN_MS, MAX_MS)
+            return if (sent == null && seen == null) null else MessageTimer(sent, seen)
+        }
     }
 }
 
@@ -108,7 +115,7 @@ data class ChatMessage(
     val encrypted: Boolean? = false,
     /** How long it stays once its time runs, as its writer had it; null for a message that stays. */
     val timer: MessageTimer? = null,
-    /** When this device deletes it, once that is known: see [MessageTimer.afterSeen]. */
+    /** When this device deletes it, once that is known: see [MessageTimer]. */
     val expiresAt: Long? = null,
     /** Whether the user saw it. Only a message from the peer can be waiting to be seen. */
     val seen: Boolean = true,

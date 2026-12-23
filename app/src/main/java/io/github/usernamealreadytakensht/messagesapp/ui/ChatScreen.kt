@@ -63,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
@@ -100,13 +102,39 @@ fun ChatScreen(
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
+    // The contact's page takes the place of the conversation, which keeps what was being typed
+    // and where it was scrolled to for the way back.
+    val kept = rememberSaveableStateHolder()
     if (contactOpen) {
-        ContactSheet(
-            peer, onSetVerified, onRemove, onBlock, onRename, onSetTimer, usualRetention, onSetRetention,
-            onDismiss = { contactOpen = false },
+        ContactScreen(
+            peer, stateLabel(peer, torOn, relayOnline), onSetVerified, onRemove, onBlock, onRename, onSetTimer,
+            usualRetention, onSetRetention,
+            onBack = { contactOpen = false },
         )
+    } else {
+        kept.SaveableStateProvider("conversation") {
+            Conversation(peer, torOn, relayOnline, messages, onSend, onDelete, onAccept, onBlock, onBack) {
+                contactOpen = true
+            }
+        }
     }
+}
 
+/** The conversation itself: who it is with, what was said, and where to write. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Conversation(
+    peer: PeerInfo,
+    torOn: Boolean,
+    relayOnline: Boolean,
+    messages: List<ChatMessage>,
+    onSend: (String) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
+    onAccept: () -> Unit,
+    onBlock: () -> Unit,
+    onBack: () -> Unit,
+    onOpenContact: () -> Unit,
+) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -117,7 +145,8 @@ fun ChatScreen(
                             .clickable(
                                 onClickLabel = stringResource(R.string.contact_details),
                                 role = Role.Button,
-                            ) { contactOpen = true }
+                                onClick = onOpenContact,
+                            )
                             .padding(end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -139,9 +168,11 @@ fun ChatScreen(
                                     Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(13.dp))
                                     Text(
-                                        durationLabel(timer.ms),
+                                        timerBrief(timer),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }

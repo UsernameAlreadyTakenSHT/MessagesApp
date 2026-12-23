@@ -34,7 +34,7 @@ class MessageRecordTest {
     @Test
     fun `when a message goes and whether it was seen are written down with it`() {
         val plain = message("bonjour", true, ChatMessage.Status.RECEIVED, outgoing = false)
-        for (timer in listOf(null, MessageTimer(30_000), MessageTimer(604_800_000, afterSeen = true))) {
+        for (timer in listOf(null, MessageTimer(30_000), MessageTimer(seenMs = 604_800_000), MessageTimer(86_400_000, 300_000))) {
             for (expiresAt in listOf(null, 1_766_500_030_123)) {
                 for (seen in listOf(true, false)) {
                     val message = plain.copy(timer = timer, expiresAt = expiresAt, seen = seen)
@@ -42,6 +42,10 @@ class MessageRecordTest {
                 }
             }
         }
+        // Written when a timer was one time and what started it.
+        val single = """{"p":"a","i":"b","o":false,"x":"t","t":1,"s":"RECEIVED","e":true,"l":60000,"a":true}"""
+        assertEquals(MessageTimer(seenMs = 60_000), MessageRecord.decode(single).timer)
+        assertEquals(MessageTimer(60_000), MessageRecord.decode(single.replace("true}", "false}")).timer)
         // Written by a version that knew none of this: a message that stays, and was seen.
         val old = MessageRecord.decode("""{"p":"a","i":"b","o":false,"x":"t","t":1,"s":"RECEIVED","e":true}""")
         assertEquals(null, old.timer)

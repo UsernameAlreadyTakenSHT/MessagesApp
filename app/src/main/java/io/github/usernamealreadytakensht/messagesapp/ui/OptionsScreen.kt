@@ -2,6 +2,7 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,19 +10,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Share
@@ -30,11 +27,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,33 +37,45 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.vector.ImageVector
-import io.github.usernamealreadytakensht.messagesapp.LockKind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.usernamealreadytakensht.messagesapp.LockKind
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 
-/** The pages the options are sorted into. */
-private enum class OptionsPage(val title: Int, val detail: Int, val icon: ImageVector) {
-    NOTIFICATIONS(R.string.options_notifications, R.string.options_notifications_detail, Icons.Filled.Notifications),
-    PRIVACY(R.string.options_privacy, R.string.options_privacy_detail, Icons.Filled.Lock),
-    HISTORY(R.string.options_history, R.string.options_history_detail, Icons.Filled.DateRange),
-    CONNECTION(R.string.options_connection, R.string.options_connection_detail, Icons.Filled.Share),
-    TROUBLESHOOTING(R.string.options_troubleshooting, R.string.options_troubleshooting_detail, Icons.Filled.Build),
+/** The pages of the settings. One with a [parent] is reached from it, and leads back to it. */
+private enum class OptionsPage(val title: Int, val parent: OptionsPage? = null) {
+    NOTIFICATIONS(R.string.options_notifications),
+    PRIVACY(R.string.options_privacy),
+    LOCK(R.string.options_lock, PRIVACY),
+    BLOCKED(R.string.options_blocked, PRIVACY),
+    MESSAGES(R.string.options_history),
+    DEFAULT_TIMER(R.string.timer_title, MESSAGES),
+    CONNECTION(R.string.options_connection),
+    HELP(R.string.options_help),
+    JOURNAL(R.string.options_journal, HELP),
 }
 
-/** The app's settings: a list of pages, each opening on what it holds. */
+/**
+ * The app's settings: the profile, then a list of pages. A page is made of lines that say what
+ * is in force; one that offers a choice opens on it.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OptionsScreen(
+    profileName: String,
+    profileId: String,
+    onProfile: () -> Unit,
     messageNotifications: MessageNotifications,
     onMessageNotifications: (MessageNotifications) -> Unit,
     permissionMissing: Boolean,
@@ -94,15 +101,14 @@ fun OptionsScreen(
     onBack: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf<OptionsPage?>(null) }
-    // From a page, back leads to the list; from the list, out of the options.
-    BackHandler(enabled = page != null) { page = null }
-
+    // Back leads one step up: to the page this one was reached from, then to the list, then out.
+    BackHandler(enabled = page != null) { page = page?.parent }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(page?.title ?: R.string.options)) },
                 navigationIcon = {
-                    IconButton(onClick = { if (page == null) onBack() else page = null }) {
+                    IconButton(onClick = { if (page == null) onBack() else page = page?.parent }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
@@ -121,56 +127,76 @@ fun OptionsScreen(
         ) {
             when (page) {
                 null -> {
-                    for (entry in OptionsPage.entries) {
+                    ProfileRow(profileName, profileId, onProfile)
+                    SettingsDivider()
+                    SettingsRow(
+                        stringResource(R.string.options_notifications),
+                        icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                    ) { page = OptionsPage.NOTIFICATIONS }
+                    SettingsRow(
+                        stringResource(R.string.options_privacy),
+                        icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                    ) { page = OptionsPage.PRIVACY }
+                    SettingsRow(
+                        stringResource(R.string.options_history),
+                        icon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                    ) { page = OptionsPage.MESSAGES }
+                    SettingsRow(
+                        stringResource(R.string.options_connection),
                         // Someone who refused a permission is shown where to give it.
-                        val warn = entry == OptionsPage.CONNECTION && permissionMissing
-                        PageRow(entry, warn) { page = entry }
-                    }
-                    // The emoji font asks to be named wherever it is used.
-                    Text(
-                        stringResource(R.string.credits_emoji),
-                        Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                        summary = if (permissionMissing) stringResource(R.string.options_permission_missing) else null,
+                        warn = true,
+                        icon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    ) { page = OptionsPage.CONNECTION }
+                    SettingsDivider()
+                    SettingsRow(
+                        stringResource(R.string.options_help),
+                        icon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                    ) { page = OptionsPage.HELP }
                 }
 
-                OptionsPage.NOTIFICATIONS -> Column(Modifier.selectableGroup()) {
-                    Choice(
-                        title = stringResource(R.string.notifications_hidden),
-                        detail = stringResource(R.string.notifications_hidden_help),
-                        selected = messageNotifications == MessageNotifications.HIDDEN,
-                        onSelect = { onMessageNotifications(MessageNotifications.HIDDEN) },
-                    )
-                    Choice(
-                        title = stringResource(R.string.notifications_off),
-                        detail = stringResource(R.string.notifications_off_help),
-                        selected = messageNotifications == MessageNotifications.OFF,
-                        onSelect = { onMessageNotifications(MessageNotifications.OFF) },
-                    )
+                OptionsPage.NOTIFICATIONS -> {
+                    val on = messageNotifications != MessageNotifications.OFF
+                    SettingsHeader(stringResource(R.string.channel_messages))
+                    SettingsSwitch(
+                        stringResource(R.string.notifications_title),
+                        stringResource(if (on) R.string.notifications_hidden_help else R.string.notifications_off_help),
+                        on,
+                    ) { onMessageNotifications(if (it) MessageNotifications.HIDDEN else MessageNotifications.OFF) }
                 }
 
                 OptionsPage.PRIVACY -> {
-                    Section(stringResource(R.string.options_lock))
-                    LockSection(lockKind, systemLockAvailable, onLock)
-
-                    Section(stringResource(R.string.options_invitations))
-                    Toggle(
+                    SettingsHeader(stringResource(R.string.options_security))
+                    SettingsRow(
+                        stringResource(R.string.options_lock),
+                        summary = stringResource(
+                            when (lockKind) {
+                                LockKind.NONE -> R.string.lock_none
+                                LockKind.PIN -> R.string.lock_pin
+                                LockKind.PASSWORD -> R.string.lock_password
+                                LockKind.SYSTEM -> R.string.lock_system
+                            }
+                        ),
+                    ) { page = OptionsPage.LOCK }
+                    SettingsDivider()
+                    SettingsHeader(stringResource(R.string.options_contacts))
+                    SettingsSwitch(
                         stringResource(R.string.invitations_title),
                         stringResource(R.string.invitations_help),
                         invitations,
                         onInvitations,
                     )
+                    SettingsRow(
+                        stringResource(R.string.options_blocked),
+                        summary = if (blocked.isEmpty()) stringResource(R.string.blocked_none)
+                        else pluralStringResource(R.plurals.blocked_count, blocked.size, blocked.size),
+                    ) { page = OptionsPage.BLOCKED }
+                }
 
-                    Section(stringResource(R.string.options_blocked))
-                    if (blocked.isEmpty()) {
-                        Text(
-                            stringResource(R.string.blocked_none),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                        )
-                    }
+                OptionsPage.LOCK -> LockSection(lockKind, systemLockAvailable, onLock)
+
+                OptionsPage.BLOCKED -> {
+                    if (blocked.isEmpty()) SettingsNote(stringResource(R.string.blocked_none))
                     for ((id, name) in blocked) {
                         Row(
                             Modifier
@@ -193,52 +219,84 @@ fun OptionsScreen(
                     }
                 }
 
-                OptionsPage.HISTORY -> HistoryPage(retention, onRetention, defaultTimer, onDefaultTimer)
+                OptionsPage.MESSAGES -> {
+                    // What was just picked and would delete messages, until the user says yes or no.
+                    var asked by remember { mutableStateOf<Retention?>(null) }
+                    SettingsHeader(stringResource(R.string.timer_title))
+                    SettingsRow(
+                        stringResource(R.string.timer_default_title),
+                        summary = timerSummary(defaultTimer),
+                    ) { page = OptionsPage.DEFAULT_TIMER }
+                    SettingsDivider()
+                    SettingsHeader(stringResource(R.string.keep_title))
+                    KeepRows(retention) { wanted ->
+                        // A choice that deletes is asked twice: what it takes is gone for good.
+                        if (wanted.isStricterThan(retention)) asked = wanted else onRetention(wanted)
+                    }
+                    SettingsNote(stringResource(R.string.history_help))
+                    asked?.let { wanted ->
+                        KeepConfirmDialog(
+                            wanted,
+                            onConfirm = {
+                                asked = null
+                                onRetention(wanted)
+                            },
+                            onDismiss = { asked = null },
+                        )
+                    }
+                }
+
+                OptionsPage.DEFAULT_TIMER ->
+                    TimerPage(defaultTimer, onDefaultTimer, stringResource(R.string.timer_default_help))
+
                 OptionsPage.CONNECTION -> {
                     // Only for someone who refused a permission: nothing to say otherwise.
                     if (permissionMissing) {
-                        Section(stringResource(R.string.options_permissions))
-                        Column(
-                            Modifier.padding(horizontal = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                stringResource(R.string.permission_needed),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FilledTonalButton(onClick = onGrantPermission) {
-                                Text(stringResource(R.string.permission_grant))
-                            }
-                        }
+                        SettingsRow(
+                            stringResource(R.string.options_permissions),
+                            summary = stringResource(R.string.permission_needed),
+                            warn = true,
+                            onClick = onGrantPermission,
+                        )
+                        SettingsDivider()
                     }
-
-                    Section(stringResource(R.string.options_startup))
-                    Toggle(
+                    SettingsHeader(stringResource(R.string.options_startup))
+                    SettingsSwitch(
                         stringResource(R.string.start_at_boot_title),
                         stringResource(R.string.start_at_boot_help),
                         startAtBoot,
                         onStartAtBoot,
                     )
-
-                    Section(stringResource(R.string.options_battery))
-                    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            stringResource(if (batteryUnrestricted) R.string.battery_allowed else R.string.battery_restricted),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (!batteryUnrestricted) {
-                            FilledTonalButton(onClick = onAllowBattery) { Text(stringResource(R.string.battery_allow)) }
-                        }
-                    }
-
-                    Section(stringResource(R.string.options_nearby))
-                    Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
+                    SettingsRow(
+                        stringResource(R.string.options_battery),
+                        summary = stringResource(if (batteryUnrestricted) R.string.battery_allowed else R.string.battery_restricted),
+                        onClick = if (batteryUnrestricted) null else onAllowBattery,
+                    )
+                    SettingsDivider()
+                    SettingsHeader(stringResource(R.string.options_nearby))
+                    SettingsSwitch(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
                 }
 
-                OptionsPage.TROUBLESHOOTING -> {
-                    Section(stringResource(R.string.options_journal))
+                OptionsPage.HELP -> {
+                    val context = LocalContext.current
+                    val version = remember {
+                        try {
+                            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                        } catch (_: PackageManager.NameNotFoundException) {
+                            null
+                        }
+                    }
+                    SettingsRow(
+                        stringResource(R.string.options_journal),
+                        summary = stringResource(R.string.journal_help),
+                    ) { page = OptionsPage.JOURNAL }
+                    SettingsDivider()
+                    SettingsRow(stringResource(R.string.about_version), summary = version)
+                    // The emoji font asks to be named wherever it is used.
+                    SettingsRow(stringResource(R.string.about_emojis), summary = stringResource(R.string.credits_emoji))
+                }
+
+                OptionsPage.JOURNAL -> {
                     Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             stringResource(R.string.journal_help),
@@ -268,149 +326,33 @@ fun OptionsScreen(
     }
 }
 
-/**
- * What applies to messages unless a conversation says otherwise: how long they stay in those
- * that start, for both sides, and what this device keeps of them all. A choice that deletes is
- * asked twice, since what it takes is gone for good.
- */
+/** Who the settings are those of, at the top of them: opens the profile. */
 @Composable
-private fun HistoryPage(
-    retention: Retention,
-    onRetention: (Retention) -> Unit,
-    defaultTimer: MessageTimer?,
-    onDefaultTimer: (MessageTimer?) -> Unit,
-) {
-    // What was just picked and would delete messages, until the user says yes or no.
-    var asked by remember { mutableStateOf<Retention?>(null) }
-    fun choose(wanted: Retention) {
-        if (wanted.isStricterThan(retention)) asked = wanted else onRetention(wanted)
-    }
-    Section(stringResource(R.string.timer_title))
-    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TimerChoice(defaultTimer, onDefaultTimer)
-        Text(
-            stringResource(R.string.timer_default_help),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    Section(stringResource(R.string.keep_title))
-    Text(
-        stringResource(R.string.history_help),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 24.dp),
-    )
-    Section(stringResource(R.string.history_age))
-    Column(Modifier.selectableGroup()) {
-        Choice(stringResource(R.string.history_forever), null, retention.maxAgeMs == null) {
-            choose(retention.copy(maxAgeMs = null))
-        }
-        for (age in (KEEP_AGES + listOfNotNull(retention.maxAgeMs)).distinct().sorted()) {
-            Choice(durationLabel(age), null, retention.maxAgeMs == age) { choose(retention.copy(maxAgeMs = age)) }
-        }
-    }
-    Section(stringResource(R.string.history_count))
-    Column(Modifier.selectableGroup()) {
-        Choice(stringResource(R.string.history_all), null, retention.maxCount == null) {
-            choose(retention.copy(maxCount = null))
-        }
-        for (count in (KEEP_COUNTS + listOfNotNull(retention.maxCount)).distinct().sorted()) {
-            Choice(stringResource(R.string.history_last, count), null, retention.maxCount == count) {
-                choose(retention.copy(maxCount = count))
-            }
-        }
-    }
-    asked?.let { wanted ->
-        KeepConfirmDialog(
-            wanted,
-            onConfirm = {
-                asked = null
-                onRetention(wanted)
-            },
-            onDismiss = { asked = null },
-        )
-    }
-}
-
-/** One line of the list of pages: what it is about, and a hint of what is inside. */
-@Composable
-private fun PageRow(page: OptionsPage, warn: Boolean, onOpen: () -> Unit) {
+private fun ProfileRow(name: String, id: String, onOpen: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onOpen)
+            .clickable(onClickLabel = stringResource(R.string.profile), role = Role.Button, onClick = onOpen)
             .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Icon(page.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Column(Modifier.weight(1f).padding(horizontal = 24.dp)) {
-            Text(stringResource(page.title), style = MaterialTheme.typography.bodyLarge)
+        BigAvatar(name, size = 64.dp)
+        Column {
             Text(
-                stringResource(if (warn) R.string.options_permission_missing else page.detail),
+                name,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // The start of the identifier: enough to tell one profile from another.
+            Text(
+                groupedId(id.take(8)),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun Section(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-internal fun Choice(title: String, detail: String?, selected: Boolean, enabled: Boolean = true, onSelect: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-            .padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // The row is the control: the button only shows the state.
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Column(Modifier.padding(start = 16.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (detail != null) {
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun Toggle(title: String, help: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(help, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = null)
     }
 }

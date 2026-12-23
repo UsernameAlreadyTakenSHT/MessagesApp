@@ -61,10 +61,11 @@ object Wire {
         when (frame) {
             is Frame.Text -> {
                 json.put("t", "text").put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
-                frame.timer?.let { json.put("ttl", it.ms).put("seen", it.afterSeen) }
+                frame.timer?.sentMs?.let { json.put("ttl", it) }
+                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
             }
-            is Frame.Timer -> json.put("t", "timer").put("ttl", frame.timer?.ms ?: 0)
-                .put("seen", frame.timer?.afterSeen == true).put("at", frame.setAt)
+            is Frame.Timer -> json.put("t", "timer").put("ttl", frame.timer?.sentMs ?: 0)
+                .put("ttl_seen", frame.timer?.seenMs ?: 0).put("at", frame.setAt)
 
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
@@ -98,5 +99,5 @@ object Wire {
     }
 
     /** The timer a frame carries, brought within what is accepted; null when it has none. */
-    private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optBoolean("seen"))
+    private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen"))
 }

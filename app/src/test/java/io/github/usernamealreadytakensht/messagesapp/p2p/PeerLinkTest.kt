@@ -102,7 +102,7 @@ class PeerLinkTest {
         assertEquals(Identity(aliceId, "Alice"), bob.await().remote)
 
         val frames = listOf(Frame.Text("m1", "salut 🙂", 5), Frame.Ack("m1"), Frame.Ping, Frame.Address("a".repeat(56), "c".repeat(56)), Frame.Address("a".repeat(56)),
-            Frame.Text("m2", "bref", 6, MessageTimer(60_000, afterSeen = true)), Frame.Text("m3", "bref", 7, MessageTimer(30_000)),
+            Frame.Text("m2", "bref", 6, MessageTimer(seenMs = 60_000)), Frame.Text("m3", "bref", 7, MessageTimer(30_000)),
             Frame.Timer(MessageTimer(3_600_000), 12), Frame.Timer(null, 13),
         )
         for (frame in frames) alice.send(frame)

@@ -1,16 +1,10 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +21,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
@@ -64,9 +57,9 @@ internal fun durationLabel(ms: Long): String {
 
 /** A small stopwatch: the mark of a message that will go, and of a conversation where they do. */
 @Composable
-internal fun TimerMark(color: Color, modifier: Modifier = Modifier) {
+internal fun TimerMark(color: Color, modifier: Modifier = Modifier, described: Boolean = true) {
     val label = stringResource(R.string.timer_mark)
-    Canvas(modifier.semantics { contentDescription = label }) {
+    Canvas(if (described) modifier.semantics { contentDescription = label } else modifier) {
         val line = size.minDimension / 9
         val radius = size.minDimension * 0.36f
         val middle = Offset(size.width / 2, size.height * 0.58f)
@@ -78,67 +71,52 @@ internal fun TimerMark(color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** The times a message can be given to stay, and what they are counted from. */
+/** A timer in a few words: "Off", "1 week after sending, 5 minutes after seen". */
 @Composable
-internal fun TimerChoice(timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = timer == null,
-            onClick = { onSetTimer(null) },
-            label = { Text(stringResource(R.string.timer_off)) },
-        )
-        // A time chosen by a contact on another version still shows as the one in use.
-        for (ms in (TIMER_CHOICES + listOfNotNull(timer?.ms)).distinct().sorted()) {
-            FilterChip(
-                selected = timer?.ms == ms,
-                onClick = { onSetTimer(MessageTimer(ms, timer?.afterSeen == true)) },
-                label = { Text(durationLabel(ms)) },
-            )
-        }
-    }
-    if (timer != null) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = !timer.afterSeen,
-                onClick = { onSetTimer(timer.copy(afterSeen = false)) },
-                label = { Text(stringResource(R.string.timer_after_sent)) },
-            )
-            FilterChip(
-                selected = timer.afterSeen,
-                onClick = { onSetTimer(timer.copy(afterSeen = true)) },
-                label = { Text(stringResource(R.string.timer_after_seen)) },
-            )
-        }
-    }
-}
+internal fun timerSummary(timer: MessageTimer?): String = listOfNotNull(
+    timer?.sentMs?.let { stringResource(R.string.timer_summary_sent, durationLabel(it)) },
+    timer?.seenMs?.let { stringResource(R.string.timer_summary_seen, durationLabel(it)) },
+).ifEmpty { listOf(stringResource(R.string.timer_off)) }.joinToString(", ")
 
-/** What a timer does, in a sentence. */
+/** A timer in as little room as it takes: "1 week", "5 minutes after seen". */
 @Composable
-internal fun timerHelp(timer: MessageTimer?): String = when {
-    timer == null -> stringResource(R.string.timer_help_off)
-    timer.afterSeen -> stringResource(R.string.timer_help_seen, durationLabel(timer.ms))
-    else -> stringResource(R.string.timer_help_sent, durationLabel(timer.ms))
-}
+internal fun timerBrief(timer: MessageTimer): String = listOfNotNull(
+    timer.sentMs?.let { durationLabel(it) },
+    timer.seenMs?.let { stringResource(R.string.timer_summary_seen, durationLabel(it)) },
+).joinToString(", ")
 
 /**
- * Where the two people of a conversation choose how long their messages stay: for how long,
- * and counted from what. One choice for both, which either can change.
+ * The page where a timer is set: two clocks, each off or on a time of its own. [note] says whose
+ * messages it is about.
  */
 @Composable
-internal fun TimerCard(peerName: String, timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = MaterialTheme.shapes.extraLarge,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.timer_title), style = MaterialTheme.typography.titleMedium)
-            TimerChoice(timer, onSetTimer)
-            Text(
-                timerHelp(timer) + " " + stringResource(R.string.timer_help_shared, peerName),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+internal fun TimerPage(timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit, note: String) {
+    var picking by remember { mutableStateOf(0) }
+    val off = stringResource(R.string.timer_off)
+    SettingsRow(
+        stringResource(R.string.timer_after_sent),
+        summary = timer?.sentMs?.let { durationLabel(it) } ?: off,
+        onClick = { picking = 1 },
+    )
+    SettingsRow(
+        stringResource(R.string.timer_after_seen),
+        summary = timer?.seenMs?.let { durationLabel(it) } ?: off,
+        onClick = { picking = 2 },
+    )
+    SettingsNote(stringResource(R.string.timer_help))
+    SettingsNote(note)
+    if (picking != 0) {
+        val sent = picking == 1
+        val current = if (sent) timer?.sentMs else timer?.seenMs
+        // A time chosen by a contact on another version still shows as the one in use.
+        val times = (TIMER_CHOICES + listOfNotNull(current)).distinct().sorted()
+        ChoiceDialog(
+            title = stringResource(if (sent) R.string.timer_after_sent else R.string.timer_after_seen),
+            options = listOf<Pair<Long?, String>>(null to off) + times.map { it to durationLabel(it) },
+            selected = current,
+            onSelect = { onSetTimer(if (sent) MessageTimer.of(it, timer?.seenMs) else MessageTimer.of(timer?.sentMs, it)) },
+            onDismiss = { picking = 0 },
+        )
     }
 }
 
@@ -180,89 +158,41 @@ internal fun KeepConfirmDialog(wanted: Retention, onConfirm: () -> Unit, onDismi
 }
 
 /**
- * What this device keeps of one conversation: what it keeps of the others, [usual], or a rule
- * of its own. Nobody else is told, and nobody else's copy is touched.
+ * The two lines of a rule on what is kept: up to what age, and how many messages. Each opens on
+ * its choices; [onChoose] gets the rule as it would then be.
  */
 @Composable
-internal fun KeepCard(retention: Retention?, usual: Retention, onSet: (Retention?) -> Unit) {
-    // What was just picked and would delete messages, until the user says yes or no.
-    var asked by remember { mutableStateOf<Retention?>(null) }
-    var askedOwn by remember { mutableStateOf(false) }
-    fun choose(wanted: Retention?) {
-        if ((wanted ?: usual).isStricterThan(retention ?: usual)) {
-            asked = wanted ?: usual
-            askedOwn = wanted != null
-        } else {
-            onSet(wanted)
-        }
-    }
-    asked?.let { wanted ->
-        KeepConfirmDialog(
-            wanted,
-            onConfirm = {
-                asked = null
-                onSet(if (askedOwn) wanted else null)
-            },
-            onDismiss = { asked = null },
+internal fun KeepRows(retention: Retention, onChoose: (Retention) -> Unit) {
+    var picking by remember { mutableStateOf(0) }
+    SettingsRow(
+        stringResource(R.string.keep_age),
+        summary = retention.maxAgeMs?.let { durationLabel(it) } ?: stringResource(R.string.history_forever),
+        onClick = { picking = 1 },
+    )
+    SettingsRow(
+        stringResource(R.string.keep_limit),
+        summary = retention.maxCount?.let { stringResource(R.string.history_last, it) } ?: stringResource(R.string.history_all),
+        onClick = { picking = 2 },
+    )
+    if (picking == 1) {
+        val ages = (KEEP_AGES + listOfNotNull(retention.maxAgeMs)).distinct().sortedDescending()
+        ChoiceDialog(
+            title = stringResource(R.string.keep_age),
+            options = listOf<Pair<Long?, String>>(null to stringResource(R.string.history_forever)) + ages.map { it to durationLabel(it) },
+            selected = retention.maxAgeMs,
+            onSelect = { onChoose(retention.copy(maxAgeMs = it)) },
+            onDismiss = { picking = 0 },
         )
     }
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = MaterialTheme.shapes.extraLarge,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.keep_title), style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = retention == null,
-                    onClick = { choose(null) },
-                    label = { Text(stringResource(R.string.keep_usual)) },
-                )
-                FilterChip(
-                    selected = retention != null,
-                    // Starts from what applied so far: nothing goes until something stricter is picked.
-                    onClick = { if (retention == null) onSet(usual) },
-                    label = { Text(stringResource(R.string.keep_own)) },
-                )
-            }
-            if (retention != null) {
-                Text(stringResource(R.string.history_age), style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = retention.maxAgeMs == null,
-                        onClick = { choose(retention.copy(maxAgeMs = null)) },
-                        label = { Text(stringResource(R.string.history_forever)) },
-                    )
-                    for (age in (KEEP_AGES + listOfNotNull(retention.maxAgeMs)).distinct().sorted()) {
-                        FilterChip(
-                            selected = retention.maxAgeMs == age,
-                            onClick = { choose(retention.copy(maxAgeMs = age)) },
-                            label = { Text(durationLabel(age)) },
-                        )
-                    }
-                }
-                Text(stringResource(R.string.keep_count), style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = retention.maxCount == null,
-                        onClick = { choose(retention.copy(maxCount = null)) },
-                        label = { Text(stringResource(R.string.history_all)) },
-                    )
-                    for (count in (KEEP_COUNTS + listOfNotNull(retention.maxCount)).distinct().sorted()) {
-                        FilterChip(
-                            selected = retention.maxCount == count,
-                            onClick = { choose(retention.copy(maxCount = count)) },
-                            label = { Text(stringResource(R.string.keep_last_short, count)) },
-                        )
-                    }
-                }
-            }
-            Text(
-                if (retention == null) stringResource(R.string.keep_help_usual, keepSummary(usual))
-                else stringResource(R.string.keep_help_own, keepSummary(retention)),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+    if (picking == 2) {
+        val counts = (KEEP_COUNTS + listOfNotNull(retention.maxCount)).distinct().sortedDescending()
+        ChoiceDialog(
+            title = stringResource(R.string.keep_limit),
+            options = listOf<Pair<Int?, String>>(null to stringResource(R.string.history_all)) +
+                counts.map { it to stringResource(R.string.history_last, it) },
+            selected = retention.maxCount,
+            onSelect = { onChoose(retention.copy(maxCount = it)) },
+            onDismiss = { picking = 0 },
+        )
     }
 }

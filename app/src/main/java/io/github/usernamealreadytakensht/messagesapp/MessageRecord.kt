@@ -19,7 +19,8 @@ internal object MessageRecord {
             .put("t", message.timestamp)
             .put("s", message.status.name)
         message.encrypted?.let { json.put("e", it) }
-        message.timer?.let { json.put("l", it.ms).put("a", it.afterSeen) }
+        message.timer?.sentMs?.let { json.put("l", it) }
+        message.timer?.seenMs?.let { json.put("n", it) }
         message.expiresAt?.let { json.put("d", it) }
         if (!message.seen) json.put("r", false)
         return json.toString()
@@ -36,7 +37,9 @@ internal object MessageRecord {
             outgoing = json.getBoolean("o"),
             status = ChatMessage.Status.valueOf(json.getString("s")),
             encrypted = if (json.has("e")) json.getBoolean("e") else null,
-            timer = if (json.has("l")) MessageTimer(json.getLong("l"), json.optBoolean("a")) else null,
+            // "a" is from when a timer was one time and what started it: true, counted from seen.
+            timer = if (json.optBoolean("a")) MessageTimer.of(null, json.optLong("l"))
+            else MessageTimer.of(json.optLong("l"), json.optLong("n")),
             expiresAt = if (json.has("d")) json.getLong("d") else null,
             // Not said of a message from before this was kept: those count as seen.
             seen = json.optBoolean("r", true),

@@ -1078,7 +1078,7 @@ class P2pNodeTest {
         val dave = timed("Dave")
         try {
             befriend(carol, dave)
-            carol.setTimer(dave.id, MessageTimer(60_000, afterSeen = true))
+            carol.setTimer(dave.id, MessageTimer(seenMs = 60_000))
             carol.sendText(dave.id, "secret")
             val received = dave.awaitMessage(carol.id) { it.text == "secret" }
             assertFalse(received.seen)
@@ -1104,6 +1104,54 @@ class P2pNodeTest {
             // Whoever wrote it has no clock on it: told by the one who saw it.
             withTimeout(5_000) { carol.messages.first { it[dave.id].orEmpty().isEmpty() } }
             dave.awaitNoDeletion()
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `with a time from sending and one from being seen, a message goes with the first`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            carol.setTimer(dave.id, MessageTimer(sentMs = 3_600_000, seenMs = 60_000))
+            dave.awaitTimer(carol.id, MessageTimer(3_600_000, 60_000))
+
+            // Seen: a minute later it is gone from both, long before the hour.
+            carol.sendText(dave.id, "seen")
+            val seen = dave.awaitMessage(carol.id) { it.text == "seen" }
+            assertTrue(seen.expiresAt != null)
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            dave.markSeen(carol.id)
+            assertTrue(dave.messages.value[carol.id]!!.single().expiresAt!! < seen.expiresAt!!)
+            ahead += 70_000
+            dave.expire()
+            assertEquals(emptyList<String>(), dave.texts(carol.id))
+            withTimeout(5_000) { carol.messages.first { it[dave.id].orEmpty().isEmpty() } }
+            dave.awaitNoDeletion()
+
+            // Never seen: it goes all the same, an hour after it was sent.
+            carol.sendText(dave.id, "unseen")
+            dave.awaitMessage(carol.id) { it.text == "unseen" }
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            ahead += 3_000_000
+            carol.expire()
+            dave.expire()
+            assertEquals(listOf("unseen"), carol.texts(dave.id))
+            assertEquals(listOf("unseen"), dave.texts(carol.id))
+            ahead += 700_000
+            carol.expire()
+            dave.expire()
+            assertEquals(emptyList<String>(), carol.texts(dave.id))
+            assertEquals(emptyList<String>(), dave.texts(carol.id))
+
+            // Seen late: the hour is what is left, not a minute more.
+            carol.sendText(dave.id, "late")
+            val late = dave.awaitMessage(carol.id) { it.text == "late" }
+            ahead += 3_570_000
+            dave.markSeen(carol.id)
+            assertEquals(late.expiresAt, dave.messages.value[carol.id]!!.single().expiresAt)
         } finally {
             stopTimed()
         }
@@ -1144,7 +1192,7 @@ class P2pNodeTest {
     fun `a timer chosen out of reach is told when a link opens, and the later choice stands`(): Unit = runBlocking {
         alice.addContact(bob.id)
         bob.addContact(alice.id)
-        val hour = MessageTimer(3_600_000, afterSeen = true)
+        val hour = MessageTimer(seenMs = 3_600_000)
         alice.setTimer(bob.id, hour)
         assertEquals(null, bob.peers.value[alice.id]?.timer)
 

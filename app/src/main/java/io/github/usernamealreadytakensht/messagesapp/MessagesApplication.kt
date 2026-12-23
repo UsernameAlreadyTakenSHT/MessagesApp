@@ -327,14 +327,20 @@ class MessagesApplication : Application() {
     val retention: StateFlow<Retention> get() = _retention.asStateFlow()
 
     private val _defaultTimer by lazy {
-        MutableStateFlow(MessageTimer.of(prefs.getLong(KEY_DEFAULT_TIMER, 0), prefs.getBoolean(KEY_DEFAULT_TIMER_SEEN, false)))
+        val ms = prefs.getLong(KEY_DEFAULT_TIMER, 0)
+        MutableStateFlow(
+            // Once a single time and what started it: counted from seen when that was set.
+            if (prefs.getBoolean(KEY_DEFAULT_TIMER_WAS_SEEN, false)) MessageTimer.of(null, ms)
+            else MessageTimer.of(ms, prefs.getLong(KEY_DEFAULT_TIMER_SEEN, 0))
+        )
     }
 
     /** How long messages stay in the conversations that start from now on, see [P2pNode.defaultTimer]. */
     val defaultTimer: StateFlow<MessageTimer?> get() = _defaultTimer.asStateFlow()
 
     fun setDefaultTimer(timer: MessageTimer?) {
-        prefs.edit().putLong(KEY_DEFAULT_TIMER, timer?.ms ?: 0).putBoolean(KEY_DEFAULT_TIMER_SEEN, timer?.afterSeen == true).apply()
+        prefs.edit().putLong(KEY_DEFAULT_TIMER, timer?.sentMs ?: 0).putLong(KEY_DEFAULT_TIMER_SEEN, timer?.seenMs ?: 0)
+            .remove(KEY_DEFAULT_TIMER_WAS_SEEN).apply()
         _defaultTimer.value = timer
         node.defaultTimer = timer
     }
@@ -709,7 +715,10 @@ class MessagesApplication : Application() {
     }
 
     private fun restoreTimer(node: P2pNode, id: String, contact: JSONObject) {
-        node.restoreTimer(id, MessageTimer.of(contact.optLong("ttl"), contact.optBoolean("ttl_seen")), contact.optLong("ttl_at"))
+        // "ttl_seen" is from when a timer was one time and what started it.
+        val timer = if (contact.optBoolean("ttl_seen")) MessageTimer.of(null, contact.optLong("ttl"))
+        else MessageTimer.of(contact.optLong("ttl"), contact.optLong("ttl_seen_ms"))
+        node.restoreTimer(id, timer, contact.optLong("ttl_at"))
     }
 
     private fun saveContacts(contacts: List<SavedContact>) {
@@ -719,7 +728,7 @@ class MessagesApplication : Application() {
                 JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
                     .put("onion", contact.onion.orEmpty()).put("request", contact.request)
                     .put("nickname", contact.nickname.orEmpty()).put("invite", contact.invite.orEmpty())
-                    .put("ttl", contact.timer?.ms ?: 0).put("ttl_seen", contact.timer?.afterSeen == true)
+                    .put("ttl", contact.timer?.sentMs ?: 0).put("ttl_seen_ms", contact.timer?.seenMs ?: 0)
                     .put("ttl_at", contact.timerSetAt).put("keep", contact.retention != null)
                     .put("keep_age", contact.retention?.maxAgeMs ?: 0).put("keep_count", contact.retention?.maxCount ?: 0)
             )
@@ -814,7 +823,8 @@ class MessagesApplication : Application() {
         const val KEY_KEEP_AGE = "keep_age_ms"
         const val KEY_KEEP_COUNT = "keep_count"
         const val KEY_DEFAULT_TIMER = "default_timer_ms"
-        const val KEY_DEFAULT_TIMER_SEEN = "default_timer_seen"
+        const val KEY_DEFAULT_TIMER_SEEN = "default_timer_seen_ms"
+        const val KEY_DEFAULT_TIMER_WAS_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
         const val KEY_SERVICE_KEY = "service_key"

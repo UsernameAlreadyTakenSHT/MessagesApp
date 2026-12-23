@@ -224,11 +224,12 @@ class P2pNode(
         }
     }
 
-    private fun describe(timer: MessageTimer?) = when {
-        timer == null -> "stay from now on"
-        timer.afterSeen -> "go ${timer.ms / 1000} s after they are seen, from now on"
-        else -> "go ${timer.ms / 1000} s after they are sent, from now on"
-    }
+    private fun describe(timer: MessageTimer?) =
+        if (timer == null) "stay from now on"
+        else listOfNotNull(
+            timer.sentMs?.let { "${it / 1000} s after they are sent" },
+            timer.seenMs?.let { "${it / 1000} s after they are seen" },
+        ).joinToString(" or ", prefix = "go ", postfix = ", from now on")
 
     /** Tells the contact at the other end of [link] how long messages stay, if that was ever chosen. */
     private suspend fun sendTimer(link: PeerLink) {
@@ -269,8 +270,9 @@ class P2pNode(
             val time = now()
             all + (peerId to conversation.map { message ->
                 if (message.seen) return@map message
-                val counted = message.timer?.takeIf { it.afterSeen }?.let { time + it.ms }
-                message.copy(seen = true, expiresAt = message.expiresAt ?: counted)
+                // With a time from arriving as well, whichever runs out first.
+                val counted = message.timer?.seenMs?.let { time + it }
+                message.copy(seen = true, expiresAt = listOfNotNull(message.expiresAt, counted).minOrNull())
             })
         }
     }
@@ -298,7 +300,7 @@ class P2pNode(
                 // These very messages, not ones that read the same: telling them apart costs nothing.
                 val gone = Collections.newSetFromMap(IdentityHashMap<ChatMessage, Boolean>())
                 settled.filterTo(gone) { message -> message.expiresAt?.let { it <= time } == true }
-                gone.filter { !it.outgoing && it.timer?.afterSeen == true }
+                gone.filter { !it.outgoing && it.timer?.seenMs != null }
                     .takeIf { it.isNotEmpty() }
                     ?.let { seen -> owed[peerId] = seen.map { Deletion(it.id, outgoing = false) } }
                 keep.maxAgeMs?.let { age -> settled.filterTo(gone) { it.timestamp < time - age } }
@@ -1067,7 +1069,7 @@ class P2pNode(
                 encrypted = true,
                 timer = frame.timer,
                 // Counted from its arrival, by this device's clock alone; or from when it is seen.
-                expiresAt = frame.timer?.takeIf { !it.afterSeen }?.let { latest + it.ms },
+                expiresAt = frame.timer?.sentMs?.let { latest + it },
                 seen = false,
             ))
         }
@@ -1090,13 +1092,13 @@ class P2pNode(
                     else -> message.status == ChatMessage.Status.SENDING
                 }
                 if (!canAdvance) return@map message
-                // Its time runs from when it left, and anew if it has to leave again. One that
-                // goes after being seen has no time here: the peer says when it went.
-                val timer = message.timer?.takeIf { !it.afterSeen }
+                // Its time runs from when it left, and anew if it has to leave again. The time
+                // counted from being seen is not kept here: the peer says when it went.
+                val left = message.timer?.sentMs
                 val expiresAt = when {
-                    timer == null -> message.expiresAt
-                    status == ChatMessage.Status.SENT -> now() + timer.ms
-                    status == ChatMessage.Status.DELIVERED -> message.expiresAt ?: (now() + timer.ms)
+                    left == null -> message.expiresAt
+                    status == ChatMessage.Status.SENT -> now() + left
+                    status == ChatMessage.Status.DELIVERED -> message.expiresAt ?: (now() + left)
                     else -> message.expiresAt
                 }
                 // Sent or confirmed: it went over a link, hence encrypted. A message from

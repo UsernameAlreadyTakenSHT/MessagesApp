@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,6 +47,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import io.github.usernamealreadytakensht.messagesapp.ui.AppViewModel
 import io.github.usernamealreadytakensht.messagesapp.ui.ChatScreen
 import io.github.usernamealreadytakensht.messagesapp.ui.OptionsScreen
+import io.github.usernamealreadytakensht.messagesapp.ui.OwnProfile
 import io.github.usernamealreadytakensht.messagesapp.ui.PeersScreen
 import io.github.usernamealreadytakensht.messagesapp.ui.WelcomeScreen
 
@@ -137,8 +139,13 @@ class MainActivity : ComponentActivity() {
                     )
                 } else if (viewModel.optionsOpen) {
                     val messageNotifications by viewModel.messageNotifications.collectAsState()
+                    var profileOpen by rememberSaveable { mutableStateOf(false) }
+                    if (profileOpen) OwnProfile(viewModel, onDismiss = { profileOpen = false })
                     BackHandler(onBack = viewModel::closeOptions)
                     OptionsScreen(
+                        profileName = viewModel.name.collectAsState().value,
+                        profileId = viewModel.selfId,
+                        onProfile = { profileOpen = true },
                         messageNotifications = messageNotifications,
                         onMessageNotifications = viewModel::setMessageNotifications,
                         permissionMissing = permissionMissing,

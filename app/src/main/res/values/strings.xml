@@ -12,7 +12,6 @@
     <string name="link_new_title">Make a new link?</string>
     <string name="link_new_body">The QR code and link you gave out so far stop working: nobody can add you with them any more, nor tell whether you are connected. Your contacts are not affected.</string>
     <string name="profile_invitations_off">Your link and QR code are switched off: nobody new can add you. To be added, turn on \"Accept new contacts\" in the options, under Privacy.</string>
-    <string name="options_invitations">New contacts</string>
     <string name="invitations_title">Accept new contacts</string>
     <string name="invitations_help">On, whoever has your link or QR code can ask to be a contact, and can tell whether this phone is connected. Off, they lead nowhere: nobody new can reach you. Your contacts are not affected either way.</string>
     <string name="emoji_open">Emoji</string>
@@ -30,9 +29,6 @@
     <string name="timer_off">Off</string>
     <string name="timer_after_sent">After sending</string>
     <string name="timer_after_seen">After seen</string>
-    <string name="timer_help_off">Messages stay until someone deletes them.</string>
-    <string name="timer_help_sent">New messages are deleted from both devices %1$s after they are sent, seen or not.</string>
-    <string name="timer_help_seen">New messages are deleted from both devices %1$s after the person they were written to has seen them.</string>
     <string name="timer_help_shared">One setting for both: %1$s can change it too, and needs this version of the app or a later one. Each device deletes its own copy, and nothing can force the other to.</string>
     <string name="timer_mark">Disappearing message</string>
     <plurals name="duration_seconds">
@@ -61,23 +57,18 @@
     </plurals>
     <string name="timer_default_help">For the conversations that start from now on: with someone you add, or whose request you accept, unless they chose first. Those you already have keep their own setting, in the contact\'s details.</string>
     <string name="options_history">Messages</string>
-    <string name="options_history_detail">Disappearing messages, what this device keeps</string>
     <string name="history_help">What this device keeps of every conversation that has no rule of its own, whatever your contacts do with their copies. A conversation gets its own in the contact\'s details.</string>
     <string name="keep_title">Kept on this device</string>
     <string name="keep_usual">Same as the others</string>
-    <string name="keep_own">Its own rule</string>
-    <string name="keep_last_short">Last %1$d</string>
-    <string name="keep_count">Keep</string>
+    <string name="keep_own">A rule for this conversation</string>
     <string name="keep_summary_all">everything</string>
     <string name="keep_summary_age">nothing older than %1$s</string>
     <string name="keep_summary_count">the last %1$d messages</string>
-    <string name="keep_help_usual">This conversation keeps what the options say: %1$s. Only on this device.</string>
-    <string name="keep_help_own">This conversation keeps %1$s, whatever the options say. Only on this device.</string>
-    <string name="history_age">Delete messages older than</string>
-    <string name="history_forever">Never</string>
-    <string name="history_count">Keep in each conversation</string>
-    <string name="history_all">All messages</string>
-    <string name="history_last">The last %1$d messages</string>
+    <string name="keep_help_usual">It keeps what the options say: %1$s.</string>
+    <string name="keep_help_own">It keeps what is chosen below, whatever the options say.</string>
+    <string name="history_forever">Forever</string>
+    <string name="history_all">No limit</string>
+    <string name="history_last">%1$d messages</string>
     <string name="history_confirm_title">Delete messages now?</string>
     <string name="history_confirm_age">Messages older than %1$s are deleted from this device, now and as others reach that age.</string>
     <string name="history_confirm_count">Only the last %1$d messages of a conversation are kept on this device.</string>
@@ -116,7 +107,6 @@
     <string name="searching_title">No contacts yet</string>
     <string name="searching_body">Add someone with the + button: scan the QR code of their profile, or paste their link.</string>
     <string name="permission_needed">Some permissions are missing: notifications, to tell you when a message arrives, and nearby devices if you turned them on.</string>
-    <string name="permission_grant">Allow</string>
 
     <string name="state_connected">Connected · %1$s</string>
     <string name="state_connecting">Connecting…</string>
@@ -159,10 +149,8 @@
     <string name="options_journal">Connection journal</string>
     <string name="journal_help">What the app tried lately and why it failed. It stays on this phone.</string>
     <string name="options_permissions">Permissions</string>
-    <string name="options_notifications">Message notifications</string>
-    <string name="notifications_hidden">Notify, hiding contact and message</string>
+    <string name="options_notifications">Notifications</string>
     <string name="notifications_hidden_help">Says that a message arrived, not from whom nor what it says.</string>
-    <string name="notifications_off">No notifications</string>
     <string name="notifications_off_help">Messages wait in the app.</string>
     <string name="running_locked_title">MessagesApp is locked</string>
     <string name="running_locked_text">Open it and unlock to receive messages</string>
@@ -196,18 +184,12 @@
     <string name="blocked_unblock">Unblock</string>
     <string name="new_request">New contact request</string>
     <string name="unread">Unread messages</string>
-    <string name="contact_rename">Rename</string>
     <string name="contact_rename_help">Only you see this name. Leave it empty to use the one they chose, %1$s.</string>
     <string name="contact_own_name">Goes by %1$s</string>
     <string name="options_battery">Battery</string>
     <string name="options_lock">App lock</string>
-    <string name="options_notifications_detail">What a new message shows</string>
     <string name="options_privacy">Privacy</string>
-    <string name="options_privacy_detail">App lock, new contacts, blocked people</string>
     <string name="options_connection">Connection</string>
-    <string name="options_connection_detail">Start-up, battery, devices nearby</string>
-    <string name="options_troubleshooting">Troubleshooting</string>
-    <string name="options_troubleshooting_detail">Connection journal</string>
     <string name="options_permission_missing">A permission is missing</string>
     <string name="lock_none">No lock</string>
     <string name="lock_none_help">The app opens without asking anything.</string>
@@ -233,5 +215,24 @@
     <string name="lock_system_prompt">Unlock MessagesApp</string>
     <string name="battery_restricted">Android may put the app to sleep when the screen is off, and messages then arrive late. Allowing it to run without restriction avoids that, for a little more battery use.</string>
     <string name="battery_allowed">The app is allowed to run in the background without restriction.</string>
-    <string name="battery_allow">Allow</string>
+    <string name="timer_summary_sent">%1$s after sending</string>
+    <string name="timer_summary_seen">%1$s after seen</string>
+    <string name="timer_default_title">Default timer for new conversations</string>
+    <string name="keep_age">Keep messages</string>
+    <string name="keep_limit">Conversation length limit</string>
+    <string name="keep_note">Only what this device keeps: %1$s is not told, and their copy is not touched.</string>
+    <string name="options_help">Help</string>
+    <string name="options_security">App security</string>
+    <string name="options_contacts">Contacts</string>
+    <string name="notifications_title">Notify of new messages</string>
+    <plurals name="blocked_count">
+        <item quantity="one">%1$d person</item>
+        <item quantity="other">%1$d people</item>
+    </plurals>
+    <string name="about_version">Version</string>
+    <string name="about_emojis">Emojis</string>
+    <string name="contact_identity">Identifier</string>
+    <string name="contact_nickname">Nickname</string>
+    <string name="contact_nickname_none">None</string>
+    <string name="timer_help">Two timers, set apart. After sending: a message is deleted from both devices that long after it is sent, seen or not. After seen: that long after the person it was written to has seen it. With both, whichever comes first.</string>
 </resources>
