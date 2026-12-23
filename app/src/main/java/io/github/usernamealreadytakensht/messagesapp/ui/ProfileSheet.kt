@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.Profile
 import io.github.usernamealreadytakensht.messagesapp.R
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 
 /** The user's profile: name and identity. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -61,6 +63,11 @@ fun ProfileSheet(
     onNew: (name: String) -> Unit,
     suggestName: () -> String,
     onNewLink: () -> Unit,
+    torReady: Boolean,
+    oneTimeLinks: List<String>,
+    oneTimeLink: (onion: String) -> String,
+    onNewOneTimeLink: (onMade: (String?) -> Unit) -> Unit,
+    onCancelOneTimeLink: (onion: String) -> Unit,
     onDelete: (id: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -69,6 +76,47 @@ fun ProfileSheet(
     var creating by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var renewingLink by rememberSaveable { mutableStateOf(false) }
+    // The address of the one-time link whose code is on screen, if any.
+    var shownOnce by rememberSaveable { mutableStateOf<String?>(null) }
+    var onceFailed by rememberSaveable { mutableStateOf(false) }
+
+    // Gone from the list: it was used, or cancelled. Nothing left to show.
+    shownOnce?.takeIf { it in oneTimeLinks }?.let { onion ->
+        val link = oneTimeLink(onion)
+        val shareText = stringResource(R.string.share_text, link)
+        AlertDialog(
+            onDismissRequest = { shownOnce = null },
+            title = { Text(stringResource(R.string.invite_once_shown_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    QrCode(
+                        link,
+                        description = stringResource(R.string.invite_once_qr),
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .size(220.dp),
+                    )
+                    Text(stringResource(R.string.invite_once_shown_body))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val send = Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, shareText)
+                        context.startActivity(Intent.createChooser(send, null))
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.share)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { shownOnce = null }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
+    }
 
     if (renewingLink) {
         AlertDialog(
@@ -214,6 +262,65 @@ fun ProfileSheet(
                     TextButton(onClick = { renewingLink = true }, shapes = ButtonDefaults.shapes()) {
                         Text(stringResource(R.string.link_new))
                     }
+                    }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = MaterialTheme.shapes.extraLarge,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.invite_once_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.invite_once_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    oneTimeLinks.forEachIndexed { index, onion ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                stringResource(R.string.invite_once_waiting, index + 1),
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { shownOnce = onion }, shapes = ButtonDefaults.shapes()) {
+                                Text(stringResource(R.string.invite_once_show))
+                            }
+                            IconButton(onClick = { onCancelOneTimeLink(onion) }) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.invite_once_cancel, index + 1),
+                                )
+                            }
+                        }
+                    }
+                    val full = oneTimeLinks.size >= TorTransport.MAX_ONE_TIME_LINKS
+                    FilledTonalButton(
+                        onClick = {
+                            onceFailed = false
+                            onNewOneTimeLink { onion ->
+                                shownOnce = onion
+                                onceFailed = onion == null
+                            }
+                        },
+                        enabled = torReady && !full,
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text(stringResource(R.string.invite_once_new))
+                    }
+                    val note = when {
+                        !torReady -> stringResource(R.string.invite_once_tor)
+                        full -> stringResource(R.string.invite_once_full, TorTransport.MAX_ONE_TIME_LINKS)
+                        onceFailed -> stringResource(R.string.invite_once_failed)
+                        else -> null
+                    }
+                    if (note != null) {
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

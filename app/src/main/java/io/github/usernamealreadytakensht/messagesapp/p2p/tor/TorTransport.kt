@@ -8,17 +8,23 @@ import android.os.IBinder
 import android.util.Log
 import io.github.usernamealreadytakensht.messagesapp.p2p.Onion
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
+import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.SocketDuplex
 import io.github.usernamealreadytakensht.messagesapp.p2p.SocksRoute
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.freehaven.tor.control.TorControlCommands
@@ -27,19 +33,29 @@ import org.torproject.jni.TorService
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.SecureRandom
+import kotlin.concurrent.thread
 
 /**
  * Links devices across the Internet through Tor, with no server of our own.
  *
  * This device runs Tor and publishes onion services: addresses that can be dialed from anywhere,
- * whatever sits between, and that give away neither end's IP address. A profile has two.
+ * whatever sits between, and that give away neither end's IP address. An onion address cannot be
+ * guessed or looked up, so only those who were given one can come knocking there, and so see
+ * whether this device is on. A profile has several, each with its own door on this device, so
+ * that who comes in is held to what that address is for.
  *
- * - The one for its contacts, told to them over a link and written nowhere else. An onion address
- *   cannot be guessed or looked up, so only they can come knocking there, and so see whether
- *   this device is on.
+ * - One for each contact, told to that contact over a link and written nowhere else. Nobody
+ *   else is let in there, and when the contact goes, so does the address: the others notice
+ *   nothing.
  * - The one for invitations, which is in the link and the QR code: where someone who is not a
  *   contact yet comes to ask. Whoever holds the link can see whether it answers, which is why it
  *   can be switched off, and replaced without any contact noticing.
+ * - One for each link made to be used once, see [newOneTimeLink]: it is gone as soon as someone
+ *   came in through it.
+ *
+ * Before each contact had its own, they all shared one. It is still published after an update,
+ * until every contact has been told its own.
  *
  * Tor only carries the stream. Who is at the other end is still decided by the usual handshake.
  */
@@ -47,10 +63,8 @@ class TorTransport(
     private val context: Context,
     private val node: P2pNode,
     private val scope: CoroutineScope,
-    /** Where the key of the address for contacts is kept. */
-    private val keys: ServiceKeyStore,
-    /** Where the key of the address for invitations is kept. */
-    private val inviteKeys: ServiceKeyStore,
+    /** Where the keys of the addresses are kept. */
+    private val keys: KeyStore,
     /** Whether the address for invitations is published at all, see [setInvitations]. */
     @Volatile private var invitations: Boolean = true,
     private val onEvent: (String) -> Unit = {},
@@ -58,111 +72,144 @@ class TorTransport(
     enum class Status { OFF, STARTING, ON }
 
     /**
-     * Keeps the key of one onion service. Whoever holds it can sit at that address and see who
-     * comes knocking, so it is not to be kept in the clear.
+     * Keeps the keys of the onion services, each under a name. Whoever holds one can sit at
+     * that address and see who comes knocking, and the names say who the contacts are: none
+     * of it is to be kept in the clear.
      */
-    interface ServiceKeyStore {
-        fun load(): String?
+    interface KeyStore {
+        fun load(name: String): String?
 
-        /** Keeps [key] for good before returning; null forgets the one there is. */
-        fun save(key: String?)
+        /** Keeps [value] under [name] for good before returning; null forgets what is there. */
+        fun save(name: String, value: String?)
+
+        /** Every name something is kept under. */
+        fun names(): Set<String>
     }
 
     private val _status = MutableStateFlow(Status.OFF)
     val status: StateFlow<Status> = _status.asStateFlow()
 
+    private val _oneTimeLinks = MutableStateFlow<List<String>>(emptyList())
+
+    /** The addresses of the links made to be used once that nobody has used yet, oldest first. */
+    val oneTimeLinks: StateFlow<List<String>> = _oneTimeLinks.asStateFlow()
+
     private var started = false
     private var service: TorService? = null
 
-    /** What is published: how to talk to Tor, the local port, the two addresses. */
-    private class Published(
-        val control: TorControlConnection,
-        val localPort: Int,
-        val onion: String,
-        val invite: String?,
-    )
+    /** One published address, and the door on this device it leads to. */
+    private class Service(val onion: String, val server: ServerSocket)
 
-    /** Null until the services are published. Read and changed under [publishing]. */
-    private var published: Published? = null
+    /** How to talk to Tor; null until it is up. Read and changed under [publishing]. */
+    private var control: TorControlConnection? = null
+
+    /** What is published, by the name its key is kept under. Read and changed under [publishing]. */
+    private val services = HashMap<String, Service>()
     private val publishing = Any()
 
+    /** Gives each new contact its address. */
+    private var watching: Job? = null
+
+    init {
+        node.onAddressTold = ::told
+    }
+
     /**
-     * Gives this profile a new address for its contacts and retires the old one, which then
-     * leads nowhere: for when someone who knew it is no longer a contact. Those with an open
-     * link are told the new one at once; the others when a link next opens, which this device
-     * starts, or which they start at the address for invitations.
-     *
-     * Before Tor is up this only forgets the old key: the next start makes the new address.
+     * The contact [peerId] is one no more: its address is retired and leads nowhere from now
+     * on, so that it can no longer tell whether this device is on. No one else knew it.
      */
-    suspend fun newAddress() = withContext(Dispatchers.IO) {
-        val now = synchronized(publishing) {
-            val current = published
-            if (current == null) {
-                keys.save(null)
-                return@synchronized null
+    suspend fun drop(peerId: String) {
+        val shared = withContext(Dispatchers.IO) {
+            synchronized(publishing) {
+                close(PEER + peerId, forget = true)
+                keys.save(TOLD + peerId, null)
+                // It may have been the last one the shared address was kept for.
+                retireShared()
             }
-            val onion = fresh(current.control, current.localPort, keys)
-            retire(current.control, current.onion)
-            Published(current.control, current.localPort, onion, current.invite).also { published = it }
         }
-        if (now == null) {
-            onEvent("The Tor address for contacts will be new at the next start")
-        } else {
-            onEvent("New Tor address for contacts ${now.onion.take(8)}…, the old one is retired")
-            node.announceOnion(now.onion, now.invite)
-            // Those who are not linked right now only learn it from a link opened from here.
-            node.dialContacts()
-        }
+        node.setOwnAddress(peerId, null)
+        if (shared) sharedRetired()
     }
 
     /**
      * Replaces the address for invitations: a link or QR code handed out before stops working.
-     * Contacts are not affected, they dial the other address. While invitations are off this
-     * only forgets the old key, and the address is new when they come back on.
+     * Contacts are not affected, they dial their own. While invitations are off this only
+     * forgets the old key, and the address is new when they come back on.
      */
     suspend fun newInvite() = withContext(Dispatchers.IO) {
         val now = synchronized(publishing) {
-            val current = published
-            val old = current?.invite
-            if (current == null || old == null) {
-                inviteKeys.save(null)
+            val control = control
+            if (control == null || INVITE !in services) {
+                keys.save(INVITE, null)
                 return@synchronized null
             }
-            val invite = fresh(current.control, current.localPort, inviteKeys)
-            retire(current.control, old)
-            Published(current.control, current.localPort, current.onion, invite).also { published = it }
+            close(INVITE, forget = true)
+            open(control, INVITE) { node.accept(it, Transport.TOR) }
+            announced()
         }
         if (now == null) {
             onEvent("The link will be new the next time invitations are open")
         } else {
-            onEvent("New link, at ${now.invite?.take(8)}…: the old one is retired")
-            node.announceOnion(now.onion, now.invite)
+            onEvent("New link, at ${now.second?.take(8)}…: the old one is retired")
+            node.announceOnion(now.first, now.second)
         }
     }
 
     /**
      * Opens or closes the address for invitations. Closed, the link and QR code lead nowhere:
-     * nobody can ask to be a contact, nor tell from them whether this device is on.
+     * nobody can ask to be a contact, nor tell from them whether this device is on. Links made
+     * to be used once are not affected.
      */
     suspend fun setInvitations(on: Boolean) = withContext(Dispatchers.IO) {
         val now = synchronized(publishing) {
             invitations = on
-            val current = published ?: return@synchronized null
-            val old = current.invite
-            if (on == (old != null)) return@synchronized null
-            val invite = if (old == null) {
-                publish(current.control, current.localPort, inviteKeys)
-            } else {
-                retire(current.control, old)
-                null
-            }
-            Published(current.control, current.localPort, current.onion, invite).also { published = it }
+            val control = control ?: return@synchronized null
+            if (on == (INVITE in services)) return@synchronized null
+            if (on) open(control, INVITE) { node.accept(it, Transport.TOR) } else close(INVITE, forget = false)
+            announced()
         } ?: return@withContext
-        onEvent(if (now.invite == null) "Invitations closed: the link leads nowhere" else "Invitations open at ${now.invite.take(8)}…")
-        node.announceOnion(now.onion, now.invite)
+        onEvent(if (now.second == null) "Invitations closed: the link leads nowhere" else "Invitations open at ${now.second?.take(8)}…")
+        node.announceOnion(now.first, now.second)
     }
 
-    /** Starts Tor and the onion service. Does nothing if already started. */
+    /**
+     * Makes an address for a link that works once: the first person who comes in through it
+     * becomes a request for the user to answer, whether or not invitations are open, and the
+     * address is retired at once. Returns the address to put in the link.
+     */
+    @Throws(IOException::class)
+    suspend fun newOneTimeLink(): String = withContext(Dispatchers.IO) {
+        val onion = synchronized(publishing) {
+            val control = control ?: throw IOException("Tor is not ready yet")
+            if (services.keys.count { it.startsWith(ONCE) } >= MAX_ONE_TIME_LINKS) {
+                throw IOException("Too many one-time links are waiting to be used")
+            }
+            // The time first, so that sorting the names gives the order they were made in.
+            val random = ByteArray(8).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+            val name = "$ONCE%013d_$random".format(System.currentTimeMillis())
+            openOnce(control, name).onion.also { listOneTimeLinks() }
+        }
+        onEvent("New one-time link, at ${onion.take(8)}…")
+        onion
+    }
+
+    /** Retires the one-time link at [onion], or all of them when null: they lead nowhere. */
+    suspend fun cancelOneTimeLinks(onion: String? = null) = withContext(Dispatchers.IO) {
+        val gone = synchronized(publishing) {
+            val names = services.filter { (name, door) ->
+                name.startsWith(ONCE) && (onion == null || door.onion == onion)
+            }.keys.toList()
+            names.forEach { close(it, forget = true) }
+            if (control == null && onion == null) {
+                keys.names().filter { it.startsWith(ONCE) }.forEach { keys.save(it, null) }
+            }
+            listOneTimeLinks()
+            names.size
+        }
+        if (gone > 0) onEvent("$gone one-time link${if (gone == 1) "" else "s"} cancelled")
+    }
+
+    /** Starts Tor and the onion services. Does nothing if already started. */
     @Synchronized
     fun start() {
         if (started) return
@@ -174,10 +221,16 @@ class TorTransport(
             } catch (e: Exception) {
                 Log.w(TAG, "Tor is not available", e)
                 onEvent("Tor failed to start: ${e.message ?: e.javaClass.simpleName}")
+                watching?.cancel()
                 node.routeByOnion = null
                 node.announceOnion(null)
                 _status.value = Status.OFF
-                synchronized(publishing) { published = null }
+                synchronized(publishing) {
+                    control = null
+                    services.values.forEach { it.server.closeQuietly() }
+                    services.clear()
+                    listOneTimeLinks()
+                }
                 synchronized(this@TorTransport) { started = false }
             }
         }
@@ -195,37 +248,178 @@ class TorTransport(
         val socksPort = service.socksPort
         if (socksPort <= 0) throw IOException("Tor has no SOCKS port")
 
-        // Tor hands incoming connections to this port, which nothing else can reach. The address
-        // is spelled out because Android's loopback address is the IPv6 one, which is not the
-        // one Tor is told to forward to.
-        val server = ServerSocket(0, 50, InetAddress.getByName(LOOPBACK))
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                val client = try {
-                    server.accept()
-                } catch (_: IOException) {
-                    return@launch
-                }
-                scope.launch { node.accept(SocketDuplex(client), Transport.TOR) }
-            }
-        }
-
         val now = synchronized(publishing) {
-            val onion = publish(control, server.localPort, keys)
-            val invite = if (invitations) publish(control, server.localPort, inviteKeys) else null
-            Published(control, server.localPort, onion, invite).also { published = it }
+            this.control = control
+            if (invitations) open(control, INVITE) { node.accept(it, Transport.TOR) }
+            if (keys.load(SHARED) != null) {
+                open(control, SHARED) { node.accept(it, Transport.TOR) }
+                // Nobody left to wait for, as when there is no contact at all.
+                retireShared()
+            }
+            for (name in keys.names().filter { it.startsWith(ONCE) }.sorted()) openOnce(control, name)
+            listOneTimeLinks()
+            announced()
         }
         node.routeByOnion = { address -> SocksRoute(socksPort, "$address.onion", Onion.PORT) }
-        node.announceOnion(now.onion, now.invite)
+        node.announceOnion(now.first, now.second)
+        give(contacts())
         _status.value = Status.ON
         Log.i(TAG, "Reachable through Tor")
-        val asked = now.invite?.let { "invitations at ${it.take(8)}…" } ?: "invitations closed"
-        onEvent("Tor ready, contacts reach this device at ${now.onion.take(8)}…, $asked")
+        val asked = now.second?.let { "invitations at ${it.take(8)}…" } ?: "invitations closed"
+        onEvent("Tor ready, each contact has its own address to reach this device, $asked")
 
+        watching?.cancel()
+        watching = scope.launch {
+            node.peers.map { peers -> peers.values.filter(PeerInfo::isContact).map(PeerInfo::id).toSet() }
+                .distinctUntilChanged()
+                .collect { give(it) }
+        }
         node.dialContacts()
         while (true) {
             delay(RETRY_INTERVAL_MS)
             node.dialContacts(onlyWithUnsent = true)
+        }
+    }
+
+    private fun contacts(): Set<String> =
+        node.peers.value.values.filter(PeerInfo::isContact).map(PeerInfo::id).toSet()
+
+    /** Publishes an address for each of [contacts] that has none yet, and tells them. */
+    private suspend fun give(contacts: Set<String>) = withContext(Dispatchers.IO) {
+        val made = synchronized(publishing) {
+            val control = control ?: return@synchronized emptyList()
+            contacts.filter { PEER + it !in services }.mapNotNull { id ->
+                // Looked up again: it may have stopped being a contact since the list was made.
+                if (node.peers.value[id]?.isContact != true) return@mapNotNull null
+                try {
+                    // Its own door: nobody else has any business there.
+                    id to open(control, PEER + id) { node.accept(it, Transport.TOR, expected = id) }.onion
+                } catch (e: IOException) {
+                    onEvent("Cannot make a Tor address for a contact: ${e.message}")
+                    null
+                }
+            }
+        }
+        for ((id, onion) in made) node.setOwnAddress(id, onion)
+    }
+
+    /**
+     * A contact was told, over a link, that it reaches this device at [onion]. Once all of them
+     * know their own address, the one they shared is of no use any more.
+     */
+    private fun told(peerId: String, onion: String) {
+        scope.launch(Dispatchers.IO) {
+            val retired = synchronized(publishing) {
+                if (SHARED !in services || services[PEER + peerId]?.onion != onion) return@synchronized false
+                if (keys.load(TOLD + peerId) == null) keys.save(TOLD + peerId, "1")
+                retireShared()
+            }
+            if (retired) sharedRetired()
+        }
+    }
+
+    /**
+     * Retires the address contacts used to share once none of them needs it, and returns
+     * whether it did. Called under [publishing].
+     */
+    private fun retireShared(): Boolean {
+        if (SHARED !in services) return false
+        if (contacts().any { keys.load(TOLD + it) == null }) return false
+        close(SHARED, forget = true)
+        keys.names().filter { it.startsWith(TOLD) }.forEach { keys.save(it, null) }
+        return true
+    }
+
+    private suspend fun sharedRetired() {
+        onEvent("Every contact knows its own address: the one they shared is retired")
+        val now = synchronized(publishing) { announced() }
+        node.announceOnion(now.first, now.second)
+    }
+
+    /** The address contacts still share, if any, and the one for invitations. Called under [publishing]. */
+    private fun announced(): Pair<String?, String?> = services[SHARED]?.onion to services[INVITE]?.onion
+
+    /** Called under [publishing]. */
+    private fun listOneTimeLinks() {
+        _oneTimeLinks.value = services.filterKeys { it.startsWith(ONCE) }.toSortedMap().values.map { it.onion }
+    }
+
+    /**
+     * Publishes the address of a link that works once, kept under [name]. Those who come are
+     * seen one at a time, so that only the first to prove who it is gets in.
+     */
+    private fun openOnce(control: TorControlConnection, name: String): Service {
+        val oneAtATime = Mutex()
+        return open(control, name) { duplex ->
+            oneAtATime.withLock {
+                if (synchronized(publishing) { name !in services }) {
+                    duplex.close()
+                    return@withLock
+                }
+                val who = node.accept(duplex, Transport.TOR, invited = true) ?: return@withLock
+                withContext(Dispatchers.IO) {
+                    synchronized(publishing) {
+                        close(name, forget = true)
+                        listOneTimeLinks()
+                    }
+                }
+                onEvent("A one-time link was used by ${who.take(6)}: it is retired")
+            }
+        }
+    }
+
+    /**
+     * Publishes the onion service whose key is kept under [name], on a door of its own, and
+     * hands those who come through it to [handle]. The key is created the first time and kept,
+     * so that the address stays the same from then on. Called under [publishing].
+     */
+    private fun open(control: TorControlConnection, name: String, handle: suspend (SocketDuplex) -> Unit): Service {
+        // Tor hands incoming connections to this port, which nothing else can reach. The address
+        // is spelled out because Android's loopback address is the IPv6 one, which is not the
+        // one Tor is told to forward to.
+        val server = ServerSocket(0, 50, InetAddress.getByName(LOOPBACK))
+        val onion = try {
+            publish(control, server.localPort, name)
+        } catch (e: IOException) {
+            server.closeQuietly()
+            throw e
+        }
+        // A thread of its own: waiting at a door must not take one from those that do the work.
+        thread(isDaemon = true, name = "tor-door") {
+            while (true) {
+                val client = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return@thread
+                }
+                scope.launch { handle(SocketDuplex(client)) }
+            }
+        }
+        return Service(onion, server).also { services[name] = it }
+    }
+
+    /**
+     * Takes the address kept under [name] off Tor and shuts its door: from then on it leads
+     * nowhere. Links already open stay open. With [forget] its key goes too, and the address
+     * can never come back. Called under [publishing].
+     */
+    private fun close(name: String, forget: Boolean) {
+        val service = services.remove(name)
+        if (service != null) {
+            try {
+                control?.delOnion(service.onion)
+            } catch (e: IOException) {
+                Log.w(TAG, "Cannot retire an onion address", e)
+            }
+            service.server.closeQuietly()
+        }
+        if (forget) keys.save(name, null)
+    }
+
+    private fun ServerSocket.closeQuietly() {
+        try {
+            close()
+        } catch (_: IOException) {
         }
     }
 
@@ -274,46 +468,52 @@ class TorTransport(
         } ?: throw IOException("Tor could not reach its network")
     }
 
-    /**
-     * Publishes the onion service whose key is in [store] and returns its address. The key is
-     * created the first time and kept, so that the address stays the same from then on.
-     */
-    private fun publish(control: TorControlConnection, localPort: Int, store: ServiceKeyStore): String {
-        val savedKey = store.load() ?: return fresh(control, localPort, store)
-        val reply = control.addOnion(savedKey, mapOf(Onion.PORT to "$LOOPBACK:$localPort"))
-        return reply[TorControlCommands.HS_ADDRESS]?.takeIf(Onion::isValid)
-            ?: throw IOException("Tor gave no onion address")
-    }
-
-    /** Publishes an onion service with a new key, kept in [store], and returns its address. */
-    private fun fresh(control: TorControlConnection, localPort: Int, store: ServiceKeyStore): String {
-        val reply = control.addOnion(NEW_KEY, mapOf(Onion.PORT to "$LOOPBACK:$localPort"))
+    /** Publishes the onion service whose key is kept under [name] and returns its address. */
+    private fun publish(control: TorControlConnection, localPort: Int, name: String): String {
+        val target = mapOf(Onion.PORT to "$LOOPBACK:$localPort")
+        val savedKey = keys.load(name)
+        val reply = control.addOnion(savedKey ?: NEW_KEY, target)
         val onion = reply[TorControlCommands.HS_ADDRESS]?.takeIf(Onion::isValid)
             ?: throw IOException("Tor gave no onion address")
-        val key = reply[TorControlCommands.HS_PRIVKEY] ?: throw IOException("Tor gave no service key")
-        // Kept before anything else is done with the address: whatever happens next, it lasts.
-        store.save(key)
+        if (savedKey == null) {
+            val key = reply[TorControlCommands.HS_PRIVKEY]
+            if (key == null) {
+                control.delOnion(onion)
+                throw IOException("Tor gave no service key")
+            }
+            // Kept before anything else is done with the address: whatever happens next, it lasts.
+            keys.save(name, key)
+        }
         return onion
     }
 
-    /** Takes [onion] off Tor: from then on it leads nowhere. Links already open stay open. */
-    private fun retire(control: TorControlConnection, onion: String) {
-        try {
-            control.delOnion(onion)
-        } catch (e: IOException) {
-            Log.w(TAG, "Cannot retire an onion address", e)
-        }
-    }
+    companion object {
+        /** The name the key of the address for invitations is kept under. */
+        const val INVITE = "service_key"
 
-    private companion object {
-        const val TAG = "TorTransport"
-        const val LOOPBACK = "127.0.0.1"
+        /** The name of the key of the address all contacts shared, before each had its own. */
+        const val SHARED = "contact_key"
+
+        /** How many links made to be used once can wait at the same time: each is an address to keep up. */
+        const val MAX_ONE_TIME_LINKS = 5
+
+        /** Followed by a contact's id: the key of the address that contact was given. */
+        private const val PEER = "peer_"
+
+        /** Followed by a contact's id: it was told its own address, and needs the shared one no more. */
+        private const val TOLD = "told_"
+
+        /** Followed by when it was made and a random number: the key of a link to be used once. */
+        private const val ONCE = "once_"
+
+        private const val TAG = "TorTransport"
+        private const val LOOPBACK = "127.0.0.1"
 
         /** Asks Tor for a fresh version 3 service key. */
-        const val NEW_KEY = "NEW:ED25519-V3"
-        const val BIND_TIMEOUT_MS = 10_000L
-        const val CONTROL_TIMEOUT_MS = 30_000L
-        const val BOOTSTRAP_TIMEOUT_MS = 180_000L
-        const val RETRY_INTERVAL_MS = 60_000L
+        private const val NEW_KEY = "NEW:ED25519-V3"
+        private const val BIND_TIMEOUT_MS = 10_000L
+        private const val CONTROL_TIMEOUT_MS = 30_000L
+        private const val BOOTSTRAP_TIMEOUT_MS = 180_000L
+        private const val RETRY_INTERVAL_MS = 60_000L
     }
 }

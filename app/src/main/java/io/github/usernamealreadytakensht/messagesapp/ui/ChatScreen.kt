@@ -136,6 +136,7 @@ fun ChatScreen(
     onSetTimer: (MessageTimer?) -> Unit,
     usualRetention: Retention,
     onSetRetention: (Retention?) -> Unit,
+    onVerifyByCode: (scanned: String) -> Boolean?,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
@@ -157,6 +158,8 @@ fun ChatScreen(
         ContactScreen(
             peer, stateLabel(peer, torOn, relayOnline), onSetVerified, onRemove, onBlock, onRename, onSetTimer,
             usualRetention, onSetRetention,
+            onVerifyByCode = onVerifyByCode,
+            onExpectReturn = onExpectReturn,
             onBack = { contactOpen = false },
         )
     } else if (cameraOpen) {

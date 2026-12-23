@@ -64,10 +64,21 @@ class P2pNode(
     private val _onion = MutableStateFlow<String?>(null)
 
     /**
-     * Where contacts reach this device through Tor, or null while they cannot. Told to contacts
-     * only, over a link: it is in no link or QR code.
+     * An address every contact may be told, for those that have none of their own yet, see
+     * [setOwnAddress]; null if there is none. Told to contacts only, over a link: it is in no
+     * link or QR code.
      */
     val onion: StateFlow<String?> = _onion.asStateFlow()
+
+    /** The address each contact was given to reach this device, by its id. */
+    private val ownAddresses = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * Called each time a contact was told, over a link, where it reaches this device: who, and
+     * the address it was given.
+     */
+    @Volatile
+    var onAddressTold: ((peerId: String, onion: String) -> Unit)? = null
 
     private val _invite = MutableStateFlow<String?>(null)
 
@@ -463,13 +474,27 @@ class P2pNode(
         }
     }
 
+    /**
+     * Gives the contact [peerId] an address of its own to reach this device, which no one else
+     * is told, and tells it if a link to it is open. Null takes the address back.
+     */
+    suspend fun setOwnAddress(peerId: String, onion: String?) {
+        if (onion != null && !Onion.isValid(onion)) return
+        ownAddresses.update { if (onion == null) it - peerId else it + (peerId to onion) }
+        if (onion == null || _peers.value[peerId]?.isContact != true) return
+        linkFor(peerId)?.let { sendAddress(it) }
+    }
+
     /** Tells the contact at the other end of [link] where this device is dialed, if anywhere. */
     private suspend fun sendAddress(link: PeerLink) {
-        val onion = _onion.value ?: return
+        val peerId = link.remote.id
+        val onion = ownAddresses.value[peerId] ?: _onion.value ?: return
         try {
             link.send(Frame.Address(onion, _invite.value))
         } catch (_: IOException) {
+            return
         }
+        onAddressTold?.invoke(peerId, onion)
     }
 
     /** Records that the peer [id] can no longer be reached through [transport]. */
@@ -676,13 +701,28 @@ class P2pNode(
         return link.remote.id
     }
 
-    /** Takes over a stream opened by another device. Closes it if the handshake fails. */
-    suspend fun accept(duplex: Duplex, transport: Transport) {
+    /**
+     * Takes over a stream opened by another device, and returns the id of the peer it is now
+     * linked to; null if no link came of it. Closes the stream if the handshake fails.
+     *
+     * @param expected the only peer that has any business on this stream, if there is one:
+     *   anyone else is turned away.
+     * @param invited the stream came by a way that was handed out on purpose: a stranger at
+     *   the other end may ask to be a contact even while [acceptsRequests] says no.
+     */
+    suspend fun accept(
+        duplex: Duplex,
+        transport: Transport,
+        expected: String? = null,
+        invited: Boolean = false,
+    ): String? {
         try {
-            adopt(handshake(duplex, transport, initiatedByUs = false), null)
+            val link = handshake(duplex, transport, initiatedByUs = false, expected)
+            return if (adopt(link, null, invited)) link.remote.id else null
         } catch (e: IOException) {
             note("Incoming $transport connection dropped: ${e.message}")
             duplex.close()
+            return null
         }
     }
 
@@ -1043,7 +1083,7 @@ class P2pNode(
      * then keep the one dialed by the device with the smaller id, so they agree without talking.
      * Outside that race a new link always replaces the old one, which is presumed dead.
      */
-    private suspend fun adopt(link: PeerLink, dialed: Route?) {
+    private suspend fun adopt(link: PeerLink, dialed: Route?, invited: Boolean = false): Boolean {
         val peerId = link.remote.id
         var replaced: PeerLink? = null
         // Whether this link is what made a contact of the peer: someone dialed without being added first.
@@ -1055,7 +1095,7 @@ class P2pNode(
             }
             val before = _peers.value[peerId]
             val stranger = before?.isContact != true && before?.isRequest != true && !link.initiatedByUs
-            if (stranger && !acceptsRequests) {
+            if (stranger && !acceptsRequests && !invited) {
                 note("Refused ${link.remote.name} (${peerId.take(6)}): not taking new contacts")
                 return@withLock false
             }
@@ -1097,7 +1137,7 @@ class P2pNode(
         replaced?.close()
         if (!kept) {
             link.close()
-            return
+            return false
         }
         note("Linked to ${label(peerId)} by ${link.transport}, ${if (link.initiatedByUs) "dialed from here" else "dialed by them"}")
         scope.launch(Dispatchers.IO) { readLoop(link) }
@@ -1105,7 +1145,7 @@ class P2pNode(
         if (_peers.value[peerId]?.isRequest == true) {
             // Told nothing until the user answers, not even where this device can be dialed.
             note("${label(peerId)} asks to be a contact")
-            return
+            return true
         }
         if (fresh) startTimer(peerId)
         scope.launch {
@@ -1113,6 +1153,7 @@ class P2pNode(
             sendTimer(link)
             resendFailed(link)
         }
+        return true
     }
 
     private suspend fun readLoop(link: PeerLink) {

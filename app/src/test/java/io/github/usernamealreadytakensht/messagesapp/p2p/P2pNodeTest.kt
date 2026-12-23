@@ -433,6 +433,122 @@ class P2pNodeTest {
         assertTrue(bob.peers.value[alice.id]!!.isContact)
     }
 
+    /**
+     * A door of [node]'s own, as each of its onion addresses has one: those who come through it
+     * are held to what it is for. Returns the way to it.
+     */
+    private fun doorOf(node: P2pNode, expected: String? = null, invited: Boolean = false): Route {
+        val server = ServerSocket(0)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.invokeOnCompletion { server.close() }
+        thread(isDaemon = true) {
+            while (true) {
+                val client = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return@thread
+                }
+                thread(isDaemon = true) {
+                    runBlocking { node.accept(SocketDuplex(client), Transport.TOR, expected, invited) }
+                }
+            }
+        }
+        return TcpRoute(Endpoint("127.0.0.1", server.localPort), Transport.TOR)
+    }
+
+    @Test
+    fun `a contact is told the address made for it, the others are not`(): Unit = runBlocking {
+        val carol = node("Carol")
+        try {
+            val told = CopyOnWriteArrayList<Pair<String, String>>()
+            bob.onAddressTold = { peerId, onion -> told += peerId to onion }
+            bob.announceOnion(null, bobInvite)
+            bob.addContact(alice.id)
+            bob.addContact(carol.id)
+            alice.connect(routeTo(bob))
+            carol.connect(routeTo(bob))
+            bob.awaitState(alice.id, LinkState.CONNECTED)
+            bob.awaitState(carol.id, LinkState.CONNECTED)
+
+            // Given while the link is open: told at once, and to nobody else.
+            bob.setOwnAddress(alice.id, bobOnion)
+            val known = withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == bobOnion } }[bob.id]!!
+            assertEquals(bobInvite, known.invite)
+            withTimeout(5_000) { while ((alice.id to bobOnion) !in told) delay(20) }
+            delay(300)
+            assertNull(carol.peers.value[bob.id]?.onion)
+            assertTrue(told.none { it.first == carol.id })
+
+            // Given before the link opens: told when it does.
+            val carols = "e".repeat(56)
+            carol.stop()
+            bob.awaitState(carol.id, LinkState.DISCONNECTED)
+            bob.setOwnAddress(carol.id, carols)
+            val again = node("Dave")
+            try {
+                bob.addContact(again.id)
+                bob.setOwnAddress(again.id, carols)
+                again.connect(routeTo(bob))
+                withTimeout(5_000) { again.peers.first { it[bob.id]?.onion == carols } }
+                assertEquals(bobOnion, alice.peers.value[bob.id]?.onion)
+            } finally {
+                again.stop()
+            }
+
+            // Taken back: the address everyone may be told, if there is one, is all that is left.
+            bob.setOwnAddress(alice.id, null)
+            bob.announceOnion("f".repeat(56), bobInvite)
+            withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == "f".repeat(56) } }
+        } finally {
+            carol.stop()
+        }
+    }
+
+    @Test
+    fun `at the door of one contact nobody else gets in`(): Unit = runBlocking {
+        val carol = node("Carol")
+        try {
+            bob.addContact(alice.id)
+            bob.addContact(carol.id)
+            val door = doorOf(bob, expected = alice.id)
+
+            try {
+                carol.connect(door)
+            } catch (_: IOException) {
+                // Turned away during the handshake or right after: either way no link.
+            }
+            delay(300)
+            assertEquals(LinkState.DISCONNECTED, bob.peers.value[carol.id]?.state)
+
+            alice.connect(door)
+            bob.awaitState(alice.id, LinkState.CONNECTED)
+            alice.sendText(bob.id, "c'est moi")
+            bob.awaitMessage(alice.id) { it.text == "c'est moi" }
+        } finally {
+            carol.stop()
+        }
+    }
+
+    @Test
+    fun `a way handed out on purpose lets a stranger ask while invitations are closed`(): Unit = runBlocking {
+        bob.acceptsRequests = false
+        val door = doorOf(bob, invited = true)
+
+        alice.connect(door)
+        withTimeout(5_000) { bob.peers.first { it[alice.id]?.isRequest == true } }
+        // Still only a request: nothing is told, nothing is trusted, until bob says yes.
+        assertFalse(bob.peers.value[alice.id]!!.isContact)
+        alice.sendText(bob.id, "bonjour")
+        bob.awaitMessage(alice.id) { it.text == "bonjour" }
+
+        bob.block(alice.id)
+        try {
+            alice.connect(door)
+        } catch (_: IOException) {
+        }
+        delay(300)
+        assertFalse(alice.id in bob.peers.value)
+    }
+
     /** Someone holding [signer]'s key who links to Alice, then stops reading: a phone asleep. */
     private fun asleep(signer: Signer): Socket {
         val socket = Socket("127.0.0.1", alice.start())

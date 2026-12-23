@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,6 +46,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
@@ -75,9 +78,23 @@ fun ContactScreen(
     onSetTimer: (MessageTimer?) -> Unit,
     usualRetention: Retention,
     onSetRetention: (Retention?) -> Unit,
+    onVerifyByCode: (scanned: String) -> Boolean?,
+    onExpectReturn: () -> Unit,
     onBack: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(ContactPage.MAIN) }
+    // What the last scan of a code said, when it was not this contact's: a string resource.
+    var scanTrouble by rememberSaveable { mutableStateOf<Int?>(null) }
+    val scanPrompt = stringResource(R.string.contact_scan_prompt, peer.shownName)
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        // No contents: the user came back without scanning anything.
+        val scanned = result.contents ?: return@rememberLauncherForActivityResult
+        scanTrouble = when (onVerifyByCode(scanned)) {
+            true -> null
+            false -> R.string.contact_scan_other
+            null -> R.string.scan_invalid
+        }
+    }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     var confirmingBlock by rememberSaveable { mutableStateOf(false) }
@@ -178,6 +195,32 @@ fun ContactScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    scanTrouble?.let {
+                        Text(
+                            stringResource(it, peer.shownName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (!peer.isVerified) {
+                        Button(
+                            onClick = {
+                                scanTrouble = null
+                                onExpectReturn()
+                                scanner.launch(
+                                    ScanOptions()
+                                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                        .setPrompt(scanPrompt)
+                                        .setBeepEnabled(false)
+                                        .setOrientationLocked(false)
+                                )
+                            },
+                            shapes = ButtonDefaults.shapes(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.contact_scan))
+                        }
+                    }
                     if (peer.isVerified) {
                         FilledTonalButton(
                             onClick = { onSetVerified(false) },
@@ -187,7 +230,7 @@ fun ContactScreen(
                             Text(stringResource(R.string.contact_unverify))
                         }
                     } else {
-                        Button(
+                        FilledTonalButton(
                             onClick = { onSetVerified(true) },
                             shapes = ButtonDefaults.shapes(),
                             modifier = Modifier.fillMaxWidth(),

@@ -187,7 +187,9 @@ internal class PeerLink private constructor(
          *
          * The peer's id is computed from its identity key, never taken on its word. When
          * [expected] is given, the dialer checks who answered before saying who it is: only
-         * the peer it meant to reach learns its identity.
+         * the peer it meant to reach learns its identity. The one dialed can expect someone
+         * too, when it was dialed where only that peer is meant to come: anyone else is
+         * turned away.
          *
          * The session keys come from the one-time keys: recording the traffic and taking
          * either phone later does not open it. Each side also sends, with its identity, a
@@ -278,6 +280,9 @@ internal class PeerLink private constructor(
                     handshake.readMessage(readMessage(input))
                     send(handshake.writeMessage(::proof))
                     remote = identify(handshake.readMessage(readMessage(input)))
+                    if (expected != null && remote.id != expected) {
+                        throw IOException("Dialed by someone else (${remote.id.take(6)})")
+                    }
                 }
                 val session = handshake.split()
                 val theirs = theirRatchetKey ?: throw IOException("No ratchet key")

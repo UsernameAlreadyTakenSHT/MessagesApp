@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
                         onSetTimer = { viewModel.setTimer(openPeer.id, it) },
                         usualRetention = viewModel.retention.collectAsState().value,
                         onSetRetention = { viewModel.setRetention(openPeer.id, it) },
+                        onVerifyByCode = { viewModel.verifyByCode(openPeer.id, it) },
                         onBack = viewModel::closeChat,
                     )
                 } else if (viewModel.optionsOpen) {

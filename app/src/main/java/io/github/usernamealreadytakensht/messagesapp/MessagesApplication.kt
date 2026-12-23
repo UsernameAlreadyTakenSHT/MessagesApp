@@ -481,20 +481,50 @@ class MessagesApplication : Application() {
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
     private val tor: TorTransport by lazy {
         val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
-        fun keys(name: String) = object : TorTransport.ServiceKeyStore {
-            override fun load() = readSealed(name, torPrefs)
+        TorTransport(this, node, scope, TorKeys(torPrefs), _invitations.value, ::note)
+    }
 
-            override fun save(key: String?) {
-                if (key == null) {
-                    torPrefs.edit().remove(name).commit()
-                } else {
-                    writeSealed(name, key, now = true, to = torPrefs)
-                }
+    /**
+     * The keys of this profile's Tor addresses. The one for invitations and the one contacts
+     * used to share are each kept under their own name, as they always were. The others go
+     * together in one sealed list: their names say who the contacts are.
+     */
+    private inner class TorKeys(private val kept: SharedPreferences) : TorTransport.KeyStore {
+        private val others: MutableMap<String, String> by lazy {
+            val all = HashMap<String, String>()
+            try {
+                val saved = JSONObject(readSealed(KEY_TOR_KEYS, kept) ?: "{}")
+                for (name in saved.keys()) all[name] = saved.getString(name)
+            } catch (e: JSONException) {
+                Log.w(TAG, "Cannot read the Tor keys", e)
             }
+            all
         }
-        // The key from before there were two addresses is the one of the links handed out so
-        // far, so it stays the one for invitations; contacts move to the other as links open.
-        TorTransport(this, node, scope, keys(KEY_CONTACT_KEY), keys(KEY_SERVICE_KEY), _invitations.value, ::note)
+
+        private fun alone(name: String) = name == TorTransport.INVITE || name == TorTransport.SHARED
+
+        @Synchronized
+        override fun load(name: String): String? = if (alone(name)) readSealed(name, kept) else others[name]
+
+        @Synchronized
+        override fun save(name: String, value: String?) {
+            if (alone(name)) {
+                if (value == null) kept.edit().remove(name).commit() else writeSealed(name, value, now = true, to = kept)
+                return
+            }
+            if (value == null) {
+                if (others.remove(name) == null) return
+            } else {
+                others[name] = value
+            }
+            val all = JSONObject()
+            for ((each, key) in others) all.put(each, key)
+            writeSealed(KEY_TOR_KEYS, all.toString(), now = true, to = kept)
+        }
+
+        @Synchronized
+        override fun names(): Set<String> =
+            others.keys + listOf(TorTransport.INVITE, TorTransport.SHARED).filter(kept::contains)
     }
 
     private val _invitations by lazy { MutableStateFlow(prefs.getBoolean(KEY_INVITATIONS, true)) }
@@ -520,21 +550,35 @@ class MessagesApplication : Application() {
     }
 
     /**
-     * Drops the contact [peerId], or with [block] shuts it out for good. It was told the address
-     * contacts dial, so that address is replaced: the others get the new one, this one keeps an
-     * address that leads nowhere and can no longer tell whether this device is on.
+     * Drops the contact [peerId], or with [block] shuts it out for good. The address it was
+     * given to reach this device is retired: it leads nowhere and can no longer tell whether
+     * this device is on. The other contacts each have their own and notice nothing.
      */
     fun forget(peerId: String, block: Boolean) {
         scope.launch {
             val told = node.peers.value[peerId]?.isContact == true
             if (block) node.block(peerId) else node.removeContact(peerId)
-            if (!told) return@launch
-            try {
-                tor.newAddress()
-            } catch (e: IOException) {
-                note("Cannot make a new Tor address for contacts: ${e.message}")
-            }
+            if (told) tor.drop(peerId)
         }
+    }
+
+    /** The addresses of the links made to be used once that nobody has used yet. */
+    val oneTimeLinks: StateFlow<List<String>> get() = tor.oneTimeLinks
+
+    /**
+     * Makes a link that works for one person, once, and returns its address; null if it could
+     * not be made, as while Tor is still starting.
+     */
+    suspend fun newOneTimeLink(): String? = try {
+        tor.newOneTimeLink()
+    } catch (e: IOException) {
+        note("Cannot make a one-time link: ${e.message}")
+        null
+    }
+
+    /** Makes the one-time link at [onion] lead nowhere, or all those waiting when null. */
+    fun cancelOneTimeLinks(onion: String? = null) {
+        scope.launch { tor.cancelOneTimeLinks(onion) }
     }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
@@ -908,8 +952,7 @@ class MessagesApplication : Application() {
         const val KEY_DEFAULT_TIMER_WAS_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
-        const val KEY_SERVICE_KEY = "service_key"
-        const val KEY_CONTACT_KEY = "contact_key"
+        const val KEY_TOR_KEYS = "keys"
         const val KEY_INVITATIONS = "invitations"
 
         /** In front of a value that is kept encrypted. */

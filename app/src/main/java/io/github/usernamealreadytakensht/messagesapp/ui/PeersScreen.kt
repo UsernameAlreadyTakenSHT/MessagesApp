@@ -357,6 +357,11 @@ fun OwnProfile(viewModel: AppViewModel, onDismiss: () -> Unit) {
         onNew = viewModel::newProfile,
         suggestName = viewModel::suggestName,
         onNewLink = viewModel::newLink,
+        torReady = viewModel.tor.collectAsState().value == TorTransport.Status.ON,
+        oneTimeLinks = viewModel.oneTimeLinks.collectAsState().value,
+        oneTimeLink = viewModel::oneTimeLink,
+        onNewOneTimeLink = viewModel::newOneTimeLink,
+        onCancelOneTimeLink = viewModel::cancelOneTimeLink,
         onDelete = viewModel::deleteProfile,
         onDismiss = onDismiss,
     )

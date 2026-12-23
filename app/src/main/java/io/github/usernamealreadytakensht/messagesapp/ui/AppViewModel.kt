@@ -188,6 +188,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Makes the link and QR code given out so far useless, and new ones to give instead. */
     fun newLink() = app.newAddress()
 
+    /** The addresses of the links made to be used once that nobody has used yet. */
+    val oneTimeLinks: StateFlow<List<String>> = app.oneTimeLinks
+
+    /** What to put in the QR code of the one-time link at [onion], or to send to someone. */
+    fun oneTimeLink(onion: String): String = ContactLink(selfId, name.value, onion).toString()
+
+    /** Makes a link that works once and hands its address to [onMade]; null if it could not be made. */
+    fun newOneTimeLink(onMade: (String?) -> Unit) {
+        viewModelScope.launch { onMade(app.newOneTimeLink()) }
+    }
+
+    fun cancelOneTimeLink(onion: String) = app.cancelOneTimeLinks(onion)
+
+    /**
+     * Whether [scanned], the code on someone's profile, is the one of the contact [peerId]:
+     * if so that contact is verified from now on. Null if it is no profile code at all.
+     */
+    fun verifyByCode(peerId: String, scanned: String): Boolean? {
+        val link = ContactLink.parse(scanned) ?: return null
+        if (link.id != peerId) return false
+        node.setVerified(peerId, true)
+        return true
+    }
+
     /** Whether the app stays out of screenshots and recordings, see [MessagesApplication.screenSecurity]. */
     val screenSecurity: StateFlow<Boolean> = app.screenSecurity
 
