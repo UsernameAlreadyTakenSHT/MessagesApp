@@ -1,0 +1,385 @@
+package io.github.usernamealreadytakensht.messagesapp.p2p
+
+import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
+import io.github.usernamealreadytakensht.messagesapp.relay.RelayServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.net.ServerSocket
+
+/** Real nodes talking over loopback TCP, directly or through a real relay server. */
+class P2pNodeTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val alice = P2pNode(Keys.generate(), "Alice", scope)
+    private val bob = P2pNode(Keys.generate(), "Bob", scope)
+    private val relay = RelayServer(0)
+
+    @After
+    fun tearDown(): Unit = runBlocking {
+        alice.stop()
+        bob.stop()
+        relay.stop()
+        scope.cancel()
+    }
+
+    private fun routeTo(node: P2pNode, transport: Transport = Transport.LAN) =
+        TcpRoute(Endpoint("127.0.0.1", node.start()), transport)
+
+    /** A route to a port where nothing listens. */
+    private fun deadRoute(transport: Transport = Transport.LAN): Route {
+        val port = ServerSocket(0).use { it.localPort }
+        return TcpRoute(Endpoint("127.0.0.1", port), transport)
+    }
+
+    private suspend fun P2pNode.awaitState(peerId: String, state: LinkState) = withTimeout(5_000) {
+        peers.first { it[peerId]?.state == state }[peerId]!!
+    }
+
+    private suspend fun P2pNode.awaitMessage(peerId: String, predicate: (ChatMessage) -> Boolean) =
+        withTimeout(5_000) {
+            messages.first { all -> all[peerId].orEmpty().any(predicate) }[peerId]!!.first(predicate)
+        }
+
+    private fun P2pNode.online(relayPort: Int): RelayClient {
+        val client = RelayClient("127.0.0.1", relayPort, signerOf(this), scope) { accept(it, Transport.INTERNET) }
+        routeAnywhere = client::routeTo
+        client.start()
+        return client
+    }
+
+    private val signers = HashMap<String, Signer>()
+    private fun signerOf(node: P2pNode): Signer = signers.getValue(node.id)
+
+    /** A node whose signer the test keeps, to register it with the relay under the same key. */
+    private fun node(name: String): P2pNode {
+        val signer = Keys.generate()
+        return P2pNode(signer, name, scope).also { signers[it.id] = signer }
+    }
+
+    @Test
+    fun `a dialed peer shows as connected on both sides, under its own name and key`(): Unit = runBlocking {
+        alice.start()
+        val answeredBy = alice.connect(routeTo(bob))
+
+        assertEquals(bob.id, answeredBy)
+        assertTrue(Keys.isValidId(bob.id))
+        val seenByAlice = alice.awaitState(bob.id, LinkState.CONNECTED)
+        val seenByBob = bob.awaitState(alice.id, LinkState.CONNECTED)
+        assertEquals("Bob", seenByAlice.name)
+        assertEquals("Alice", seenByBob.name)
+        assertEquals(Transport.LAN, seenByAlice.linkedVia)
+        assertTrue(seenByAlice.isContact && seenByBob.isContact)
+    }
+
+    @Test
+    fun `a text reaches the peer and comes back acknowledged`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+
+        alice.sendText(bob.id, "salut")
+
+        val received = bob.awaitMessage(alice.id) { it.text == "salut" }
+        assertFalse(received.outgoing)
+        assertEquals(ChatMessage.Status.RECEIVED, received.status)
+        val sent = alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(received.id, sent.id)
+
+        bob.sendText(alice.id, "ça va ?")
+        assertEquals("ça va ?", alice.awaitMessage(bob.id) { !it.outgoing }.text)
+    }
+
+    @Test
+    fun `sending to a discovered peer connects first`(): Unit = runBlocking {
+        alice.start()
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        assertEquals(LinkState.DISCONNECTED, alice.peers.value[bob.id]?.state)
+
+        alice.sendText(bob.id, "coucou")
+
+        bob.awaitMessage(alice.id) { it.text == "coucou" }
+        alice.awaitState(bob.id, LinkState.CONNECTED)
+    }
+
+    @Test
+    fun `when the preferred route fails the next one is used`(): Unit = runBlocking {
+        alice.onPeerDiscovered(bob.id, "Bob", deadRoute(Transport.LAN))
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob, Transport.BLUETOOTH))
+        assertEquals(setOf(Transport.LAN, Transport.BLUETOOTH), alice.peers.value[bob.id]?.routes?.keys)
+
+        alice.sendText(bob.id, "par l'autre chemin")
+
+        bob.awaitMessage(alice.id) { it.text == "par l'autre chemin" }
+        assertEquals(Transport.BLUETOOTH, alice.awaitState(bob.id, LinkState.CONNECTED).linkedVia)
+    }
+
+    @Test
+    fun `a name hint does not replace a name already known`(): Unit = runBlocking {
+        alice.onPeerDiscovered(bob.id, "Bob le bricoleur", routeTo(bob))
+        alice.onPeerDiscovered(bob.id, "Bob le b", deadRoute(Transport.BLUETOOTH), nameIsHint = true)
+        assertEquals("Bob le bricoleur", alice.peers.value[bob.id]?.name)
+
+        val carol = Keys.fingerprint(Keys.generate().publicKey)
+        alice.onPeerDiscovered(carol, "Carol", deadRoute(Transport.BLUETOOTH), nameIsHint = true)
+        assertEquals("Carol", alice.peers.value[carol]?.name)
+    }
+
+    @Test
+    fun `two devices dialing each other at once end up with one working link`(): Unit = runBlocking {
+        val toAlice = routeTo(alice)
+        val toBob = routeTo(bob)
+        repeat(10) { round ->
+            listOf(
+                async(Dispatchers.IO) { runCatching { alice.connect(toBob) } },
+                async(Dispatchers.IO) { runCatching { bob.connect(toAlice) } },
+            ).awaitAll()
+
+            // Whichever link survived, it carries messages both ways.
+            alice.sendText(bob.id, "a$round")
+            bob.sendText(alice.id, "b$round")
+            bob.awaitMessage(alice.id) { it.text == "a$round" }
+            alice.awaitMessage(bob.id) { it.text == "b$round" }
+            alice.awaitState(bob.id, LinkState.CONNECTED)
+            bob.awaitState(alice.id, LinkState.CONNECTED)
+        }
+    }
+
+    @Test
+    fun `a peer that goes away shows as disconnected and messages to it fail`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        alice.awaitState(bob.id, LinkState.CONNECTED)
+        bob.awaitState(alice.id, LinkState.CONNECTED)
+
+        bob.stop()
+
+        assertEquals(null, alice.awaitState(bob.id, LinkState.DISCONNECTED).linkedVia)
+        alice.sendText(bob.id, "tu es là ?")
+        assertEquals(ChatMessage.Status.FAILED, alice.messages.value[bob.id]!!.single().status)
+    }
+
+    @Test
+    fun `a peer that reconnects replaces its dead link`(): Unit = runBlocking {
+        val bobSigner = Keys.generate()
+        val bobBefore = P2pNode(bobSigner, "Bob", scope)
+        val toAlice = routeTo(alice)
+        bobBefore.connect(toAlice)
+        alice.awaitState(bobBefore.id, LinkState.CONNECTED)
+
+        // Bob comes back as a new process: same key, fresh connection.
+        val bobAfter = P2pNode(bobSigner, "Bob", scope)
+        try {
+            bobAfter.connect(toAlice)
+            bobAfter.sendText(alice.id, "de retour")
+            alice.awaitMessage(bobAfter.id) { it.text == "de retour" }
+            alice.sendText(bobAfter.id, "bien reçu")
+            bobAfter.awaitMessage(alice.id) { it.text == "bien reçu" }
+        } finally {
+            bobBefore.stop()
+            bobAfter.stop()
+        }
+    }
+
+    @Test
+    fun `a stranger out of reach is forgotten, a contact is kept`(): Unit = runBlocking {
+        val carol = Keys.fingerprint(Keys.generate().publicKey)
+        alice.onPeerDiscovered(carol, "Carol", deadRoute())
+        alice.onPeerLost(carol, Transport.LAN)
+        assertFalse(alice.peers.value.containsKey(carol))
+
+        alice.connect(routeTo(bob))
+        bob.stop()
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        alice.onPeerLost(bob.id, Transport.LAN)
+        assertTrue(alice.peers.value.containsKey(bob.id))
+
+        val dave = Keys.fingerprint(Keys.generate().publicKey)
+        alice.addContact(dave)
+        alice.onPeerDiscovered(dave, "Dave", deadRoute())
+        alice.onPeerLost(dave, Transport.LAN)
+        assertEquals("Dave", alice.peers.value[dave]?.name)
+    }
+
+    @Test
+    fun `a contact added by its id is verified and stays so once connected, a mere caller is not`(): Unit = runBlocking {
+        alice.addContact(bob.id, verified = true)
+        assertEquals(bob.id.take(8), alice.peers.value[bob.id]!!.name)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        assertTrue(alice.connectTo(bob.id))
+
+        val bobSeenByAlice = alice.awaitState(bob.id, LinkState.CONNECTED)
+        assertTrue(bobSeenByAlice.isVerified)
+        assertEquals("Bob", bobSeenByAlice.name)
+        val aliceSeenByBob = bob.awaitState(alice.id, LinkState.CONNECTED)
+        assertTrue(aliceSeenByBob.isContact)
+        assertFalse(aliceSeenByBob.isVerified)
+
+        bob.setVerified(alice.id, true)
+        assertTrue(bob.peers.value[alice.id]!!.isVerified)
+        bob.setVerified(alice.id, false)
+        assertFalse(bob.peers.value[alice.id]!!.isVerified)
+    }
+
+    @Test
+    fun `a removed contact loses its link, its conversation and its trust`(): Unit = runBlocking {
+        alice.addContact(bob.id, verified = true)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        alice.sendText(bob.id, "salut")
+        alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.DELIVERED }
+
+        alice.removeContact(bob.id)
+
+        // Still in reach, so still listed, but as a stranger.
+        val stranger = alice.peers.value[bob.id]!!
+        assertFalse(stranger.isContact)
+        assertFalse(stranger.isVerified)
+        assertEquals(LinkState.DISCONNECTED, stranger.state)
+        assertTrue(alice.messages.value[bob.id].isNullOrEmpty())
+        bob.awaitState(alice.id, LinkState.DISCONNECTED)
+
+        alice.onPeerLost(bob.id, Transport.LAN)
+        assertFalse(bob.id in alice.peers.value)
+
+        // Out of reach, a contact goes at once.
+        alice.addContact(bob.id)
+        alice.removeContact(bob.id)
+        assertFalse(bob.id in alice.peers.value)
+    }
+
+    @Test
+    fun `a node does not list or connect to itself`(): Unit = runBlocking {
+        val self = routeTo(alice)
+        alice.onPeerDiscovered(alice.id, "Alice", self)
+        alice.addContact(alice.id)
+        assertTrue(alice.peers.value.isEmpty())
+        assertTrue(runCatching { alice.connect(self) }.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun `an id is the fingerprint of the key, so it cannot be borrowed`(): Unit = runBlocking {
+        // Mallory announces Bob's key, hence Bob's id, but cannot sign with it.
+        val mallory = object : Signer {
+            private val own = Keys.generate()
+            override val publicKey = Keys.generate().publicKey.also { bobKey = it }
+            override fun sign(data: ByteArray) = own.sign(data)
+        }
+        val impostor = P2pNode(mallory, "Bob", scope)
+        assertEquals(Keys.fingerprint(bobKey), impostor.id)
+
+        // Alice is who she says, so the impostor's side opens; Alice's side refuses and hangs up.
+        runCatching { impostor.connect(routeTo(alice)) }
+
+        impostor.awaitState(alice.id, LinkState.DISCONNECTED)
+        assertTrue(alice.peers.value.isEmpty())
+        impostor.sendText(alice.id, "c'est Bob, promis")
+        assertTrue(alice.messages.value.isEmpty())
+        impostor.stop()
+    }
+
+    private lateinit var bobKey: ByteArray
+
+    @Test
+    fun `two devices that cannot see each other talk through the relay`(): Unit = runBlocking {
+        val port = relay.start()
+        val ann = node("Ann")
+        val ben = node("Ben")
+        val annOnline = ann.online(port)
+        val benOnline = ben.online(port)
+        try {
+            withTimeout(5_000) { annOnline.online.first { it } }
+            withTimeout(5_000) { benOnline.online.first { it } }
+
+            // Ann only knows Ben's id, as typed in by hand.
+            ann.addContact(ben.id)
+            ann.sendText(ben.id, "par internet")
+
+            ben.awaitMessage(ann.id) { it.text == "par internet" }
+            assertEquals(Transport.INTERNET, ann.awaitState(ben.id, LinkState.CONNECTED).linkedVia)
+            assertEquals("Ben", ann.peers.value[ben.id]?.name)
+            ann.awaitMessage(ben.id) { it.status == ChatMessage.Status.DELIVERED }
+
+            ben.sendText(ann.id, "bien reçu")
+            ann.awaitMessage(ben.id) { it.text == "bien reçu" }
+        } finally {
+            annOnline.stop()
+            benOnline.stop()
+            ann.stop()
+            ben.stop()
+        }
+    }
+
+    @Test
+    fun `the relay refuses a peer that is not registered, and the message fails`(): Unit = runBlocking {
+        val port = relay.start()
+        val ann = node("Ann")
+        val annOnline = ann.online(port)
+        try {
+            withTimeout(5_000) { annOnline.online.first { it } }
+            val nobody = Keys.fingerprint(Keys.generate().publicKey)
+            ann.addContact(nobody)
+
+            ann.sendText(nobody, "il y a quelqu'un ?")
+
+            assertEquals(ChatMessage.Status.FAILED, ann.messages.value[nobody]!!.single().status)
+            assertEquals(LinkState.DISCONNECTED, ann.peers.value[nobody]?.state)
+        } finally {
+            annOnline.stop()
+            ann.stop()
+        }
+    }
+
+    @Test
+    fun `keys sign and verify, and ids are stable and distinct`() {
+        val signer = Keys.generate()
+        val statement = Keys.statement("test", byteArrayOf(1, 2), byteArrayOf(3))
+        val signature = signer.sign(statement)
+
+        assertTrue(Keys.verify(signer.publicKey, statement, signature))
+        assertFalse(Keys.verify(signer.publicKey, Keys.statement("autre", byteArrayOf(1, 2), byteArrayOf(3)), signature))
+        assertFalse(Keys.verify(signer.publicKey, Keys.statement("test", byteArrayOf(1), byteArrayOf(2, 3)), signature))
+        assertFalse(Keys.verify(Keys.generate().publicKey, statement, signature))
+        assertFalse(Keys.verify(byteArrayOf(1, 2, 3), statement, signature))
+
+        assertEquals(Keys.fingerprint(signer.publicKey), Keys.fingerprint(signer.publicKey))
+        assertNotEquals(Keys.fingerprint(signer.publicKey), Keys.fingerprint(Keys.generate().publicKey))
+        assertFalse(Keys.isValidId("pas un identifiant"))
+    }
+
+    @Test
+    fun `frames survive the wire, unknown types are tolerated, absurd lengths are refused`() {
+        val frames = listOf(
+            Frame.Hello("clé", "Nom é", "défi", 2),
+            Frame.Auth("signature"),
+            Frame.Text("m1", "texte\navec \"guillemets\" 🙂", 1234L),
+            Frame.Ack("m1"),
+            Frame.Ping,
+            Frame.Pong,
+            Frame.Unknown("future"),
+        )
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { out -> frames.forEach { Wire.write(out, it) } }
+        val input = DataInputStream(ByteArrayInputStream(bytes.toByteArray()))
+        assertEquals(frames, frames.map { Wire.read(input) })
+
+        val huge = ByteArrayOutputStream().also { DataOutputStream(it).writeInt(Int.MAX_VALUE) }
+        val refused = runCatching { Wire.read(DataInputStream(ByteArrayInputStream(huge.toByteArray()))) }
+        assertTrue(refused.exceptionOrNull() is IOException)
+        assertTrue(runCatching { Wire.decode("pas du json".toByteArray()) }.exceptionOrNull() is IOException)
+    }
+}

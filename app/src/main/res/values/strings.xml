@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MessagesApp</string>
+
+    <string name="profile">Profil</string>
+    <string name="profile_name">Nom</string>
+    <string name="profile_id">Votre identifiant</string>
+    <string name="profile_id_help">Il est calculé à partir de votre clé, qui ne quitte pas ce téléphone. Faites scanner ce code, ou envoyez votre identifiant, pour qu\'on vous ajoute.</string>
+    <string name="profile_qr">QR code de votre profil</string>
+    <string name="share">Partager</string>
+    <string name="share_text">Ajoute-moi sur MessagesApp : %1$s</string>
+    <string name="copied">Identifiant copié</string>
+
+    <string name="welcome_title">Bienvenue</string>
+    <string name="welcome_body">Choisissez le nom que verront vos contacts. Une clé est créée sur ce téléphone : c\'est votre identité, sans compte, sans numéro, sans mot de passe.</string>
+    <string name="welcome_create">Créer mon profil</string>
+
+    <string name="contact_id">Son identifiant</string>
+    <string name="contact_verified">Vérifié</string>
+    <string name="contact_unverified">Non vérifié</string>
+    <string name="contact_verified_help">Vous tenez cet identifiant de la personne elle-même : seul son téléphone peut se connecter sous ce nom.</string>
+    <string name="contact_unverified_help">Ce contact est apparu tout seul et son nom n\'engage que lui. Comparez cet identifiant avec celui de son profil, de vive voix ou en scannant son code, avant de lui faire confiance.</string>
+    <string name="contact_verify">Les identifiants correspondent</string>
+    <string name="contact_unverify">Retirer la vérification</string>
+    <string name="contact_remove">Supprimer le contact</string>
+    <string name="contact_remove_title">Supprimer %1$s ?</string>
+    <string name="contact_remove_body">La conversation sera effacée de ce téléphone.</string>
+    <string name="contact_remove_confirm">Supprimer</string>
+    <string name="contact_details">Voir le contact</string>
+    <string name="profile_relay">Serveur relais (hôte:port)</string>
+    <string name="profile_relay_help">Pour joindre vos contacts par Internet. Laissez vide pour ne pas l\'utiliser.</string>
+    <string name="profile_local_address">Adresse sur le réseau local : %1$s</string>
+    <string name="copy">Copier</string>
+    <string name="save">Enregistrer</string>
+
+    <string name="transport_lan">Wi-Fi</string>
+    <string name="transport_bluetooth">Bluetooth</string>
+    <string name="transport_internet">Internet</string>
+
+    <string name="searching_title">Recherche d\'appareils…</string>
+    <string name="searching_body">Ouvrez l\'app sur un autre téléphone, sur le même Wi-Fi ou à portée de Bluetooth : il apparaîtra ici.</string>
+    <string name="permission_needed">L\'app a besoin d\'accéder au réseau local et au Bluetooth pour trouver les autres téléphones.</string>
+    <string name="permission_grant">Autoriser</string>
+
+    <string name="state_connected">Connecté · %1$s</string>
+    <string name="state_connecting">Connexion…</string>
+    <string name="state_available">À portée · %1$s</string>
+    <string name="state_internet">Joignable par Internet</string>
+    <string name="state_offline">Hors de portée</string>
+
+    <string name="add">Ajouter</string>
+    <string name="close">Fermer</string>
+    <string name="scan_qr">Scanner un QR code</string>
+    <string name="scan_prompt">Visez le QR code du profil de votre contact</string>
+    <string name="scan_invalid">Ce QR code n\'est pas un profil MessagesApp.</string>
+    <string name="add_self">C\'est votre propre identifiant.</string>
+    <string name="add_by_id">Ajouter par identifiant</string>
+    <string name="add_by_id_field">Identifiant ou lien du contact</string>
+    <string name="add_by_id_invalid">Ce n\'est pas un identifiant valide.</string>
+    <string name="manual_connect">Connexion par adresse IP</string>
+    <string name="manual_host">Adresse IP</string>
+    <string name="manual_port">Port</string>
+    <string name="manual_failed">Connexion impossible à cette adresse.</string>
+    <string name="connect">Se connecter</string>
+    <string name="cancel">Annuler</string>
+
+    <string name="back">Retour</string>
+    <string name="message_hint">Message</string>
+    <string name="send">Envoyer</string>
+    <string name="chat_empty">Aucun message pour l\'instant.</string>
+    <string name="status_sending">Envoi…</string>
+    <string name="status_sent">Envoyé</string>
+    <string name="status_delivered">Remis</string>
+    <string name="status_failed">Échec de l\'envoi</string>
+</resources>

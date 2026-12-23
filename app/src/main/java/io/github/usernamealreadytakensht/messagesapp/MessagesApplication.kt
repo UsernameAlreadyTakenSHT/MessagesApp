@@ -1,0 +1,251 @@
+package io.github.usernamealreadytakensht.messagesapp
+
+import android.app.Application
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
+import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
+import io.github.usernamealreadytakensht.messagesapp.p2p.Keys
+import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
+import io.github.usernamealreadytakensht.messagesapp.p2p.Signer
+import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
+import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
+import io.github.usernamealreadytakensht.messagesapp.p2p.lan.LanDiscovery
+import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.spec.ECGenParameterSpec
+
+/**
+ * Owns the profile and the network side of the app, which live as long as the process, not as
+ * a screen: the identity key, the node, and the three transports that feed it.
+ */
+class MessagesApplication : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val prefs by lazy { getSharedPreferences("profile", Context.MODE_PRIVATE) }
+    private val signer: Signer by lazy { loadOrCreateIdentityKey() }
+
+    val node: P2pNode by lazy {
+        P2pNode(signer, profileName.value, scope).also { node ->
+            restoreContacts(node)
+            scope.launch {
+                node.peers
+                    .map { peers ->
+                        peers.values.filter { it.isContact }.map { SavedContact(it.id, it.name, it.isVerified) }
+                    }
+                    .distinctUntilChanged()
+                    .collect(::saveContacts)
+            }
+        }
+    }
+
+    private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
+    private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
+    private var relay: RelayClient? = null
+    private var relayWatcher: Job? = null
+
+    private val gate = Mutex()
+
+    private val _hasProfile by lazy { MutableStateFlow(prefs.contains(KEY_NAME)) }
+
+    /** False until the user has chosen a name: nothing goes on the air before that. */
+    val hasProfile: StateFlow<Boolean> get() = _hasProfile.asStateFlow()
+
+    private val _profileName by lazy { MutableStateFlow(prefs.getString(KEY_NAME, null) ?: suggestedName) }
+    val profileName: StateFlow<String> get() = _profileName.asStateFlow()
+
+    /** What to offer as a name to someone who has not chosen one yet. */
+    val suggestedName: String get() = Build.MODEL.orEmpty().ifBlank { "Android" }
+
+    private val _port = MutableStateFlow<Int?>(null)
+
+    /** The TCP port this device listens on for the local network, or null while it does not. */
+    val port: StateFlow<Int?> = _port.asStateFlow()
+
+    val bluetoothStatus: StateFlow<BluetoothTransport.Status> get() = bluetooth.status
+
+    private val _relayAddress by lazy { MutableStateFlow(prefs.getString(KEY_RELAY, "").orEmpty()) }
+
+    /** The relay server as the user typed it, "host" or "host:port"; empty for none. */
+    val relayAddress: StateFlow<String> get() = _relayAddress.asStateFlow()
+
+    private val _relayOnline = MutableStateFlow(false)
+
+    /** Whether this device is registered with the relay, hence reachable from the Internet. */
+    val relayOnline: StateFlow<Boolean> = _relayOnline.asStateFlow()
+
+    /** The runtime permissions the transports still lack on this version of Android. */
+    fun missingPermissions(): List<String> =
+        (BluetoothTransport.PERMISSIONS + listOfNotNull(LOCAL_NETWORK_PERMISSION.takeIf { needsLocalNetworkPermission }))
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+    /** Gives the profile its name, which also creates its key, then goes on the air. */
+    fun createProfile(name: String) {
+        val clean = name.trim().take(MAX_NAME_LENGTH)
+        if (clean.isEmpty()) return
+        prefs.edit().putString(KEY_NAME, clean).apply()
+        _profileName.value = clean
+        node.name = clean
+        _hasProfile.value = true
+        onForeground()
+    }
+
+    /** The app is on screen: start every transport that is allowed to run. */
+    fun onForeground() {
+        if (!_hasProfile.value) return
+        scope.launch(Dispatchers.IO) {
+            gate.withLock {
+                if (canUseLocalNetwork()) {
+                    if (_port.value == null) {
+                        try {
+                            _port.value = node.start(P2pNode.DEFAULT_PORT)
+                        } catch (e: IOException) {
+                            Log.w(TAG, "Cannot listen for peers", e)
+                        }
+                    }
+                    _port.value?.let { port ->
+                        lan.register(port)
+                        lan.startDiscovery()
+                    }
+                }
+                bluetooth.start()
+                if (relay == null) connectRelay()
+            }
+        }
+    }
+
+    /** The app left the screen: stop searching, but keep open links and stay reachable. */
+    fun onBackground() {
+        scope.launch {
+            gate.withLock {
+                lan.stopDiscovery()
+                bluetooth.stopScan()
+            }
+        }
+    }
+
+    fun rename(name: String) {
+        val clean = name.trim().take(MAX_NAME_LENGTH)
+        if (clean.isEmpty() || clean == _profileName.value) return
+        prefs.edit().putString(KEY_NAME, clean).apply()
+        _profileName.value = clean
+        node.name = clean
+        scope.launch {
+            gate.withLock {
+                lan.refreshRegistration()
+                bluetooth.refreshAdvertising()
+            }
+        }
+    }
+
+    fun setRelay(address: String) {
+        val clean = address.trim()
+        if (clean == _relayAddress.value) return
+        prefs.edit().putString(KEY_RELAY, clean).apply()
+        _relayAddress.value = clean
+        scope.launch { gate.withLock { connectRelay() } }
+    }
+
+    /** (Re)connects to the configured relay, or disconnects if there is none. */
+    private fun connectRelay() {
+        relay?.stop()
+        relayWatcher?.cancel()
+        relay = null
+        node.routeAnywhere = null
+        _relayOnline.value = false
+
+        val address = _relayAddress.value
+        if (address.isEmpty()) return
+        val host = address.substringBeforeLast(':', address)
+        val port = address.substringAfterLast(':', "").toIntOrNull() ?: RelayClient.DEFAULT_PORT
+        val client = RelayClient(host, port, signer, scope) { node.accept(it, Transport.INTERNET) }
+        relay = client
+        // Without a registration there is no point asking the relay for anyone.
+        node.routeAnywhere = { peerId -> if (client.online.value) client.routeTo(peerId) else null }
+        relayWatcher = scope.launch { client.online.collect { _relayOnline.value = it } }
+        client.start()
+    }
+
+    private val needsLocalNetworkPermission get() = Build.VERSION.SDK_INT >= LOCAL_NETWORK_PERMISSION_SDK
+
+    private fun canUseLocalNetwork() = !needsLocalNetworkPermission ||
+        checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * The profile's key pair, created on first launch inside the Android keystore: the private
+     * key can sign but cannot be read, by this app or any other.
+     */
+    private fun loadOrCreateIdentityKey(): Signer {
+        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        if (!keyStore.containsAlias(KEY_ALIAS)) {
+            val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                .setAlgorithmParameterSpec(ECGenParameterSpec(Keys.CURVE))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .build()
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE).apply { initialize(spec) }
+                .generateKeyPair()
+        }
+        val privateKey = keyStore.getKey(KEY_ALIAS, null) as PrivateKey
+        return KeyPairSigner(privateKey, keyStore.getCertificate(KEY_ALIAS).publicKey.encoded)
+    }
+
+    private fun restoreContacts(node: P2pNode) {
+        try {
+            val contacts = JSONArray(prefs.getString(KEY_CONTACTS, "[]"))
+            for (i in 0 until contacts.length()) {
+                val contact = contacts.getJSONObject(i)
+                val id = contact.getString("id")
+                if (Keys.isValidId(id)) {
+                    node.addContact(id, contact.optString("name").ifBlank { null }, contact.optBoolean("verified"))
+                }
+            }
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable contacts", e)
+        }
+    }
+
+    private fun saveContacts(contacts: List<SavedContact>) {
+        val json = JSONArray()
+        for (contact in contacts) {
+            json.put(JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified))
+        }
+        prefs.edit().putString(KEY_CONTACTS, json.toString()).apply()
+    }
+
+    private data class SavedContact(val id: String, val name: String, val verified: Boolean)
+
+    private companion object {
+        const val TAG = "MessagesApplication"
+        const val KEYSTORE = "AndroidKeyStore"
+        const val KEY_ALIAS = "identity"
+        const val KEY_NAME = "name"
+        const val KEY_RELAY = "relay"
+        const val KEY_CONTACTS = "contacts"
+        const val MAX_NAME_LENGTH = 40
+
+        /** Android 17 put reaching devices on the local network behind a runtime permission. */
+        const val LOCAL_NETWORK_PERMISSION_SDK = 37
+        const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+    }
+}
