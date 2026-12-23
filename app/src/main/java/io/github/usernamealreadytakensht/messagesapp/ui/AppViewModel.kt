@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
@@ -63,6 +64,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun rename(name: String) = app.rename(name)
+
+    val messageNotifications: StateFlow<MessageNotifications> = app.messageNotifications
+
+    fun setMessageNotifications(choice: MessageNotifications) = app.setMessageNotifications(choice)
+
+    /** Whether the options page is on screen. */
+    var optionsOpen by mutableStateOf(false)
+        private set
+
+    fun openOptions() {
+        optionsOpen = true
+    }
+
+    fun closeOptions() {
+        optionsOpen = false
+    }
 
     fun setRelay(address: String) = app.setRelay(address)
 

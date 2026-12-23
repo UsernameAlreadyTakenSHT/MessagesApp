@@ -1,0 +1,134 @@
+package io.github.usernamealreadytakensht.messagesapp
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/**
+ * Keeps the app alive while it is off screen, so that this device stays reachable and messages
+ * arrive. Android only lets a process run on in the background if it says so with a permanent
+ * notification, which is this service's; it also announces the messages that come in meanwhile.
+ *
+ * The network itself belongs to [MessagesApplication]: the service only holds the process up.
+ */
+class NodeService : Service() {
+    private val app get() = application as MessagesApplication
+    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private var watching: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL_RUNNING, getString(R.string.channel_running), NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) }
+        )
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL_MESSAGES, getString(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH)
+        )
+        val running = Notification.Builder(this, CHANNEL_RUNNING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.running_title))
+            .setContentText(getString(R.string.running_text))
+            .setContentIntent(openApp())
+            .setOngoing(true)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(RUNNING_ID, running, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            } else {
+                startForeground(RUNNING_ID, running)
+            }
+        } catch (e: RuntimeException) {
+            // Android refuses when the app is not allowed to go on from where it stands.
+            Log.w(TAG, "Cannot stay in the background", e)
+            stopSelf()
+            return
+        }
+        watching = app.scope.launch { announceIncoming() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // No intent: Android brought the service back after ending the process. Nothing runs yet.
+        if (intent == null) app.startTransports()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        watching?.cancel()
+        super.onDestroy()
+    }
+
+    /** Shows a notification for each message that arrives while the app is off screen. */
+    private suspend fun announceIncoming() {
+        var known: Map<String, Int>? = null
+        app.node.messages.collect { all ->
+            val counts = all.mapValues { (_, messages) -> messages.count { !it.outgoing } }
+            // What was already there when the service started is not news.
+            val before = known
+            known = counts
+            if (before == null || app.isVisible) return@collect
+            if (app.messageNotifications.value == MessageNotifications.OFF) return@collect
+            if (counts.any { (peerId, count) -> count > (before[peerId] ?: 0) }) announce()
+        }
+    }
+
+    /**
+     * Says that a message arrived, and nothing more: neither who wrote nor what, which anyone
+     * holding the phone could read on a locked screen. One notification stands for them all.
+     */
+    private fun announce() {
+        val notification = Notification.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.new_message))
+            .setShowWhen(true)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentIntent(openApp())
+            .setAutoCancel(true)
+            .build()
+        // Without the permission Android simply drops it.
+        notifications.notify(MESSAGE_ID, notification)
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this,
+        0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    companion object {
+        private const val TAG = "NodeService"
+        private const val CHANNEL_RUNNING = "running"
+        private const val CHANNEL_MESSAGES = "messages"
+        private const val RUNNING_ID = 1
+        private const val MESSAGE_ID = 2
+
+        /** Starts the service; to be called while the app is on screen, when Android allows it. */
+        fun start(context: Context) {
+            try {
+                context.startForegroundService(Intent(context, NodeService::class.java))
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Cannot start the service", e)
+            }
+        }
+
+        /** Removes the message notifications: the user is looking at the app. */
+        fun clearMessages(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.cancel(MESSAGE_ID)
+        }
+    }
+}

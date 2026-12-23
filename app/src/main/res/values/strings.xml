@@ -27,8 +27,6 @@
     <string name="contact_remove_body">The conversation will be erased from this phone.</string>
     <string name="contact_remove_confirm">Delete</string>
     <string name="contact_details">View contact</string>
-    <string name="profile_relay">Relay server (host:port)</string>
-    <string name="profile_relay_help">Optional: Tor is enough to reach your contacts over the Internet. Leave empty to not use one.</string>
     <string name="copy">Copy</string>
     <string name="save">Save</string>
 
@@ -40,7 +38,7 @@
 
     <string name="searching_title">Looking for devices…</string>
     <string name="searching_body">Open the app on another phone, on the same Wi-Fi or within Bluetooth range: it will show up here.</string>
-    <string name="permission_needed">The app needs access to the local network and to Bluetooth to find other phones.</string>
+    <string name="permission_needed">The app needs access to the local network and to Bluetooth to find other phones, and notifications to tell you when a message arrives.</string>
     <string name="permission_grant">Allow</string>
 
     <string name="state_connected">Connected · %1$s</string>
@@ -69,4 +67,17 @@
     <string name="status_sent">Sent</string>
     <string name="status_delivered">Delivered</string>
     <string name="status_failed">Not sent · will retry when connected</string>
+
+    <string name="channel_running">Running in the background</string>
+    <string name="channel_messages">Messages</string>
+    <string name="running_title">MessagesApp is running</string>
+    <string name="new_message">New message</string>
+
+    <string name="options">Options</string>
+    <string name="options_notifications">Message notifications</string>
+    <string name="notifications_hidden">Notify, hiding contact and message</string>
+    <string name="notifications_hidden_help">Says that a message arrived, not from whom nor what it says.</string>
+    <string name="notifications_off">No notifications</string>
+    <string name="notifications_off_help">Messages wait in the app.</string>
+    <string name="running_text">Staying reachable for your contacts</string>
 </resources>

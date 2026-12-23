@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
@@ -132,6 +134,9 @@ fun PeersScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = viewModel::openOptions) {
+                        Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.options))
+                    }
                     FilledTonalIconButton(
                         onClick = { profileOpen = true },
                         shapes = IconButtonDefaults.shapes(),
@@ -216,11 +221,9 @@ fun PeersScreen(
         ProfileSheet(
             name = name,
             id = viewModel.selfId,
-            relayAddress = relayAddress,
             contactLink = remember(name, onion) { viewModel.contactLink() },
-            onSave = { newName, newRelay ->
+            onSave = { newName ->
                 viewModel.rename(newName)
-                viewModel.setRelay(newRelay)
                 profileOpen = false
             },
             onDismiss = { profileOpen = false },

@@ -25,6 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import io.github.usernamealreadytakensht.messagesapp.ui.AppViewModel
 import io.github.usernamealreadytakensht.messagesapp.ui.ChatScreen
+import io.github.usernamealreadytakensht.messagesapp.ui.OptionsScreen
 import io.github.usernamealreadytakensht.messagesapp.ui.PeersScreen
 import io.github.usernamealreadytakensht.messagesapp.ui.WelcomeScreen
 
@@ -76,6 +77,14 @@ class MainActivity : ComponentActivity() {
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
                         onBack = viewModel::closeChat,
+                    )
+                } else if (viewModel.optionsOpen) {
+                    val messageNotifications by viewModel.messageNotifications.collectAsState()
+                    BackHandler(onBack = viewModel::closeOptions)
+                    OptionsScreen(
+                        messageNotifications = messageNotifications,
+                        onMessageNotifications = viewModel::setMessageNotifications,
+                        onBack = viewModel::closeOptions,
                     )
                 } else {
                     PeersScreen(

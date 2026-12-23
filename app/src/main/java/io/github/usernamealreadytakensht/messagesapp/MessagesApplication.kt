@@ -38,6 +38,15 @@ import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.spec.ECGenParameterSpec
 
+/** What a message that arrives while the app is off screen puts in the notifications. */
+enum class MessageNotifications {
+    /** Nothing: the message waits in the app. */
+    OFF,
+
+    /** That a message arrived, without saying from whom or what it says. */
+    HIDDEN,
+}
+
 /**
  * Owns the profile and the network side of the app, which live as long as the process, not as
  * a screen: the identity key, the node, and the transports that feed it.
@@ -107,9 +116,27 @@ class MessagesApplication : Application() {
     /** Whether this device is registered with the relay, hence reachable from the Internet. */
     val relayOnline: StateFlow<Boolean> = _relayOnline.asStateFlow()
 
+    private val _messageNotifications by lazy {
+        val saved = prefs.getString(KEY_MESSAGE_NOTIFICATIONS, null)
+        MutableStateFlow(MessageNotifications.entries.firstOrNull { it.name == saved } ?: MessageNotifications.HIDDEN)
+    }
+
+    /** What to show when a message arrives while the app is off screen. */
+    val messageNotifications: StateFlow<MessageNotifications> get() = _messageNotifications.asStateFlow()
+
+    fun setMessageNotifications(choice: MessageNotifications) {
+        prefs.edit().putString(KEY_MESSAGE_NOTIFICATIONS, choice.name).apply()
+        _messageNotifications.value = choice
+        if (choice == MessageNotifications.OFF) NodeService.clearMessages(this)
+    }
+
     /** The runtime permissions the transports still lack on this version of Android. */
     fun missingPermissions(): List<String> =
-        (BluetoothTransport.PERMISSIONS + listOfNotNull(LOCAL_NETWORK_PERMISSION.takeIf { needsLocalNetworkPermission }))
+        (BluetoothTransport.PERMISSIONS +
+            listOfNotNull(
+                LOCAL_NETWORK_PERMISSION.takeIf { needsLocalNetworkPermission },
+                NOTIFICATIONS_PERMISSION.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
+            ))
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
 
     /** Gives the profile its name, which also creates its key, then goes on the air. */
@@ -123,8 +150,22 @@ class MessagesApplication : Application() {
         onForeground()
     }
 
-    /** The app is on screen: start every transport that is allowed to run. */
+    /** Whether the app is on screen, as opposed to only running behind its notification. */
+    @Volatile
+    var isVisible = false
+        private set
+
+    /** The app is on screen: start everything, and arrange to go on once it no longer is. */
     fun onForeground() {
+        isVisible = true
+        if (!_hasProfile.value) return
+        NodeService.clearMessages(this)
+        NodeService.start(this)
+        startTransports()
+    }
+
+    /** Starts every transport that is allowed to run. Safe to call again. */
+    fun startTransports() {
         if (!_hasProfile.value) return
         scope.launch(Dispatchers.IO) {
             gate.withLock {
@@ -162,6 +203,7 @@ class MessagesApplication : Application() {
 
     /** The app left the screen: stop searching, but keep open links and stay reachable. */
     fun onBackground() {
+        isVisible = false
         scope.launch {
             gate.withLock {
                 lan.stopDiscovery()
@@ -275,11 +317,13 @@ class MessagesApplication : Application() {
         const val KEY_NAME = "name"
         const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
+        const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val RETRY_INTERVAL_MS = 15_000L
 
         /** Android 17 put reaching devices on the local network behind a runtime permission. */
         const val LOCAL_NETWORK_PERMISSION_SDK = 37
         const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+        const val NOTIFICATIONS_PERMISSION = "android.permission.POST_NOTIFICATIONS"
     }
 }

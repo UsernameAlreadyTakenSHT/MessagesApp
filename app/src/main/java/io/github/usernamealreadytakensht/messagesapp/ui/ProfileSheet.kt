@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,23 +33,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.usernamealreadytakensht.messagesapp.R
 
-/** The user's profile: name, identity, and where to find a relay. */
+/** The user's profile: name and identity. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ProfileSheet(
     name: String,
     id: String,
-    relayAddress: String,
     contactLink: String,
-    onSave: (name: String, relayAddress: String) -> Unit,
+    onSave: (name: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var draftName by rememberSaveable { mutableStateOf(name) }
-    var draftRelay by rememberSaveable { mutableStateOf(relayAddress) }
     val context = LocalContext.current
 
     ModalBottomSheet(
@@ -123,18 +119,8 @@ fun ProfileSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = draftRelay,
-                onValueChange = { draftRelay = it.trim() },
-                label = { Text(stringResource(R.string.profile_relay)) },
-                supportingText = { Text(stringResource(R.string.profile_relay_help)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             Button(
-                onClick = { onSave(draftName, draftRelay) },
+                onClick = { onSave(draftName) },
                 shapes = ButtonDefaults.shapes(),
                 enabled = draftName.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),

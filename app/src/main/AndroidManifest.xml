@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Staying reachable and receiving messages while the app is off screen. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
@@ -38,6 +43,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".NodeService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
         <!-- The QR scanner, free to follow the phone instead of being stuck in landscape. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
