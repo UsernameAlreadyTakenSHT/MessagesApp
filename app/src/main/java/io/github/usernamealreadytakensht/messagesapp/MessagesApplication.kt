@@ -4,10 +4,12 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
 import io.github.usernamealreadytakensht.messagesapp.p2p.KeyPairSigner
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
@@ -42,6 +44,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -197,9 +200,7 @@ class MessagesApplication : Application() {
             restoreContacts(node)
             restoreBlocked(node)
             restoreDeletions(node)
-            val key = StorageKey.forMessages(prefs, KEY_STORAGE_KEY, storageKeyAlias(activeProfile))
-            val store = MessageStore(this, databaseName(activeProfile), MessageCipher(key))
-            key.fill(0)
+            val store = MessageStore(this, databaseName(activeProfile), storage)
             node.restoreMessages(store.load())
             // Only once the conversations are back: what was read is told from what is there,
             // and marks checked against nothing at all would all be dropped.
@@ -238,6 +239,43 @@ class MessagesApplication : Application() {
             },
             bind = { data -> StorageKey.bind(LOCK_KEY_ALIAS, data) },
         )
+    }
+
+    /** Encrypts what this profile keeps on the device: its conversations and what follows. */
+    private val storage: MessageCipher by lazy {
+        val key = StorageKey.forMessages(prefs, KEY_STORAGE_KEY, storageKeyAlias(activeProfile))
+        MessageCipher(key).also { key.fill(0) }
+    }
+
+    /**
+     * Reads what [writeSealed] kept under [name]: the contacts, who is blocked, what was read,
+     * what is still to be deleted. All of it says who the user talks to, so none of it is kept
+     * in the clear. Null if there is nothing, or nothing that can be read any more.
+     */
+    private fun readSealed(name: String): String? {
+        val saved = prefs.getString(name, null) ?: return null
+        if (!saved.startsWith(SEALED)) {
+            // Written in the clear by an earlier version: encrypted from now on.
+            writeSealed(name, saved, now = true)
+            Log.i(TAG, "Encrypted what was kept in the clear under $name")
+            return saved
+        }
+        return try {
+            storage.openPadded(Base64.decode(saved.substring(SEALED.length), Base64.NO_WRAP), name.toByteArray())
+        } catch (e: GeneralSecurityException) {
+            Log.e(TAG, "What is kept under $name cannot be decrypted", e)
+            null
+        } catch (e: IllegalArgumentException) {
+            Log.e(TAG, "What is kept under $name cannot be read", e)
+            null
+        }
+    }
+
+    /** Keeps [value] under [name], encrypted. [now] waits until it is on the disk. */
+    private fun writeSealed(name: String, value: String, now: Boolean = false) {
+        val sealed = storage.sealPadded(value, name.toByteArray(), SEALED_BLOCK_BYTES)
+        val edit = prefs.edit().putString(name, SEALED + Base64.encodeToString(sealed, Base64.NO_WRAP))
+        if (now) edit.commit() else edit.apply()
     }
 
     /** The screens were just opened: what is on them now counts as seen. */
@@ -290,7 +328,7 @@ class MessagesApplication : Application() {
     }
 
     private fun restoreRead(node: P2pNode) {
-        val saved = prefs.getString(KEY_READ, null)
+        val saved = readSealed(KEY_READ)
         // Never recorded: this version is the first to keep track, all there is counts as seen.
         val counts = HashMap<String, Int>()
         if (saved == null) {
@@ -308,7 +346,7 @@ class MessagesApplication : Application() {
     }
 
     private fun saveRead() {
-        prefs.edit().putString(KEY_READ, JSONObject(readCounts.value as Map<*, *>).toString()).apply()
+        writeSealed(KEY_READ, JSONObject(readCounts.value as Map<*, *>).toString())
     }
 
     private val _journal = MutableStateFlow<List<String>>(emptyList())
@@ -318,7 +356,8 @@ class MessagesApplication : Application() {
 
     /** Adds a line to the [journal], stamped with the time. Only the last ones are kept. */
     fun note(event: String) {
-        Log.i(TAG, event)
+        // Events name contacts: on a build meant for use they stay out of the system's log.
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.i(TAG, event)
         val line = "${java.time.LocalTime.now().withNano(0)}  $event"
         _journal.update { (it + line).takeLast(JOURNAL_SIZE) }
     }
@@ -544,7 +583,7 @@ class MessagesApplication : Application() {
 
     private fun restoreContacts(node: P2pNode) {
         try {
-            val contacts = JSONArray(prefs.getString(KEY_CONTACTS, "[]"))
+            val contacts = JSONArray(readSealed(KEY_CONTACTS) ?: "[]")
             for (i in 0 until contacts.length()) {
                 val contact = contacts.getJSONObject(i)
                 val id = contact.getString("id")
@@ -576,12 +615,12 @@ class MessagesApplication : Application() {
                     .put("nickname", contact.nickname.orEmpty())
             )
         }
-        prefs.edit().putString(KEY_CONTACTS, json.toString()).apply()
+        writeSealed(KEY_CONTACTS, json.toString())
     }
 
     private fun restoreBlocked(node: P2pNode) {
         try {
-            val saved = JSONArray(prefs.getString(KEY_BLOCKED, "[]"))
+            val saved = JSONArray(readSealed(KEY_BLOCKED) ?: "[]")
             val blocked = LinkedHashMap<String, String>()
             for (i in 0 until saved.length()) {
                 val entry = saved.getJSONObject(i)
@@ -598,12 +637,12 @@ class MessagesApplication : Application() {
         val json = JSONArray()
         for ((id, name) in blocked) json.put(JSONObject().put("id", id).put("name", name))
         // At once: someone blocked must stay so even if the app is killed right after.
-        prefs.edit().putString(KEY_BLOCKED, json.toString()).commit()
+        writeSealed(KEY_BLOCKED, json.toString(), now = true)
     }
 
     private fun restoreDeletions(node: P2pNode) {
         try {
-            val saved = JSONObject(prefs.getString(KEY_DELETIONS, "{}") ?: "{}")
+            val saved = JSONObject(readSealed(KEY_DELETIONS) ?: "{}")
             val deletions = HashMap<String, List<Deletion>>()
             for (peerId in saved.keys()) {
                 val entries = saved.getJSONArray(peerId)
@@ -625,7 +664,7 @@ class MessagesApplication : Application() {
             })
         }
         // At once: a deletion the peer was promised must survive the app being killed.
-        prefs.edit().putString(KEY_DELETIONS, json.toString()).commit()
+        writeSealed(KEY_DELETIONS, json.toString(), now = true)
     }
 
     private data class SavedContact(
@@ -661,6 +700,12 @@ class MessagesApplication : Application() {
         const val KEY_READ = "read"
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
+
+        /** In front of a value that is kept encrypted. */
+        const val SEALED = "enc1:"
+
+        /** Such values are filled up to a multiple of this: how many contacts there are only shows roughly. */
+        const val SEALED_BLOCK_BYTES = 1024
         const val LOCK_KEY_ALIAS = "app_lock"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40

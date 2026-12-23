@@ -45,4 +45,26 @@ class MessageCipherTest {
     fun `a key of the wrong size is not taken`() {
         assertTrue(runCatching { MessageCipher(ByteArray(16)) }.exceptionOrNull() is IllegalArgumentException)
     }
+
+    @Test
+    fun `what is sealed filled up opens again, and only shows a rough length`() {
+        for (text in listOf("", "a", "é€😀", "x".repeat(255), "x".repeat(256), "x".repeat(257), "end\u0000\u0000", "mark\u0080")) {
+            assertEquals(text, cipher.openPadded(cipher.sealPadded(text, context, 256), context))
+        }
+        val sizes = (0..255).map { cipher.sealPadded("x".repeat(it), context, 256).size }.toSet()
+        assertEquals(setOf(12 + 256 + 16), sizes)
+        assertEquals(12 + 512 + 16, cipher.sealPadded("x".repeat(256), context, 256).size)
+    }
+
+    @Test
+    fun `filled up, it is still refused once altered, and is not mistaken for the plain kind`() {
+        val sealed = cipher.sealPadded("secret", context, 64)
+        for (i in sealed.indices) {
+            val altered = sealed.copyOf().also { it[i] = (it[i].toInt() xor 1).toByte() }
+            assertTrue("byte $i", refused { cipher.openPadded(altered, context) })
+        }
+        assertTrue(refused { cipher.openPadded(sealed, "other".toByteArray()) })
+        // Zeros alone, with no mark, are not a text that was filled up.
+        assertTrue(refused { cipher.openPadded(cipher.seal("\u0000\u0000", context), context) })
+    }
 }

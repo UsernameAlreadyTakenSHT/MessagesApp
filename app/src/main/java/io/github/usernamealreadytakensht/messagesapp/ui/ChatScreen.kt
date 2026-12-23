@@ -3,7 +3,6 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.PersistableBundle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.AlertDialog
@@ -177,13 +176,11 @@ fun ChatScreen(
 }
 
 /**
- * Puts [text] on the clipboard, marked as private so that the system does not show it in its
- * preview or keep it in the keyboard's history where that is supported.
+ * Puts [text] on the clipboard as any app would: the system shows what was copied and the
+ * keyboard offers to paste it. Marking it as private hid both, which read as nothing copied.
  */
 private fun copy(context: Context, text: String) {
-    val clip = ClipData.newPlainText("message", text)
-    clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
-    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("message", text))
 }
 
 /** What stands in place of the message field for someone who is not a contact yet. */
