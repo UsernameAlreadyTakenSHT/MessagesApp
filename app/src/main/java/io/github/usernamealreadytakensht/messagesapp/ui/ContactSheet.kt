@@ -132,7 +132,7 @@ fun ContactSheet(
     }
 }
 
-/** "Vérifié" with its tick, or "Non vérifié". */
+/** "Verified" with its tick, or "Not verified". */
 @Composable
 private fun VerifiedLabel(verified: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
