@@ -823,11 +823,16 @@ class P2pNode(
                 kept = false
                 return@update all
             }
+            // When it was written is the sender's word, and a message may have waited long
+            // before it could leave. It is believed within what can be true: not later than
+            // now, and not earlier than what the same person sent before.
+            val latest = now()
+            val earliest = conversation.lastOrNull { !it.outgoing }?.timestamp ?: Long.MIN_VALUE
             all + (peerId to conversation + ChatMessage(
                 id = frame.msgId,
                 peerId = peerId,
                 text = frame.text,
-                timestamp = frame.timestamp,
+                timestamp = frame.timestamp.coerceIn(minOf(earliest, latest), latest),
                 outgoing = false,
                 status = ChatMessage.Status.RECEIVED,
                 // A frame only ever arrives over a link, and every link is encrypted.

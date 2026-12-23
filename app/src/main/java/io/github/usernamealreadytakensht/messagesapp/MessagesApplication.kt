@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -252,11 +253,11 @@ class MessagesApplication : Application() {
      * what is still to be deleted. All of it says who the user talks to, so none of it is kept
      * in the clear. Null if there is nothing, or nothing that can be read any more.
      */
-    private fun readSealed(name: String): String? {
-        val saved = prefs.getString(name, null) ?: return null
+    private fun readSealed(name: String, from: SharedPreferences = prefs): String? {
+        val saved = from.getString(name, null) ?: return null
         if (!saved.startsWith(SEALED)) {
             // Written in the clear by an earlier version: encrypted from now on.
-            writeSealed(name, saved, now = true)
+            writeSealed(name, saved, now = true, to = from)
             Log.i(TAG, "Encrypted what was kept in the clear under $name")
             return saved
         }
@@ -272,9 +273,9 @@ class MessagesApplication : Application() {
     }
 
     /** Keeps [value] under [name], encrypted. [now] waits until it is on the disk. */
-    private fun writeSealed(name: String, value: String, now: Boolean = false) {
+    private fun writeSealed(name: String, value: String, now: Boolean = false, to: SharedPreferences = prefs) {
         val sealed = storage.sealPadded(value, name.toByteArray(), SEALED_BLOCK_BYTES)
-        val edit = prefs.edit().putString(name, SEALED + Base64.encodeToString(sealed, Base64.NO_WRAP))
+        val edit = to.edit().putString(name, SEALED + Base64.encodeToString(sealed, Base64.NO_WRAP))
         if (now) edit.commit() else edit.apply()
     }
 
@@ -364,7 +365,21 @@ class MessagesApplication : Application() {
 
     private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
-    private val tor: TorTransport by lazy { TorTransport(this, node, scope, torPrefsName(activeProfile), ::note) }
+    private val tor: TorTransport by lazy {
+        val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
+        val keys = object : TorTransport.ServiceKeyStore {
+            override fun load() = readSealed(KEY_SERVICE_KEY, torPrefs)
+
+            override fun save(key: String?) {
+                if (key == null) {
+                    torPrefs.edit().remove(KEY_SERVICE_KEY).commit()
+                } else {
+                    writeSealed(KEY_SERVICE_KEY, key, now = true, to = torPrefs)
+                }
+            }
+        }
+        TorTransport(this, node, scope, keys, ::note)
+    }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
     private var retrying: Job? = null
@@ -700,6 +715,7 @@ class MessagesApplication : Application() {
         const val KEY_READ = "read"
         const val KEY_DELETIONS = "deletions"
         const val KEY_STORAGE_KEY = "storage_key"
+        const val KEY_SERVICE_KEY = "service_key"
 
         /** In front of a value that is kept encrypted. */
         const val SEALED = "enc1:"

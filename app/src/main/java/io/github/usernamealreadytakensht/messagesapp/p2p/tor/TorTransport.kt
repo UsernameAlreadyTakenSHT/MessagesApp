@@ -42,15 +42,25 @@ class TorTransport(
     private val node: P2pNode,
     private val scope: CoroutineScope,
     /** Where this profile's service key is kept: a profile has its own onion address. */
-    private val prefsName: String,
+    private val keys: ServiceKeyStore,
     private val onEvent: (String) -> Unit = {},
 ) {
     enum class Status { OFF, STARTING, ON }
 
+    /**
+     * Keeps the key of the onion service. Whoever holds it can sit at this profile's address
+     * and see who comes knocking, so it is not to be kept in the clear.
+     */
+    interface ServiceKeyStore {
+        fun load(): String?
+
+        /** Keeps [key] for good before returning; null forgets the one there is. */
+        fun save(key: String?)
+    }
+
     private val _status = MutableStateFlow(Status.OFF)
     val status: StateFlow<Status> = _status.asStateFlow()
 
-    private val prefs by lazy { context.getSharedPreferences(prefsName, Context.MODE_PRIVATE) }
     private var started = false
     private var service: TorService? = null
 
@@ -73,7 +83,7 @@ class TorTransport(
         val onion = synchronized(publishing) {
             val current = published
             if (current == null) {
-                prefs.edit().remove(KEY_SERVICE_KEY).commit()
+                keys.save(null)
                 return@synchronized null
             }
             val reply = current.control.addOnion(NEW_KEY, mapOf(Onion.PORT to "$LOOPBACK:${current.localPort}"))
@@ -81,7 +91,7 @@ class TorTransport(
                 ?: throw IOException("Tor gave no onion address")
             val key = reply[TorControlCommands.HS_PRIVKEY] ?: throw IOException("Tor gave no service key")
             // Kept before the old one is dropped: whatever happens next, there is an address.
-            prefs.edit().putString(KEY_SERVICE_KEY, key).commit()
+            keys.save(key)
             try {
                 current.control.delOnion(current.onion)
             } catch (e: IOException) {
@@ -215,20 +225,19 @@ class TorTransport(
      */
     private fun publish(control: TorControlConnection, localPort: Int): String {
         val ports = mapOf(Onion.PORT to "$LOOPBACK:$localPort")
-        val savedKey = prefs.getString(KEY_SERVICE_KEY, null)
+        val savedKey = keys.load()
         val reply = control.addOnion(savedKey ?: NEW_KEY, ports)
         val onion = reply[TorControlCommands.HS_ADDRESS]?.takeIf(Onion::isValid)
             ?: throw IOException("Tor gave no onion address")
         if (savedKey == null) {
             val key = reply[TorControlCommands.HS_PRIVKEY] ?: throw IOException("Tor gave no service key")
-            prefs.edit().putString(KEY_SERVICE_KEY, key).apply()
+            keys.save(key)
         }
         return onion
     }
 
     private companion object {
         const val TAG = "TorTransport"
-        const val KEY_SERVICE_KEY = "service_key"
         const val LOOPBACK = "127.0.0.1"
 
         /** Asks Tor for a fresh version 3 service key. */

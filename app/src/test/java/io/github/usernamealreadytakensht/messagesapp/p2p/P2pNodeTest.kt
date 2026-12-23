@@ -867,6 +867,36 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `a message is not dated later than now, nor earlier than the one before it`(): Unit = runBlocking {
+        var clock = System.currentTimeMillis() + 86_400_000L
+        val liar = P2pNode(Keys.generate(), "Liar", scope) { clock }
+        try {
+            bob.addContact(liar.id)
+            liar.addContact(bob.id)
+            bob.start()
+            liar.connect(routeTo(bob))
+
+            val before = System.currentTimeMillis()
+            liar.sendText(bob.id, "demain")
+            val first = bob.awaitMessage(liar.id) { it.text == "demain" }
+            assertTrue(first.timestamp in before..System.currentTimeMillis())
+
+            clock = 946_684_800_000L
+            liar.sendText(bob.id, "an 2000")
+            val second = bob.awaitMessage(liar.id) { it.text == "an 2000" }
+            assertEquals(first.timestamp, second.timestamp)
+
+            // An honest clock is taken at its word.
+            clock = System.currentTimeMillis()
+            val honest = clock
+            liar.sendText(bob.id, "maintenant")
+            assertEquals(honest, bob.awaitMessage(liar.id) { it.text == "maintenant" }.timestamp)
+        } finally {
+            liar.stop()
+        }
+    }
+
+    @Test
     fun `a message deleted before it could leave never arrives`(): Unit = runBlocking {
         alice.addContact(bob.id)
         bob.addContact(alice.id)

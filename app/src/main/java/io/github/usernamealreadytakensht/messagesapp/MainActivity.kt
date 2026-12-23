@@ -1,5 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.hardware.biometrics.BiometricManager
@@ -255,6 +259,26 @@ private fun AppTheme(content: @Composable () -> Unit) {
     MaterialExpressiveTheme(
         colorScheme = colors,
         motionScheme = MotionScheme.expressive(),
+        content = { NoKeyboardLearning(content) },
+    )
+}
+
+/**
+ * Asks the keyboard, for every field in [content], not to learn from what is typed nor to keep
+ * it for its suggestions: messages, names and passwords are not for its dictionary. A request
+ * only: keyboards that care about it honour it, Gboard by going incognito.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun NoKeyboardLearning(content: @Composable () -> Unit) {
+    InterceptPlatformTextInput(
+        interceptor = { request, next ->
+            next.startInputMethod(PlatformTextInputMethodRequest { attributes ->
+                request.createInputConnection(attributes).also {
+                    attributes.imeOptions = attributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                }
+            })
+        },
         content = content,
     )
 }
