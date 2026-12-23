@@ -83,6 +83,12 @@ dependencies {
     implementation(libs.tor.android)
     // X25519 and ChaCha20-Poly1305, for the encryption of links (Noise).
     implementation(libs.bouncycastle)
+    // The camera in the conversation: a picture or a film is taken in the app, and stays in it.
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.video)
+    implementation(libs.androidx.camera.view)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

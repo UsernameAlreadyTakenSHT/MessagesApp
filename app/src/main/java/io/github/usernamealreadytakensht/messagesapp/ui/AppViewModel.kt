@@ -1,14 +1,20 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
 import android.app.Application
+import android.media.MediaMetadataRetriever
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.usernamealreadytakensht.messagesapp.MediaFiles
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
 import io.github.usernamealreadytakensht.messagesapp.Profile
+import io.github.usernamealreadytakensht.messagesapp.R
+import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
+import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
@@ -16,11 +22,15 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MessagesApplication
@@ -76,6 +86,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (trimmed.isEmpty()) return
         // Filed right here, in the order typed: two messages in a row must not swap places.
         node.post(peerId, trimmed)
+    }
+
+    /** Where the pictures, films and voices of this profile's conversations are kept. */
+    val media: MediaFiles = app.media
+
+    /** The attachments on their way at this moment, in either direction. */
+    val transfers: StateFlow<Map<String, Transfer>> = node.transfers
+
+    /** An empty file for a film or a voice being recorded, see [MessagesApplication.captureFile]. */
+    fun captureFile(): File = app.captureFile()
+
+    /** Sends a picture that was just taken to the open conversation. */
+    fun sendPicture(jpeg: ByteArray, width: Int, height: Int) {
+        val peerId = openPeerId ?: return
+        // On the application's scope: it goes even if the screen is left meanwhile.
+        app.scope.launch(Dispatchers.IO) {
+            keep(peerId) { media.seal(jpeg.inputStream(), Attachment.Kind.IMAGE, width = width, height = height) }
+        }
+    }
+
+    /** Sends a film or a voice that was just recorded in [file], of which nothing is left after. */
+    fun sendRecording(file: File, kind: Attachment.Kind, durationMs: Long) {
+        val peerId = openPeerId
+        if (peerId == null) {
+            file.delete()
+            return
+        }
+        app.scope.launch(Dispatchers.IO) {
+            try {
+                keep(peerId) {
+                    val (width, height) = if (kind == Attachment.Kind.VIDEO) frameSize(file) else 0 to 0
+                    file.inputStream().use { media.seal(it, kind, durationMs, width, height) }
+                }
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private suspend fun keep(peerId: String, seal: () -> Attachment) {
+        try {
+            node.postMedia(peerId, seal())
+        } catch (e: IOException) {
+            app.note("Cannot keep what was just taken: ${e.message}")
+            withContext(Dispatchers.Main) { Toast.makeText(app, R.string.media_failed, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    /** How wide and how high a film shows, the way up it was taken. */
+    private fun frameSize(file: File): Pair<Int, Int> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.path)
+            fun number(key: Int) = retriever.extractMetadata(key)?.toIntOrNull() ?: 0
+            val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val turned = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0
+            return if (turned) height to width else width to height
+        } catch (_: RuntimeException) {
+            return 0 to 0
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: IOException) {
+            }
+        }
     }
 
     /** How long the messages exchanged with a contact stay, for both; null for no limit. */

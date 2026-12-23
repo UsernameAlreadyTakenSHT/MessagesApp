@@ -27,7 +27,15 @@
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="false" />
-    <!-- The camera only serves to scan a contact's QR code. -->
+    <!-- To scan a contact's QR code, and to take a picture or a film in a conversation. Asked
+         for when one of those is first wanted. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- To record a voice message, or the sound of a film. Asked for when first wanted. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />

@@ -1,7 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 class WireTest {
     private fun text(extra: String) = Wire.decode("""{"t":"text","id":"a","text":"b","ts":1$extra}""".toByteArray()) as Frame.Text
@@ -17,6 +19,49 @@ class WireTest {
         // The two clocks are apart: each has its own time, and a wrong one leaves the other be.
         assertEquals(MessageTimer(604_800_000, 300_000), text(""","ttl":604800000,"ttl_seen":300000""").timer)
         assertEquals(MessageTimer(seenMs = MessageTimer.MIN_MS), text(""","ttl":-1,"ttl_seen":5""").timer)
+    }
+
+    @Test
+    fun `an attachment is announced, asked for and sent in pieces`() {
+        val media = Frame.Media("m1", 5, MessageTimer(60_000, 5_000), Attachment.Kind.VIDEO, 123_456, "hash", 9_000, 640, 480)
+        assertEquals(media, Wire.decode(Wire.encode(media)))
+        val plain = Frame.Media("m2", 6, null, Attachment.Kind.AUDIO, 1, "h")
+        assertEquals(plain, Wire.decode(Wire.encode(plain)))
+        assertEquals(Frame.Want("m1", 96_000), Wire.decode(Wire.encode(Frame.Want("m1", 96_000))))
+
+        // Every value a byte can take, and bytes that look like the start of something else.
+        val bytes = ByteArray(1_000) { it.toByte() }
+        for (data in listOf(bytes, ByteArray(0), "{\"t\":\"ping\"}".toByteArray())) {
+            val chunk = Frame.Chunk("3f0c2a1e-0000-4000-8000-000000000001", 48_000L * 1_000_000, data)
+            assertEquals(chunk, Wire.decode(Wire.encode(chunk)))
+        }
+    }
+
+    @Test
+    fun `what a peer says of an attachment is brought within what makes sense`() {
+        fun media(extra: String) =
+            Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"image","size":10,"hash":"h"$extra}""".toByteArray())
+        val bare = media("") as Frame.Media
+        assertEquals(Frame.Media("a", 1, null, Attachment.Kind.IMAGE, 10, "h"), bare)
+        val wild = media(""","dur":-5,"w":999999999,"h":-1""") as Frame.Media
+        assertEquals(0L, wild.durationMs)
+        assertEquals(Attachment.MAX_SIDE, wild.width)
+        assertEquals(0, wild.height)
+        // A kind this version does not know is a frame it does not know.
+        val unknown = Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"hologram","size":10,"hash":"h"}""".toByteArray())
+        assertEquals(Frame.Unknown("media"), unknown)
+    }
+
+    @Test
+    fun `a piece cut short is not a frame`() {
+        val whole = Wire.encode(Frame.Chunk("abc", 7, ByteArray(4)))
+        for (length in 1 until whole.size - 4) {
+            try {
+                Wire.decode(whole.copyOf(length))
+                fail("Read a piece of $length bytes")
+            } catch (_: IOException) {
+            }
+        }
     }
 
     @Test

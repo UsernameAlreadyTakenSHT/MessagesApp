@@ -3,7 +3,9 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.UUID
@@ -156,6 +159,45 @@ class P2pNode(
         }
         // What ran out of time while the app was closed is gone before anyone looks.
         expire()
+    }
+
+    /** Where attachments are kept on this device. Without it, none is sent and none is taken. */
+    var attachments: AttachmentStore? = null
+
+    private val _transfers = MutableStateFlow<Map<String, Transfer>>(emptyMap())
+
+    /**
+     * The attachments on their way at this moment, in either direction, by [Transfer.key]. One
+     * that was cut short is no longer here: it goes on from where it stopped when a link opens.
+     */
+    val transfers: StateFlow<Map<String, Transfer>> = _transfers.asStateFlow()
+
+    /** An attachment that is arriving: what was announced, where it is put, how much is there. */
+    private class Reception(val frame: Frame.Media, val incoming: AttachmentStore.Incoming, val startedAt: Long) {
+        val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+        var have = 0L
+    }
+
+    /** What is arriving, by peer and message. Guards itself, and what it holds. */
+    private val receptions = HashMap<Pair<String, String>, Reception>()
+
+    /** What is leaving, by peer and message; and one at a time per peer, so that each gets through. */
+    private val uploads = ConcurrentHashMap<Pair<String, String>, Job>()
+    private val uploadTurns = ConcurrentHashMap<String, Mutex>()
+
+    private fun progress(peerId: String, msgId: String, outgoing: Boolean, kind: Attachment.Kind, done: Long, size: Long) {
+        _transfers.update { it + (Transfer.key(peerId, msgId, outgoing) to Transfer(peerId, msgId, outgoing, kind, done, size)) }
+    }
+
+    /** Gives up what is arriving from [peerId]: all of it, or only what comes with [msgId]. */
+    private fun dropReceptions(peerId: String?, msgId: String? = null) {
+        val dropped = synchronized(receptions) {
+            val keys = receptions.keys.filter { (peerId == null || it.first == peerId) && (msgId == null || it.second == msgId) }
+            keys.associateWith { receptions.remove(it)!! }
+        }
+        if (dropped.isEmpty()) return
+        dropped.values.forEach { it.incoming.discard() }
+        _transfers.update { all -> all - dropped.keys.map { Transfer.key(it.first, it.second, false) }.toSet() }
     }
 
     private val _retention = MutableStateFlow(Retention())
@@ -369,6 +411,7 @@ class P2pNode(
             server = null
         }
         lock.withLock { links.values.toList() }.forEach { it.close() }
+        dropReceptions(null)
     }
 
     /**
@@ -527,6 +570,7 @@ class P2pNode(
             _blocked.update { it + (id to name) }
             links.remove(id)
         }?.close()
+        dropReceptions(id)
         _messages.update { it - id }
         _deletions.update { it - id }
         _peers.update { it - id }
@@ -597,6 +641,7 @@ class P2pNode(
      */
     suspend fun removeContact(id: String) {
         lock.withLock { links.remove(id) }?.close()
+        dropReceptions(id)
         _messages.update { it - id }
         _deletions.update { it - id }
         _peers.update { peers ->
@@ -716,8 +761,17 @@ class P2pNode(
         if (file(peerId, text)) scope.launch { flush(peerId, connect = true) }
     }
 
+    /**
+     * Sends [attachment], which [attachments] keeps, to a peer: like [post], with a picture, a
+     * film or a voice in place of words. It is announced first, and its bytes leave once the
+     * peer asks for them.
+     */
+    fun postMedia(peerId: String, attachment: Attachment) {
+        if (file(peerId, "", attachment)) scope.launch { flush(peerId, connect = true) }
+    }
+
     /** Puts a new outgoing message at the end of the conversation; false if it may not go. */
-    private fun file(peerId: String, text: String): Boolean {
+    private fun file(peerId: String, text: String, attachment: Attachment? = null): Boolean {
         if (peerId in _blocked.value) return false
         // Writing back to someone who asked is saying yes.
         acceptRequest(peerId)
@@ -729,6 +783,7 @@ class P2pNode(
             outgoing = true,
             status = ChatMessage.Status.SENDING,
             timer = _peers.value[peerId]?.timer,
+            attachment = attachment,
         ))
         return true
     }
@@ -803,7 +858,17 @@ class P2pNode(
                 // Deleted while it waited: it does not leave.
                 if (_messages.value[peerId].orEmpty().none { it.outgoing && it.id == message.id }) continue
                 val sent = try {
-                    link.send(Frame.Text(message.id, message.text, message.timestamp, message.timer))
+                    val attachment = message.attachment
+                    link.send(
+                        if (attachment == null) {
+                            Frame.Text(message.id, message.text, message.timestamp, message.timer)
+                        } else {
+                            Frame.Media(
+                                message.id, message.timestamp, message.timer, attachment.kind, attachment.size,
+                                attachment.hash, attachment.durationMs, attachment.width, attachment.height,
+                            )
+                        }
+                    )
                     true
                 } catch (_: IOException) {
                     false
@@ -956,8 +1021,14 @@ class P2pNode(
                 when (val frame = link.read()) {
                     is Frame.Text -> {
                         // What is not kept is not confirmed: its sender will offer it again.
-                        if (receive(peerId, frame)) link.send(Frame.Ack(frame.msgId))
+                        if (receive(peerId, frame.msgId, frame.text, frame.timestamp, frame.timer)) {
+                            link.send(Frame.Ack(frame.msgId))
+                        }
                     }
+
+                    is Frame.Media -> offer(link, frame)
+                    is Frame.Want -> startUpload(link, frame)
+                    is Frame.Chunk -> if (take(peerId, frame)) link.send(Frame.Ack(frame.msgId))
 
                     is Frame.Ack -> {
                         note("${label(peerId)} confirmed a message")
@@ -966,6 +1037,8 @@ class P2pNode(
                     is Frame.Delete -> {
                         // What they wrote is what we received, and the other way round.
                         if (remove(peerId, frame.msgId, outgoing = !frame.mine)) note("${label(peerId)} deleted a message")
+                        // Deleted by its writer while it was still arriving: the rest is not wanted.
+                        if (frame.mine) dropReceptions(peerId, frame.msgId)
                         link.send(Frame.Deleted(frame.msgId, frame.mine))
                     }
 
@@ -996,6 +1069,8 @@ class P2pNode(
                         }
                     }
                 }
+                // What was on its way stopped there, and goes on with the next link.
+                _transfers.update { all -> all.filterValues { it.peerId != peerId } }
                 // What left over this link without being confirmed may never have arrived.
                 unconfirm(peerId)
                 linkFor(peerId)?.let { resendFailed(it) }
@@ -1039,16 +1114,23 @@ class P2pNode(
      * waits for an answer only gets to leave a few short ones: anyone can make up identities and
      * dial in, and none of them may fill this device up.
      */
-    private fun receive(peerId: String, frame: Frame.Text): Boolean {
+    private fun receive(
+        peerId: String,
+        msgId: String,
+        text: String,
+        timestamp: Long,
+        timer: MessageTimer?,
+        attachment: Attachment? = null,
+    ): Boolean {
         var kept = true
         _messages.update { all ->
             kept = true
             val conversation = all[peerId].orEmpty()
             // The same message can arrive twice if the sender never saw our ack.
-            if (conversation.any { !it.outgoing && it.id == frame.msgId }) return@update all
+            if (conversation.any { !it.outgoing && it.id == msgId }) return@update all
             val peer = _peers.value[peerId]
             val refused = peerId in _blocked.value || peer == null || (peer.isRequest &&
-                (conversation.size >= MAX_REQUEST_MESSAGES || frame.text.length > MAX_REQUEST_TEXT))
+                (conversation.size >= MAX_REQUEST_MESSAGES || text.length > MAX_REQUEST_TEXT || attachment != null))
             if (refused) {
                 kept = false
                 return@update all
@@ -1059,21 +1141,170 @@ class P2pNode(
             val latest = now()
             val earliest = conversation.lastOrNull { !it.outgoing }?.timestamp ?: Long.MIN_VALUE
             all + (peerId to conversation + ChatMessage(
-                id = frame.msgId,
+                id = msgId,
                 peerId = peerId,
-                text = frame.text,
-                timestamp = frame.timestamp.coerceIn(minOf(earliest, latest), latest),
+                text = text,
+                timestamp = timestamp.coerceIn(minOf(earliest, latest), latest),
                 outgoing = false,
                 status = ChatMessage.Status.RECEIVED,
                 // A frame only ever arrives over a link, and every link is encrypted.
                 encrypted = true,
-                timer = frame.timer,
+                timer = timer,
                 // Counted from its arrival, by this device's clock alone; or from when it is seen.
-                expiresAt = frame.timer?.sentMs?.let { latest + it },
+                expiresAt = timer?.sentMs?.let { latest + it },
                 seen = false,
+                attachment = attachment,
             ))
         }
         return kept
+    }
+
+    /**
+     * A peer announces a message with an attachment. It is told from where the bytes are
+     * wanted: from the start, or from where an earlier attempt stopped. Only a contact is
+     * listened to, and only for what is not larger than anything this app sends.
+     */
+    private suspend fun offer(link: PeerLink, frame: Frame.Media) {
+        val peerId = link.remote.id
+        // All here already: the sender never saw that it was confirmed.
+        if (_messages.value[peerId].orEmpty().any { !it.outgoing && it.id == frame.msgId }) {
+            link.send(Frame.Ack(frame.msgId))
+            return
+        }
+        val store = attachments ?: return
+        if (peerId in _blocked.value || _peers.value[peerId]?.isContact != true) return
+        if (frame.size !in 1..Attachment.MAX_BYTES) {
+            note("${label(peerId)} offered an attachment of ${frame.size} bytes, which is not taken")
+            return
+        }
+        val key = peerId to frame.msgId
+        val given = ArrayList<Pair<Pair<String, String>, Reception>>()
+        val have = synchronized(receptions) {
+            var reception = receptions[key]
+            // Announced again as something else: what came of the first is of no use.
+            if (reception != null && (reception.frame.size != frame.size || reception.frame.hash != frame.hash)) {
+                given += key to receptions.remove(key)!!
+                reception = null
+            }
+            if (reception == null) {
+                // A few at once from the same peer and no more: the oldest gives way.
+                val theirs = receptions.filterKeys { it.first == peerId }
+                if (theirs.size >= MAX_RECEPTIONS) {
+                    val oldest = theirs.minByOrNull { it.value.startedAt }!!
+                    given += oldest.key to receptions.remove(oldest.key)!!
+                }
+                val incoming = try {
+                    store.receive()
+                } catch (e: IOException) {
+                    note("Cannot keep an attachment from ${label(peerId)}: ${e.message}")
+                    null
+                }
+                reception = incoming?.let { Reception(frame, it, now()).also { made -> receptions[key] = made } }
+            }
+            reception?.have
+        }
+        given.forEach { it.second.incoming.discard() }
+        _transfers.update { all -> all - given.map { Transfer.key(it.first.first, it.first.second, false) }.toSet() }
+        if (have == null) return
+        progress(peerId, frame.msgId, false, frame.kind, have, frame.size)
+        link.send(Frame.Want(frame.msgId, have))
+    }
+
+    /**
+     * A piece of an attachment arrived. Only the piece that comes next is taken, whole: anything
+     * else belongs to another attempt. Returns true when it was the last one and the message is
+     * kept, which is then to be confirmed.
+     */
+    private fun take(peerId: String, frame: Frame.Chunk): Boolean {
+        val key = peerId to frame.msgId
+        var failed: Reception? = null
+        val whole = synchronized(receptions) {
+            val reception = receptions[key] ?: return false
+            val announced = reception.frame
+            val end = frame.offset + frame.data.size
+            val expected = frame.offset == reception.have && frame.data.isNotEmpty() && end <= announced.size &&
+                (frame.data.size == Attachment.CHUNK_BYTES || end == announced.size)
+            if (!expected) return false
+            try {
+                reception.incoming.append(frame.data)
+            } catch (e: IOException) {
+                note("Cannot keep an attachment from ${label(peerId)}: ${e.message}")
+                receptions.remove(key)
+                failed = reception
+                return@synchronized null
+            }
+            reception.digest.update(frame.data)
+            reception.have = end
+            progress(peerId, frame.msgId, false, announced.kind, end, announced.size)
+            if (end < announced.size) return false
+            receptions.remove(key)
+            reception
+        }
+        _transfers.update { it - Transfer.key(peerId, frame.msgId, false) }
+        failed?.incoming?.discard()
+        if (whole == null) return false
+        val announced = whole.frame
+        val hash = Keys.encode(whole.digest.digest())
+        if (hash != announced.hash) {
+            whole.incoming.discard()
+            note("An attachment from ${label(peerId)} is not what was announced, and is not kept")
+            return false
+        }
+        try {
+            whole.incoming.finish()
+        } catch (e: IOException) {
+            note("Cannot keep an attachment from ${label(peerId)}: ${e.message}")
+            whole.incoming.discard()
+            return false
+        }
+        val attachment = Attachment(
+            announced.kind, announced.size, hash, announced.durationMs, announced.width, announced.height,
+            whole.incoming.file, whole.incoming.key,
+        )
+        val kept = receive(peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment)
+        if (kept) note("${label(peerId)} sent an attachment") else whole.incoming.discard()
+        return kept
+    }
+
+    /**
+     * The peer says from where it wants the attachment of a message that was announced to it:
+     * the bytes leave from there, in the background, and other messages go between the pieces.
+     */
+    private fun startUpload(link: PeerLink, frame: Frame.Want) {
+        val peerId = link.remote.id
+        val key = peerId to frame.msgId
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            uploadTurns.computeIfAbsent(peerId) { Mutex() }.withLock { upload(link, frame.msgId, frame.offset) }
+        }
+        // Asked again: the earlier attempt has nothing more to say.
+        uploads.put(key, job)?.cancel()
+        job.invokeOnCompletion {
+            if (uploads.remove(key, job)) _transfers.update { it - Transfer.key(peerId, frame.msgId, true) }
+        }
+        job.start()
+    }
+
+    private suspend fun upload(link: PeerLink, msgId: String, from: Long) {
+        val peerId = link.remote.id
+        val store = attachments ?: return
+        fun message() = _messages.value[peerId].orEmpty().firstOrNull { it.outgoing && it.id == msgId }
+        // Only what was announced and not confirmed: nothing is handed out again on request.
+        val attachment = message()?.takeIf { it.isOnItsWay }?.attachment ?: return
+        if (from < 0 || from > attachment.size || from % Attachment.CHUNK_BYTES != 0L) return
+        var offset = from
+        try {
+            while (offset < attachment.size && !link.isClosed) {
+                // Deleted while it was leaving: the rest stays here.
+                if (message() == null) return
+                val length = minOf(Attachment.CHUNK_BYTES.toLong(), attachment.size - offset).toInt()
+                val bytes = withContext(Dispatchers.IO) { store.read(attachment, offset, length) }
+                link.send(Frame.Chunk(msgId, offset, bytes))
+                offset += length
+                progress(peerId, msgId, true, attachment.kind, offset, attachment.size)
+            }
+        } catch (e: IOException) {
+            note("An attachment to ${label(peerId)} stopped on its way: ${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     private fun append(message: ChatMessage) {
@@ -1156,6 +1387,9 @@ class P2pNode(
         const val MAX_REQUEST_MESSAGES = 20
         const val MAX_REQUEST_TEXT = 2_000
         const val MAX_NICKNAME_LENGTH = 40
+
+        /** How many attachments can be arriving from one peer at once; a new one pushes the oldest out. */
+        const val MAX_RECEPTIONS = 2
 
         /** How many deletions can wait for a peer that stays out of reach; the oldest go first. */
         const val MAX_PENDING_DELETIONS = 500

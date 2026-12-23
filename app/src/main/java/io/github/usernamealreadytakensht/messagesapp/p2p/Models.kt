@@ -119,6 +119,8 @@ data class ChatMessage(
     val expiresAt: Long? = null,
     /** Whether the user saw it. Only a message from the peer can be waiting to be seen. */
     val seen: Boolean = true,
+    /** The picture, film or voice it carries, if any. */
+    val attachment: Attachment? = null,
 ) {
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED

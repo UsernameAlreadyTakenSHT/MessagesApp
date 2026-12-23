@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
+import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -28,6 +29,18 @@ class MessageRecordTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `what a message carries is written down with it, and where it is kept`() {
+        val attachment = Attachment(
+            Attachment.Kind.VIDEO, 1_234_567, "c2hhMjU2", durationMs = 12_000, width = 640, height = 480,
+            file = "0123456789abcdef0123456789abcdef", key = "a2V5",
+        )
+        for (carried in listOf(attachment, Attachment(Attachment.Kind.AUDIO, 1, "h", file = "f", key = "k"))) {
+            val message = message("", true, ChatMessage.Status.RECEIVED, outgoing = false).copy(attachment = carried)
+            assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }
     }
 

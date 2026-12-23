@@ -18,7 +18,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import io.github.usernamealreadytakensht.messagesapp.MediaFiles
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.random.Random
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -30,6 +36,9 @@ import kotlin.concurrent.thread
 
 /** Real nodes talking over loopback TCP, directly or through a real relay server. */
 class P2pNodeTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val alice = P2pNode(Keys.generate(), "Alice", scope)
     private val bob = P2pNode(Keys.generate(), "Bob", scope)
@@ -1293,6 +1302,164 @@ class P2pNodeTest {
         } finally {
             stopTimed()
         }
+    }
+
+    /** What a node reads of its files, in order, and a read that fails or lies when the test says so. */
+    private class WatchedStore(private val inner: AttachmentStore) : AttachmentStore by inner {
+        val reads = CopyOnWriteArrayList<Long>()
+
+        @Volatile
+        var failAt: Long? = null
+
+        @Volatile
+        var alterAt: Long? = null
+
+        override fun read(attachment: Attachment, offset: Long, length: Int): ByteArray {
+            if (offset == failAt) {
+                failAt = null
+                throw IOException("made to fail by the test")
+            }
+            reads += offset
+            val bytes = inner.read(attachment, offset, length)
+            if (offset == alterAt) bytes[0] = (bytes[0] + 1).toByte()
+            return bytes
+        }
+    }
+
+    private fun P2pNode.withFiles(): Pair<MediaFiles, File> {
+        val dir = folder.newFolder()
+        return MediaFiles(dir).also { attachments = it } to dir
+    }
+
+    private suspend fun P2pNode.awaitAttachment(peerId: String) = awaitMessage(peerId) { it.attachment != null }
+
+    @Test
+    fun `an attachment reaches the peer whole, in pieces, and comes back acknowledged`(): Unit = runBlocking {
+        conversation()
+        val (aliceFiles, _) = alice.withFiles()
+        val (bobFiles, bobDir) = bob.withFiles()
+        // Several pieces and a last one that is shorter; then one that fits in a single piece.
+        for (size in listOf(4 * Attachment.CHUNK_BYTES + 1_234, 500, Attachment.CHUNK_BYTES)) {
+            val bytes = Random(size).nextBytes(size)
+            val sent = aliceFiles.seal(bytes.inputStream(), Attachment.Kind.VIDEO, durationMs = 3_000, width = 640, height = 480)
+            alice.postMedia(bob.id, sent)
+
+            val received = bob.awaitMessage(alice.id) { it.attachment?.hash == sent.hash }
+            val kept = received.attachment!!
+            assertEquals(sent.copy(file = kept.file, key = kept.key), kept)
+            assertNotEquals(sent.file, kept.file)
+            assertNotEquals(sent.key, kept.key)
+            assertTrue(bytes.contentEquals(bobFiles.bytes(kept)))
+            assertEquals("", received.text)
+            assertFalse(received.seen)
+            assertEquals(ChatMessage.Status.RECEIVED, received.status)
+            val delivered = alice.awaitMessage(bob.id) { it.id == received.id && it.status == ChatMessage.Status.DELIVERED }
+            assertEquals(sent, delivered.attachment)
+        }
+        // Nothing is left on its way, and nothing was kept but what arrived.
+        withTimeout(5_000) { alice.transfers.first { it.isEmpty() } }
+        assertTrue(bob.transfers.value.isEmpty())
+        assertEquals(3, bobDir.list()!!.size)
+        // Words still go between two attachments, in the order they were written.
+        alice.sendText(bob.id, "after")
+        bob.awaitMessage(alice.id) { it.text == "after" }
+        assertEquals("after", bob.messages.value[alice.id]!!.last().text)
+    }
+
+    @Test
+    fun `an attachment cut short goes on from where it stopped`(): Unit = runBlocking {
+        val carol = P2pNode(Keys.generate(), "Carol", scope)
+        val dave = P2pNode(Keys.generate(), "Dave", scope)
+        try {
+            befriend(carol, dave)
+            val carolFiles = MediaFiles(folder.newFolder())
+            val watched = WatchedStore(carolFiles)
+            carol.attachments = watched
+            val (daveFiles, _) = dave.withFiles()
+            val chunk = Attachment.CHUNK_BYTES.toLong()
+            val bytes = Random(11).nextBytes(5 * Attachment.CHUNK_BYTES + 77)
+            val sent = carolFiles.seal(bytes.inputStream(), Attachment.Kind.IMAGE)
+
+            // The fourth piece cannot be read: three arrived, and it stops there.
+            watched.failAt = 3 * chunk
+            carol.postMedia(dave.id, sent)
+            withTimeout(5_000) { dave.transfers.first { all -> all.values.any { !it.outgoing && it.done == 3 * chunk } } }
+            withTimeout(5_000) { carol.transfers.first { it.isEmpty() } }
+            assertTrue(dave.messages.value[carol.id].orEmpty().isEmpty())
+
+            // The link goes, and comes back: what left without being confirmed is offered again.
+            carol.stop()
+            dave.awaitState(carol.id, LinkState.DISCONNECTED)
+            assertTrue(dave.transfers.value.isEmpty())
+            carol.onPeerDiscovered(dave.id, "Dave", routeTo(dave))
+            carol.connectTo(dave.id)
+
+            val kept = dave.awaitAttachment(carol.id).attachment!!
+            assertTrue(bytes.contentEquals(daveFiles.bytes(kept)))
+            carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            // Each piece was read once: the first three did not leave again.
+            assertEquals((0..5).map { it * chunk }, watched.reads.toList())
+        } finally {
+            carol.stop()
+            dave.stop()
+        }
+    }
+
+    @Test
+    fun `an attachment that is not what was announced is not kept`(): Unit = runBlocking {
+        conversation()
+        val aliceFiles = MediaFiles(folder.newFolder())
+        val watched = WatchedStore(aliceFiles)
+        alice.attachments = watched
+        val (_, bobDir) = bob.withFiles()
+        val events = CopyOnWriteArrayList<String>()
+        bob.onEvent = { events += it }
+        watched.alterAt = Attachment.CHUNK_BYTES.toLong()
+
+        alice.postMedia(bob.id, aliceFiles.seal(Random(5).nextBytes(3 * Attachment.CHUNK_BYTES).inputStream(), Attachment.Kind.AUDIO))
+
+        withTimeout(5_000) { while (events.none { "not what was announced" in it }) delay(20) }
+        assertTrue(bob.messages.value[alice.id]!!.none { it.attachment != null })
+        assertEquals(emptyList<String>(), bobDir.list()!!.toList())
+        assertTrue(bob.transfers.value.isEmpty())
+        // Its sender is not told that it arrived.
+        assertEquals(ChatMessage.Status.SENT, alice.messages.value[bob.id]!!.last().status)
+    }
+
+    @Test
+    fun `an attachment is not taken from someone who only asked to be a contact`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        bob.awaitState(alice.id, LinkState.CONNECTED)
+        val (aliceFiles, _) = alice.withFiles()
+        val (_, bobDir) = bob.withFiles()
+
+        alice.postMedia(bob.id, aliceFiles.seal(ByteArray(1_000).inputStream(), Attachment.Kind.IMAGE))
+        alice.sendText(bob.id, "hello")
+
+        // The words that followed arrived: the attachment before them was heard of, and left.
+        bob.awaitMessage(alice.id) { it.text == "hello" }
+        assertEquals(1, bob.messages.value[alice.id]!!.size)
+        assertEquals(emptyList<String>(), bobDir.list()!!.toList())
+        assertTrue(bob.transfers.value.isEmpty())
+    }
+
+    @Test
+    fun `an attachment larger than any that is sent is not taken`(): Unit = runBlocking {
+        conversation()
+        val (_, bobDir) = bob.withFiles()
+        // Alice says anything of what she keeps: Bob only goes by what he is told.
+        alice.attachments = object : AttachmentStore {
+            override fun read(attachment: Attachment, offset: Long, length: Int) = ByteArray(length)
+            override fun receive() = throw IOException("not in this test")
+        }
+        alice.postMedia(bob.id, Attachment(Attachment.Kind.VIDEO, Attachment.MAX_BYTES + 1, "h"))
+        alice.sendText(bob.id, "hello")
+
+        bob.awaitMessage(alice.id) { it.text == "hello" }
+        assertTrue(bob.messages.value[alice.id]!!.none { it.attachment != null })
+        assertEquals(emptyList<String>(), bobDir.list()!!.toList())
+        assertTrue(bob.transfers.value.isEmpty())
     }
 
     @Test

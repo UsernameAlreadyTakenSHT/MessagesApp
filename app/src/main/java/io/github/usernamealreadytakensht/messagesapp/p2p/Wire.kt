@@ -3,11 +3,40 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.nio.ByteBuffer
 
 /** What two peers say to each other. New features add new frames; unknown ones are ignored. */
 sealed interface Frame {
     /** A message. With a [timer], one that both sides delete in time, see [MessageTimer]. */
     data class Text(val msgId: String, val text: String, val timestamp: Long, val timer: MessageTimer? = null) : Frame
+
+    /**
+     * A message that carries an attachment, announced: what it is, how large, and what its
+     * bytes must add up to. The bytes follow in [Chunk]s once the peer says from where it
+     * [Want]s them, and the message is received when the last one is.
+     */
+    data class Media(
+        val msgId: String,
+        val timestamp: Long,
+        val timer: MessageTimer?,
+        val kind: Attachment.Kind,
+        val size: Long,
+        val hash: String,
+        val durationMs: Long = 0,
+        val width: Int = 0,
+        val height: Int = 0,
+    ) : Frame
+
+    /** The attachment of [msgId] is wanted from [offset] on: what comes before is already there. */
+    data class Want(val msgId: String, val offset: Long) : Frame
+
+    /** A piece of the attachment of [msgId]: the bytes that stand at [offset]. */
+    class Chunk(val msgId: String, val offset: Long, val data: ByteArray) : Frame {
+        override fun equals(other: Any?) =
+            other is Chunk && msgId == other.msgId && offset == other.offset && data.contentEquals(other.data)
+
+        override fun hashCode() = 31 * (31 * msgId.hashCode() + offset.hashCode()) + data.contentHashCode()
+    }
 
     /** The peer received the message [msgId]. */
     data class Ack(val msgId: String) : Frame
@@ -43,8 +72,10 @@ sealed interface Frame {
 }
 
 /**
- * A frame is UTF-8 JSON with a "t" field naming its type. Frames only travel inside a
- * [PeerLink], which encrypts them: none is ever sent in the clear.
+ * A frame is UTF-8 JSON with a "t" field naming its type; all but a [Frame.Chunk], which is
+ * bytes with a few more ahead to say where they belong, since writing bytes as text would make
+ * them a third longer. Frames only travel inside a [PeerLink], which encrypts them: none is
+ * ever sent in the clear.
  */
 object Wire {
     /**
@@ -67,6 +98,21 @@ object Wire {
             is Frame.Timer -> json.put("t", "timer").put("ttl", frame.timer?.sentMs ?: 0)
                 .put("ttl_seen", frame.timer?.seenMs ?: 0).put("at", frame.setAt)
 
+            is Frame.Media -> {
+                json.put("t", "media").put("id", frame.msgId).put("ts", frame.timestamp)
+                    .put("kind", frame.kind.name.lowercase()).put("size", frame.size).put("hash", frame.hash)
+                    .put("dur", frame.durationMs).put("w", frame.width).put("h", frame.height)
+                frame.timer?.sentMs?.let { json.put("ttl", it) }
+                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+            }
+            is Frame.Want -> json.put("t", "want").put("id", frame.msgId).put("off", frame.offset)
+            is Frame.Chunk -> {
+                val id = frame.msgId.toByteArray(Charsets.UTF_8)
+                require(id.size <= 255) { "Message id too long" }
+                return ByteBuffer.allocate(CHUNK_HEADER_BYTES + id.size + frame.data.size)
+                    .put(CHUNK_MARK).put(id.size.toByte()).put(id).putLong(frame.offset).put(frame.data).array()
+            }
+
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
@@ -80,11 +126,25 @@ object Wire {
 
     @Throws(IOException::class)
     fun decode(bytes: ByteArray): Frame {
+        if (bytes.isNotEmpty() && bytes[0] == CHUNK_MARK) return chunk(bytes)
         try {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             return when (val type = json.getString("t")) {
                 "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"), timer(json))
                 "timer" -> Frame.Timer(timer(json), json.getLong("at"))
+                "media" -> {
+                    val kind = Attachment.Kind.entries.firstOrNull { it.name.lowercase() == json.optString("kind") }
+                        // A kind of attachment from a newer version: nothing to do with it.
+                        ?: return Frame.Unknown(type)
+                    Frame.Media(
+                        json.getString("id"), json.getLong("ts"), timer(json), kind, json.getLong("size"),
+                        json.getString("hash").take(MAX_HASH_LENGTH),
+                        json.optLong("dur").coerceIn(0, Attachment.MAX_DURATION_MS),
+                        json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
+                        json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
+                    )
+                }
+                "want" -> Frame.Want(json.getString("id"), json.getLong("off"))
                 "ack" -> Frame.Ack(json.getString("id"))
                 "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
                 "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
@@ -97,6 +157,26 @@ object Wire {
             throw IOException("Malformed frame", e)
         }
     }
+
+    /** A [Frame.Chunk]: the mark, how long the id is, the id, where the bytes stand, the bytes. */
+    private fun chunk(bytes: ByteArray): Frame.Chunk {
+        if (bytes.size < CHUNK_HEADER_BYTES) throw IOException("Malformed frame")
+        val idLength = bytes[1].toInt() and 0xff
+        if (bytes.size < CHUNK_HEADER_BYTES + idLength) throw IOException("Malformed frame")
+        val buffer = ByteBuffer.wrap(bytes, 2 + idLength, bytes.size - 2 - idLength)
+        val offset = buffer.getLong()
+        if (offset < 0) throw IOException("Malformed frame")
+        return Frame.Chunk(String(bytes, 2, idLength, Charsets.UTF_8), offset, ByteArray(buffer.remaining()).also(buffer::get))
+    }
+
+    /** What a chunk starts with. JSON starts with a brace: one cannot be taken for the other. */
+    private const val CHUNK_MARK: Byte = 1
+
+    /** The mark, the length of the id, and where the bytes stand. */
+    private const val CHUNK_HEADER_BYTES = 2 + 8
+
+    /** More than a SHA-256 takes, written as text. */
+    private const val MAX_HASH_LENGTH = 64
 
     /** The timer a frame carries, brought within what is accepted; null when it has none. */
     private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen"))

@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
@@ -126,6 +127,7 @@ class MessagesApplication : Application() {
         deleteSharedPreferences(prefsName(id))
         deleteSharedPreferences(torPrefsName(id))
         deleteDatabase(databaseName(id))
+        File(filesDir, mediaDirName(id)).deleteRecursively()
         StorageKey.delete(storageKeyAlias(id))
         try {
             KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(keyAlias(id))
@@ -208,7 +210,10 @@ class MessagesApplication : Application() {
             // Before the conversations are back: what is no longer kept never shows.
             node.setRetention(_retention.value)
             val store = MessageStore(this, databaseName(activeProfile), storage)
-            node.restoreMessages(withOldReadMarks(store.load()))
+            val stored = store.load()
+            node.restoreMessages(withOldReadMarks(stored))
+            node.attachments = media
+            keepMedia(node, stored, store.allRead)
             // What arrives in the conversation on screen is seen at once.
             scope.launch { node.messages.collect { markRead() } }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
@@ -228,6 +233,37 @@ class MessagesApplication : Application() {
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
+            }
+        }
+    }
+
+    /** Where the pictures, films and voices of the conversations are kept, each encrypted on its own. */
+    val media: MediaFiles by lazy { MediaFiles(File(filesDir, mediaDirName(activeProfile))) }
+
+    /**
+     * An empty file for a film or a voice being recorded. Android's recorders only write to a
+     * file: it is there for as long as the recording takes to be kept encrypted, or given up.
+     */
+    fun captureFile(): File = File(File(cacheDir, CAPTURE_DIR).apply { mkdirs() }, UUID.randomUUID().toString())
+
+    /**
+     * Keeps the files of attachments in step with the messages: one whose message is gone,
+     * deleted, out of time or no longer kept, goes with it.
+     */
+    private fun keepMedia(node: P2pNode, stored: Map<String, List<ChatMessage>>, allRead: Boolean) {
+        fun files(all: Map<String, List<ChatMessage>>): Set<String> =
+            all.values.flatMapTo(HashSet()) { messages -> messages.mapNotNull { it.attachment?.file } }
+        // What was being recorded when the app last stopped.
+        File(cacheDir, CAPTURE_DIR).deleteRecursively()
+        // What was arriving when the app last stopped, and anything else that no message speaks
+        // of. Not when a message could not be read: it may be read another day, and want its file.
+        if (allRead) media.keepOnly(files(node.messages.value))
+        scope.launch(Dispatchers.IO) {
+            var known = files(stored)
+            node.messages.collect { all ->
+                val current = files(all)
+                (known - current).forEach(media::delete)
+                known = current
             }
         }
     }
@@ -812,6 +848,8 @@ class MessagesApplication : Application() {
         fun prefsName(profile: String) = if (profile == FIRST_PROFILE) "profile" else "profile_$profile"
         fun torPrefsName(profile: String) = if (profile == FIRST_PROFILE) "tor" else "tor_$profile"
         fun databaseName(profile: String) = if (profile == FIRST_PROFILE) "messages.db" else "messages_$profile.db"
+        fun mediaDirName(profile: String) = if (profile == FIRST_PROFILE) "media" else "media_$profile"
+        private const val CAPTURE_DIR = "capture"
         fun keyAlias(profile: String) = if (profile == FIRST_PROFILE) "identity" else "identity_$profile"
         fun storageKeyAlias(profile: String) = if (profile == FIRST_PROFILE) "storage" else "storage_$profile"
 

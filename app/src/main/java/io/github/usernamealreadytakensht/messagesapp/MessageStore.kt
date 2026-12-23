@@ -58,6 +58,10 @@ class MessageStore(context: Context, name: String, private val cipher: MessageCi
 
     private fun seal(message: ChatMessage) = cipher.sealPadded(MessageRecord.encode(message), CONTEXT, BLOCK_BYTES)
 
+    /** Whether [load] could read every message that is stored. */
+    var allRead = true
+        private set
+
     /** Every conversation by peer id, oldest message first. */
     @Synchronized
     fun load(): Map<String, List<ChatMessage>> {
@@ -75,12 +79,15 @@ class MessageStore(context: Context, name: String, private val cipher: MessageCi
                 } catch (e: GeneralSecurityException) {
                     // Written with a key that is gone, or tampered with: lost either way.
                     Log.e(TAG, "A stored message cannot be decrypted", e)
+                    allRead = false
                     continue
                 } catch (e: JSONException) {
                     Log.e(TAG, "A stored message cannot be read", e)
+                    allRead = false
                     continue
                 } catch (e: IllegalArgumentException) {
                     Log.e(TAG, "A stored message cannot be read", e)
+                    allRead = false
                     continue
                 }
                 if (found.putIfAbsent(Key(message), cursor.getLong(0)) != null) continue

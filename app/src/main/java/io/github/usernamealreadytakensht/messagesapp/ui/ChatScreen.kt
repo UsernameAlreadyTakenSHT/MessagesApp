@@ -2,7 +2,20 @@ package io.github.usernamealreadytakensht.messagesapp.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.style.TextAlign
+import androidx.core.content.ContextCompat
+import io.github.usernamealreadytakensht.messagesapp.MediaFiles
+import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
+import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
+import kotlinx.coroutines.delay
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -90,6 +103,12 @@ fun ChatScreen(
     relayOnline: Boolean,
     messages: List<ChatMessage>,
     onSend: (String) -> Unit,
+    media: MediaFiles,
+    transfers: Map<String, Transfer>,
+    newCaptureFile: () -> File,
+    onExpectReturn: () -> Unit,
+    onSendPicture: (jpeg: ByteArray, width: Int, height: Int) -> Unit,
+    onSendRecording: (File, Attachment.Kind, durationMs: Long) -> Unit,
     onDelete: (ChatMessage) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
@@ -102,6 +121,7 @@ fun ChatScreen(
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
+    var cameraOpen by rememberSaveable { mutableStateOf(false) }
     // The contact's page takes the place of the conversation, which keeps what was being typed
     // and where it was scrolled to for the way back.
     val kept = rememberSaveableStateHolder()
@@ -111,9 +131,23 @@ fun ChatScreen(
             usualRetention, onSetRetention,
             onBack = { contactOpen = false },
         )
+    } else if (cameraOpen) {
+        BackHandler { cameraOpen = false }
+        CameraScreen(
+            newFile = newCaptureFile,
+            onAsk = onExpectReturn,
+            onPicture = onSendPicture,
+            onFilm = { file, durationMs -> onSendRecording(file, Attachment.Kind.VIDEO, durationMs) },
+            onClose = { cameraOpen = false },
+        )
     } else {
         kept.SaveableStateProvider("conversation") {
-            Conversation(peer, torOn, relayOnline, messages, onSend, onDelete, onAccept, onBlock, onBack) {
+            Conversation(
+                peer, torOn, relayOnline, messages, media, transfers, newCaptureFile, onExpectReturn, onSend,
+                onCamera = { cameraOpen = true },
+                onVoice = { file, durationMs -> onSendRecording(file, Attachment.Kind.AUDIO, durationMs) },
+                onDelete, onAccept, onBlock, onBack,
+            ) {
                 contactOpen = true
             }
         }
@@ -128,13 +162,31 @@ private fun Conversation(
     torOn: Boolean,
     relayOnline: Boolean,
     messages: List<ChatMessage>,
+    media: MediaFiles,
+    transfers: Map<String, Transfer>,
+    newCaptureFile: () -> File,
+    onExpectReturn: () -> Unit,
     onSend: (String) -> Unit,
+    onCamera: () -> Unit,
+    onVoice: (File, durationMs: Long) -> Unit,
     onDelete: (ChatMessage) -> Unit,
     onAccept: () -> Unit,
     onBlock: () -> Unit,
     onBack: () -> Unit,
     onOpenContact: () -> Unit,
 ) {
+    // The picture or the film looked at over the whole screen, if any.
+    var viewing by remember { mutableStateOf<Attachment?>(null) }
+    viewing?.let { MediaViewer(media, it, onClose = { viewing = null }) }
+    val voice = remember(media) { VoicePlayer(media) }
+    DisposableEffect(voice) { onDispose { voice.stop() } }
+    LaunchedEffect(voice.running) {
+        while (voice.running) {
+            voice.tick()
+            delay(100)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -226,16 +278,48 @@ private fun Conversation(
                     items(messages, key = { (if (it.outgoing) "out-" else "in-") + it.id }) { message ->
                         // Someone who only asked is told nothing: there, a message cannot be
                         // deleted for both, so it is not offered.
-                        Bubble(message, peer.shownName, onDelete = if (peer.isRequest) null else ({ onDelete(message) }))
+                        Bubble(
+                            message, peer.shownName, media, voice,
+                            transfer = if (message.outgoing) transfers[Transfer.key(peer.id, message.id, true)] else null,
+                            onOpen = { viewing = it },
+                            onDelete = if (peer.isRequest) null else ({ onDelete(message) }),
+                        )
                     }
                 }
             }
 
+            // What is arriving shows once it is all there: until then, only that it is on its way.
+            transfers.values.filter { it.peerId == peer.id && !it.outgoing }.forEach { transfer ->
+                Text(
+                    stringResource(
+                        when (transfer.kind) {
+                            Attachment.Kind.IMAGE -> R.string.receiving_image
+                            Attachment.Kind.VIDEO -> R.string.receiving_video
+                            Attachment.Kind.AUDIO -> R.string.receiving_audio
+                        },
+                        percent(transfer),
+                    ),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             // Someone who asked gets an answer first; writing comes after.
-            if (peer.isRequest) RequestBar(peer.shownName, onAccept, onBlock) else MessageInput(onSend)
+            if (peer.isRequest) {
+                RequestBar(peer.shownName, onAccept, onBlock)
+            } else {
+                MessageInput(onSend, newCaptureFile, onExpectReturn, onCamera, onVoice)
+            }
         }
     }
 }
+
+/** How much of an attachment has left or arrived, out of a hundred. */
+private fun percent(transfer: Transfer): Int = (transfer.done * 100 / transfer.size.coerceAtLeast(1)).toInt().coerceIn(0, 100)
 
 /**
  * Puts [text] on the clipboard as any app would: the system shows what was copied and the
@@ -280,11 +364,24 @@ private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) 
 
 /**
  * One message. Held down, it offers to be copied or, with [onDelete], deleted, which always
- * means for both sides.
+ * means for both sides. A picture or a film opens when touched, see [onOpen].
+ *
+ * @param transfer how far its attachment is on its way out, while it is.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit)?) {
+private fun Bubble(
+    message: ChatMessage,
+    peerName: String,
+    media: MediaFiles,
+    voice: VoicePlayer,
+    transfer: Transfer?,
+    onOpen: (Attachment) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    val attachment = message.attachment
+    // A picture or a film fills its bubble; words and a voice sit inside it.
+    val visual = attachment != null && attachment.kind != Attachment.Kind.AUDIO
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var confirmingDelete by rememberSaveable { mutableStateOf(false) }
@@ -316,7 +413,13 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
     // What stands after the time, if anything; without a time, the status alone.
     val (showTime, status) = when (message.status) {
         ChatMessage.Status.SENDING -> false to stringResource(R.string.status_sending)
-        ChatMessage.Status.SENT -> true to stringResource(R.string.status_sent)
+        // Announced, and its bytes still to arrive: not there yet.
+        ChatMessage.Status.SENT -> if (attachment != null) {
+            false to (transfer?.let { stringResource(R.string.status_sending_percent, percent(it)) }
+                ?: stringResource(R.string.status_sending))
+        } else {
+            true to stringResource(R.string.status_sent)
+        }
         ChatMessage.Status.DELIVERED -> true to stringResource(R.string.status_delivered)
         ChatMessage.Status.FAILED -> false to stringResource(R.string.status_failed)
         ChatMessage.Status.RECEIVED -> true to null
@@ -346,18 +449,20 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
                 .combinedClickable(
                     onLongClickLabel = stringResource(R.string.message_actions),
                     onLongClick = { menuOpen = true },
-                    onClick = {},
+                    onClick = { if (visual && attachment != null) onOpen(attachment) },
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .then(if (visual) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
         ) {
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.message_copy)) },
-                    onClick = {
-                        menuOpen = false
-                        copy(context, message.text)
-                    },
-                )
+            DropdownMenu(expanded = menuOpen && (attachment == null || onDelete != null), onDismissRequest = { menuOpen = false }) {
+                if (attachment == null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_copy)) },
+                        onClick = {
+                            menuOpen = false
+                            copy(context, message.text)
+                        },
+                    )
+                }
                 if (onDelete != null) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.message_delete)) },
@@ -368,12 +473,16 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
                     )
                 }
             }
-            Text(
-                remember(message.text) { withEmojis(message.text) },
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (message.outgoing) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurface,
-            )
+            val content = if (message.outgoing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            when {
+                attachment == null -> Text(
+                    remember(message.text) { withEmojis(message.text) },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = content,
+                )
+                visual -> Thumbnail(media, attachment)
+                else -> VoiceRow(voice, attachment, content)
+            }
         }
         val footerColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
         Row(
@@ -400,7 +509,25 @@ private fun Bubble(message: ChatMessage, peerName: String, onDelete: (() -> Unit
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MessageInput(onSend: (String) -> Unit) {
+private fun MessageInput(
+    onSend: (String) -> Unit,
+    newCaptureFile: () -> File,
+    onExpectReturn: () -> Unit,
+    onCamera: () -> Unit,
+    onVoice: (File, durationMs: Long) -> Unit,
+) {
+    val context = LocalContext.current
+    // The voice message being recorded, if any: it takes the place of the field.
+    var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
+    DisposableEffect(Unit) { onDispose { recorder?.cancel() } }
+    fun record() {
+        val made = VoiceRecorder(context, newCaptureFile())
+        if (made.start()) recorder = made else Toast.makeText(context, R.string.voice_failed, Toast.LENGTH_SHORT).show()
+    }
+    val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) record() else Toast.makeText(context, R.string.voice_denied, Toast.LENGTH_LONG).show()
+    }
+
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     // The emojis take the place of the keyboard: one or the other, never both.
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
@@ -414,7 +541,26 @@ private fun MessageInput(onSend: (String) -> Unit) {
     BackHandler(enabled = emojiOpen) { emojiOpen = false }
 
     Column {
-    Row(
+    val recording = recorder
+    if (recording != null) {
+        RecordingBar(
+            recording,
+            onSend = {
+                val durationMs = recording.stop()
+                recorder = null
+                if (durationMs > 0) {
+                    onVoice(recording.file, durationMs)
+                } else {
+                    recording.cancel()
+                    Toast.makeText(context, R.string.voice_empty, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onCancel = {
+                recording.cancel()
+                recorder = null
+            },
+        )
+    } else Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
@@ -464,23 +610,49 @@ private fun MessageInput(onSend: (String) -> Unit) {
                 }
             },
         )
-        FilledIconButton(
-            onClick = {
-                onSend(draft.text)
-                draft = TextFieldValue()
-            },
-            shapes = IconButtonDefaults.shapes(),
-            enabled = draft.text.isNotBlank(),
-            modifier = Modifier.size(44.dp),
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.Send,
-                contentDescription = stringResource(R.string.send),
-                modifier = Modifier.size(20.dp),
-            )
+        // Nothing written: a picture, a film or a voice can be taken instead.
+        if (draft.text.isBlank()) {
+            IconButton(
+                onClick = {
+                    keyboard?.hide()
+                    emojiOpen = false
+                    onCamera()
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(MediaIcons.Camera, contentDescription = stringResource(R.string.camera_open))
+            }
+            IconButton(
+                onClick = {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        record()
+                    } else {
+                        onExpectReturn()
+                        askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(MediaIcons.Mic, contentDescription = stringResource(R.string.voice_record))
+            }
+        } else {
+            FilledIconButton(
+                onClick = {
+                    onSend(draft.text)
+                    draft = TextFieldValue()
+                },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = stringResource(R.string.send),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
-    if (emojiOpen) {
+    if (emojiOpen && recording == null) {
         EmojiPanel(
             onPick = { emoji ->
                 // In place of what is selected, or where the cursor is; the cursor ends after it.
