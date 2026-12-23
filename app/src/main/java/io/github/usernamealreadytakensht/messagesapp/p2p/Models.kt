@@ -21,8 +21,10 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *
  * @property routes the ways discovery says it can be reached right now.
  * @property linkedVia the transport carrying the open link, if there is one.
- * @property isContact it proved its identity at least once, or the user added it: it is kept
- *   when out of reach.
+ * @property isContact the user added it, reached out to it or accepted its request: it is kept
+ *   when out of reach, and dialed.
+ * @property isRequest it reached out to this device and the user has not answered yet: neither
+ *   a contact nor blocked. Kept until then, never dialed.
  * @property isVerified the user got this id from the person, not just from the network: the
  *   name shown really is theirs.
  * @property onion where it says it can be reached through Tor, without the `.onion` suffix. Only
@@ -35,6 +37,7 @@ data class PeerInfo(
     val routes: Map<Transport, Route> = emptyMap(),
     val linkedVia: Transport? = null,
     val isContact: Boolean = false,
+    val isRequest: Boolean = false,
     val isVerified: Boolean = false,
     val onion: String? = null,
 )

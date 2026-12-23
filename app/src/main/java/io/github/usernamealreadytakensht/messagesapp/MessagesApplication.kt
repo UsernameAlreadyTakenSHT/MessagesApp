@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -188,6 +189,8 @@ class MessagesApplication : Application() {
         P2pNode(signer, profileName.value, scope).also { node ->
             node.onEvent = ::note
             restoreContacts(node)
+            restoreBlocked(node)
+            scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             val store = MessageStore(this, databaseName(activeProfile))
             node.restoreMessages(store.load())
             // A state flow hands over the latest state: a burst of changes is written once.
@@ -195,7 +198,8 @@ class MessagesApplication : Application() {
             scope.launch {
                 node.peers
                     .map { peers ->
-                        peers.values.filter { it.isContact }.map { SavedContact(it.id, it.name, it.isVerified, it.onion) }
+                        peers.values.filter { it.isContact || it.isRequest }
+                            .map { SavedContact(it.id, it.name, it.isVerified, it.onion, it.isRequest) }
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
@@ -428,7 +432,11 @@ class MessagesApplication : Application() {
             for (i in 0 until contacts.length()) {
                 val contact = contacts.getJSONObject(i)
                 val id = contact.getString("id")
-                if (Keys.isValidId(id)) {
+                if (!Keys.isValidId(id)) continue
+                if (contact.optBoolean("request")) {
+                    // Someone who asked and has not been answered yet: still not a contact.
+                    node.restoreRequest(id, contact.optString("name").ifBlank { null }, contact.optString("onion").ifBlank { null })
+                } else {
                     node.addContact(
                         id,
                         contact.optString("name").ifBlank { null },
@@ -447,13 +455,41 @@ class MessagesApplication : Application() {
         for (contact in contacts) {
             json.put(
                 JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
-                    .put("onion", contact.onion.orEmpty())
+                    .put("onion", contact.onion.orEmpty()).put("request", contact.request)
             )
         }
         prefs.edit().putString(KEY_CONTACTS, json.toString()).apply()
     }
 
-    private data class SavedContact(val id: String, val name: String, val verified: Boolean, val onion: String?)
+    private fun restoreBlocked(node: P2pNode) {
+        try {
+            val saved = JSONArray(prefs.getString(KEY_BLOCKED, "[]"))
+            val blocked = LinkedHashMap<String, String>()
+            for (i in 0 until saved.length()) {
+                val entry = saved.getJSONObject(i)
+                val id = entry.getString("id")
+                if (Keys.isValidId(id)) blocked[id] = entry.optString("name").ifBlank { id.take(8) }
+            }
+            node.restoreBlocked(blocked)
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable list of blocked ids", e)
+        }
+    }
+
+    private fun saveBlocked(blocked: Map<String, String>) {
+        val json = JSONArray()
+        for ((id, name) in blocked) json.put(JSONObject().put("id", id).put("name", name))
+        // At once: someone blocked must stay so even if the app is killed right after.
+        prefs.edit().putString(KEY_BLOCKED, json.toString()).commit()
+    }
+
+    private data class SavedContact(
+        val id: String,
+        val name: String,
+        val verified: Boolean,
+        val onion: String?,
+        val request: Boolean,
+    )
 
     private companion object {
         const val TAG = "MessagesApplication"
@@ -474,6 +510,7 @@ class MessagesApplication : Application() {
         const val KEY_NAME = "name"
         const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
+        const val KEY_BLOCKED = "blocked"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val JOURNAL_SIZE = 300

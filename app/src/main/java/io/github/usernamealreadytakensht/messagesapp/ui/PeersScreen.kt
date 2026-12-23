@@ -373,6 +373,7 @@ internal fun transportLabel(transport: Transport): String = stringResource(
 internal fun stateLabel(peer: PeerInfo, torOn: Boolean, relayOnline: Boolean): String {
     val linkedVia = peer.linkedVia
     return when {
+        peer.isRequest -> stringResource(R.string.state_request)
         peer.state == LinkState.CONNECTED && linkedVia != null ->
             stringResource(R.string.state_connected, transportLabel(linkedVia))
 

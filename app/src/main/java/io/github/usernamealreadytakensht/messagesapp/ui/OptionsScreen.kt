@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -49,6 +50,8 @@ fun OptionsScreen(
     onNearby: (Boolean) -> Unit,
     startAtBoot: Boolean,
     onStartAtBoot: (Boolean) -> Unit,
+    blocked: List<Pair<String, String>>,
+    onUnblock: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -95,6 +98,36 @@ fun OptionsScreen(
 
             Section(stringResource(R.string.options_nearby))
             Toggle(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onNearby)
+
+            Section(stringResource(R.string.options_blocked))
+            if (blocked.isEmpty()) {
+                Text(
+                    stringResource(R.string.blocked_none),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                )
+            }
+            for ((id, name) in blocked) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text(name, style = MaterialTheme.typography.bodyLarge)
+                        // The start of the id: two people can go by the same name.
+                        Text(
+                            groupedId(id.take(8)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { onUnblock(id) }) { Text(stringResource(R.string.blocked_unblock)) }
+                }
+            }
 
             // Only for someone who refused a permission: nothing to say otherwise.
             if (permissionMissing) {

@@ -29,7 +29,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -64,11 +71,13 @@ fun ChatScreen(
     onSend: (String) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
+    onAccept: () -> Unit,
+    onBlock: () -> Unit,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
     if (contactOpen) {
-        ContactSheet(peer, onSetVerified, onRemove, onDismiss = { contactOpen = false })
+        ContactSheet(peer, onSetVerified, onRemove, onBlock, onDismiss = { contactOpen = false })
     }
 
     Scaffold(
@@ -147,7 +156,41 @@ fun ChatScreen(
                 }
             }
 
-            MessageInput(onSend)
+            // Someone who asked gets an answer first; writing comes after.
+            if (peer.isRequest) RequestBar(peer.name, onAccept, onBlock) else MessageInput(onSend)
+        }
+    }
+}
+
+/** What stands in place of the message field for someone who is not a contact yet. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) {
+    var confirmingBlock by rememberSaveable { mutableStateOf(false) }
+    if (confirmingBlock) BlockDialog(name, onBlock, onDismiss = { confirmingBlock = false })
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            stringResource(R.string.request_text, name),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = { confirmingBlock = true },
+                shapes = ButtonDefaults.shapes(),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.contact_block))
+            }
+            Button(onClick = onAccept, shapes = ButtonDefaults.shapes(), modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.request_accept))
+            }
         }
     }
 }
@@ -228,13 +271,33 @@ private fun MessageInput(onSend: (String) -> Unit) {
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        OutlinedTextField(
+        // Drawn by hand: the ready-made field is never less than 56 dp high, a lot for one line.
+        BasicTextField(
             value = draft,
             onValueChange = { draft = it },
             modifier = Modifier.weight(1f),
-            placeholder = { Text(stringResource(R.string.message_hint)) },
-            shape = RoundedCornerShape(28.dp),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             maxLines = 5,
+            decorationBox = { field ->
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draft.isEmpty()) {
+                        Text(
+                            stringResource(R.string.message_hint),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    field()
+                }
+            },
         )
         FilledIconButton(
             onClick = {
@@ -243,9 +306,13 @@ private fun MessageInput(onSend: (String) -> Unit) {
             },
             shapes = IconButtonDefaults.shapes(),
             enabled = draft.isNotBlank(),
-            modifier = Modifier.size(56.dp),
+            modifier = Modifier.size(44.dp),
         ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.send))
+            Icon(
+                Icons.AutoMirrored.Filled.Send,
+                contentDescription = stringResource(R.string.send),
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

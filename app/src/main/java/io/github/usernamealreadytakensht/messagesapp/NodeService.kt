@@ -56,7 +56,10 @@ class NodeService : Service() {
             stopSelf()
             return
         }
-        watching = app.scope.launch { announceIncoming() }
+        watching = app.scope.launch {
+            launch { announceRequests() }
+            announceIncoming()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -84,15 +87,28 @@ class NodeService : Service() {
         }
     }
 
+    /** Shows a notification when someone new asks to be a contact while the app is off screen. */
+    private suspend fun announceRequests() {
+        var known: Set<String>? = null
+        app.node.peers.collect { peers ->
+            val asking = peers.values.filter { it.isRequest }.map { it.id }.toSet()
+            val before = known
+            known = asking
+            if (before == null || app.isVisible) return@collect
+            if (app.messageNotifications.value == MessageNotifications.OFF) return@collect
+            if ((asking - before).isNotEmpty()) announce(R.string.new_request)
+        }
+    }
+
     /**
      * Says that a message arrived, and nothing more: neither who wrote nor what, which anyone
      * holding the phone could read on a locked screen. One notification stands for them all.
      */
-    private fun announce() {
+    private fun announce(text: Int = R.string.new_message) {
         val notification = Notification.Builder(this, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.new_message))
+            .setContentText(getString(text))
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(openApp())

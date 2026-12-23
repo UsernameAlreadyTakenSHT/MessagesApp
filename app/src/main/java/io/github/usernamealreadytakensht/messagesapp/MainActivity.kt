@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                         onSend = viewModel::send,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
+                        onAccept = { viewModel.acceptRequest(openPeer.id) },
+                        onBlock = { viewModel.block(openPeer.id) },
                         onBack = viewModel::closeChat,
                     )
                 } else if (viewModel.optionsOpen) {
@@ -91,6 +93,8 @@ class MainActivity : ComponentActivity() {
                         onNearby = viewModel::setNearby,
                         startAtBoot = viewModel.startAtBoot.collectAsState().value,
                         onStartAtBoot = viewModel::setStartAtBoot,
+                        blocked = viewModel.blocked.collectAsState().value,
+                        onUnblock = viewModel::unblock,
                         onBack = viewModel::closeOptions,
                     )
                 } else {

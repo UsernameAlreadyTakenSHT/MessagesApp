@@ -46,9 +46,11 @@ fun ContactSheet(
     peer: PeerInfo,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
+    onBlock: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
+    var confirmingBlock by rememberSaveable { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -109,7 +111,18 @@ fun ContactSheet(
             ) {
                 Text(stringResource(R.string.contact_remove))
             }
+            TextButton(
+                onClick = { confirmingBlock = true },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.contact_block))
+            }
         }
+    }
+
+    if (confirmingBlock) {
+        BlockDialog(peer.name, onBlock, onDismiss = { confirmingBlock = false })
     }
 
     if (confirmingRemoval) {
@@ -130,6 +143,27 @@ fun ContactSheet(
             },
         )
     }
+}
+
+/** Asks before shutting someone out: the conversation goes with it. */
+@Composable
+internal fun BlockDialog(name: String, onBlock: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.contact_block_title, name)) },
+        text = { Text(stringResource(R.string.contact_block_body)) },
+        confirmButton = {
+            TextButton(
+                onClick = onBlock,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text(stringResource(R.string.contact_block))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 /** "Verified" with its tick, or "Not verified". */

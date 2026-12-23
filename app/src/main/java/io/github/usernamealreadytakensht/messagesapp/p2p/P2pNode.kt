@@ -96,6 +96,14 @@ class P2pNode(
     /** Every peer that is a contact, visible, connected, or has a conversation, by id. */
     val peers: StateFlow<Map<String, PeerInfo>> = _peers.asStateFlow()
 
+    private val _blocked = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * Who the user wants to hear nothing from: the name each had when blocked, by id. A link
+     * with one of them is closed as soon as the handshake says who it is.
+     */
+    val blocked: StateFlow<Map<String, String>> = _blocked.asStateFlow()
+
     private val _messages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
 
     /** Conversations by peer id, oldest message first. */
@@ -162,7 +170,7 @@ class P2pNode(
      *   known rather than replace it.
      */
     fun onPeerDiscovered(id: String, name: String, route: Route, nameIsHint: Boolean = false) {
-        if (id == this.id) return
+        if (id == this.id || id in _blocked.value) return
         val isNews = _peers.value[id]?.routes?.get(route.transport) != route
         _peers.update { peers ->
             val known = peers[id]
@@ -207,7 +215,7 @@ class P2pNode(
         _peers.update { peers ->
             val known = peers[id] ?: return@update peers
             val left = known.copy(routes = known.routes - transport)
-            val forgettable = !left.isContact && left.routes.isEmpty() &&
+            val forgettable = !left.isContact && !left.isRequest && left.routes.isEmpty() &&
                 left.state == LinkState.DISCONNECTED && _messages.value[id].isNullOrEmpty()
             if (forgettable) peers - id else peers + (id to left)
         }
@@ -223,14 +231,82 @@ class P2pNode(
     fun addContact(id: String, name: String? = null, verified: Boolean = false, onion: String? = null) {
         if (id == this.id) return
         val address = onion?.takeIf(Onion::isValid)
+        // Adding someone by hand says it all: no longer blocked, no longer waiting for an answer.
+        _blocked.update { it - id }
         _peers.update { peers ->
             val known = peers[id]
             peers + (id to (known?.copy(
                 isContact = true,
+                isRequest = false,
                 isVerified = known.isVerified || verified,
                 onion = address ?: known.onion,
             ) ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified, onion = address)))
         }
+    }
+
+    /** Puts back, from a previous run, a request the user has not answered yet. */
+    fun restoreRequest(id: String, name: String? = null, onion: String? = null) {
+        if (id == this.id || id in _blocked.value) return
+        _peers.update { peers ->
+            if (id in peers) return@update peers
+            peers + (id to PeerInfo(id, name ?: id.take(8), isRequest = true, onion = onion?.takeIf(Onion::isValid)))
+        }
+    }
+
+    /** Puts back, from a previous run, who is blocked. */
+    fun restoreBlocked(blocked: Map<String, String>) {
+        _blocked.value = blocked - id
+        _peers.update { peers -> peers - blocked.keys }
+    }
+
+    /** Makes a contact of the peer [id], who asked: from now on it is dialed and written to. */
+    fun acceptRequest(id: String) {
+        var accepted = false
+        _peers.update { peers ->
+            accepted = false
+            val known = peers[id] ?: return@update peers
+            if (!known.isRequest) return@update peers
+            accepted = true
+            peers + (id to known.copy(isContact = true, isRequest = false))
+        }
+        if (!accepted) return
+        note("Accepted the request of ${label(id)}")
+        scope.launch {
+            val link = linkFor(id)
+            if (link == null) {
+                connectTo(id)
+            } else {
+                // What a contact is told when a link opens, and this one was not yet.
+                _onion.value?.let { onion ->
+                    try {
+                        link.send(Frame.Address(onion))
+                    } catch (_: IOException) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Shuts the peer [id] out: its link is closed, its conversation erased, and it is refused
+     * from now on, whatever the way it comes by. It is not told: to it, this device looks off.
+     */
+    suspend fun block(id: String) {
+        if (id == this.id) return
+        val name = _peers.value[id]?.name ?: id.take(8)
+        note("Blocked $name (${id.take(6)})")
+        // Under the lock, so that a link being set up at this very moment is refused or closed.
+        lock.withLock {
+            _blocked.update { it + (id to name) }
+            links.remove(id)
+        }?.close()
+        _messages.update { it - id }
+        _peers.update { it - id }
+    }
+
+    /** Lets the peer [id] reach this device again. It comes back as a stranger, not a contact. */
+    fun unblock(id: String) {
+        _blocked.update { it - id }
     }
 
     /**
@@ -273,7 +349,7 @@ class P2pNode(
     fun setVerified(id: String, verified: Boolean) {
         _peers.update { peers ->
             val known = peers[id] ?: return@update peers
-            peers + (id to known.copy(isContact = true, isVerified = verified))
+            peers + (id to known.copy(isContact = true, isRequest = false, isVerified = verified))
         }
     }
 
@@ -336,6 +412,8 @@ class P2pNode(
             underway = connecting[peerId]
             if (underway != null) return@withLock emptyList()
             val peer = _peers.value[peerId] ?: return false
+            // Someone who asked and got no answer yet is not called back.
+            if (peer.isRequest) return false
             val routes = peer.routes.values.sortedBy { it.transport } +
                 listOfNotNull(peer.onion?.let { routeByOnion?.invoke(it) }, routeAnywhere?.invoke(peerId))
             if (routes.isEmpty()) {
@@ -380,51 +458,81 @@ class P2pNode(
 
     /**
      * Sends [text] to a peer, connecting first if needed. The outcome shows in [messages]; a
-     * message that could not leave is sent again when a link to the peer opens.
+     * message that could not leave is sent again when a link to the peer opens. Returns once
+     * the attempt is over.
      */
     suspend fun sendText(peerId: String, text: String) {
-        val message = ChatMessage(
+        if (file(peerId, text)) flush(peerId, connect = true)
+    }
+
+    /**
+     * The same without waiting: the message is in the conversation when this returns, and
+     * leaves behind the scenes. Messages posted one after the other from the same thread show,
+     * leave and arrive in that order, however close together.
+     */
+    fun post(peerId: String, text: String) {
+        if (file(peerId, text)) scope.launch { flush(peerId, connect = true) }
+    }
+
+    /** Puts a new outgoing message at the end of the conversation; false if it may not go. */
+    private fun file(peerId: String, text: String): Boolean {
+        if (peerId in _blocked.value) return false
+        // Writing back to someone who asked is saying yes.
+        acceptRequest(peerId)
+        append(ChatMessage(
             id = UUID.randomUUID().toString(),
             peerId = peerId,
             text = text,
             timestamp = now(),
             outgoing = true,
             status = ChatMessage.Status.SENDING,
-        )
-        append(message)
-        val link = linkFor(peerId) ?: run {
-            connectTo(peerId)
-            linkFor(peerId)
+        ))
+        return true
+    }
+
+    /** One at a time per peer: whoever sends holds this, so nothing overtakes anything. */
+    private val outboxes = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * Sends everything that waits for [peerId], in the order of the conversation: what was just
+     * written and what could not leave before. With [connect], dials first if no link is up.
+     * What cannot leave is marked as failed, and gets its next chance when a link opens.
+     */
+    private suspend fun flush(peerId: String, connect: Boolean) {
+        outboxes.computeIfAbsent(peerId) { Mutex() }.withLock {
+            val waiting = { message: ChatMessage ->
+                message.outgoing &&
+                    (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.FAILED)
+            }
+            if (_messages.value[peerId].orEmpty().none(waiting)) return
+            val link = linkFor(peerId) ?: run {
+                if (connect) connectTo(peerId)
+                linkFor(peerId)
+            }
+            // Read after the wait for a link: what was written meanwhile leaves with the rest.
+            var broken = link == null
+            for (message in _messages.value[peerId].orEmpty().filter(waiting)) {
+                if (broken || link == null) {
+                    advance(peerId, message.id, ChatMessage.Status.FAILED)
+                    continue
+                }
+                if (message.status == ChatMessage.Status.FAILED && !retry(peerId, message.id)) continue
+                val sent = try {
+                    link.send(Frame.Text(message.id, message.text, message.timestamp))
+                    true
+                } catch (_: IOException) {
+                    false
+                }
+                note(if (sent) "Message handed to the link to ${label(peerId)}" else "Message to ${label(peerId)} could not leave")
+                advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
+                if (!sent) broken = true
+            }
+            if (link == null) note("Message to ${label(peerId)} could not leave")
         }
-        val sent = link != null && try {
-            link.send(Frame.Text(message.id, message.text, message.timestamp))
-            true
-        } catch (_: IOException) {
-            false
-        }
-        note(if (sent) "Message handed to the link to ${label(peerId)}" else "Message to ${label(peerId)} could not leave")
-        advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
-        // A link may have opened just as this attempt gave up.
-        if (!sent) linkFor(peerId)?.let { resendFailed(it) }
     }
 
     /** Sends again, over a link that just opened, what could not be sent before. */
-    private suspend fun resendFailed(link: PeerLink) {
-        val peerId = link.remote.id
-        val failed = _messages.value[peerId].orEmpty()
-            .filter { it.outgoing && it.status == ChatMessage.Status.FAILED }
-        for (message in failed) {
-            if (!retry(peerId, message.id)) continue
-            val sent = try {
-                link.send(Frame.Text(message.id, message.text, message.timestamp))
-                true
-            } catch (_: IOException) {
-                false
-            }
-            advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
-            if (!sent) return
-        }
-    }
+    private suspend fun resendFailed(link: PeerLink) = flush(link.remote.id, connect = false)
 
     /** Puts a failed message back to sending; false if something else already took it. */
     private fun retry(peerId: String, msgId: String): Boolean {
@@ -477,6 +585,16 @@ class P2pNode(
         val peerId = link.remote.id
         var replaced: PeerLink? = null
         val kept = lock.withLock {
+            if (peerId in _blocked.value) {
+                note("Refused ${link.remote.name} (${peerId.take(6)}): blocked")
+                return@withLock false
+            }
+            val before = _peers.value[peerId]
+            val stranger = before?.isContact != true && before?.isRequest != true && !link.initiatedByUs
+            if (stranger && _peers.value.values.count { it.isRequest } >= MAX_REQUESTS) {
+                note("Refused ${link.remote.name} (${peerId.take(6)}): too many requests waiting")
+                return@withLock false
+            }
             val existing = links[peerId]
             val racing = existing != null && existing.initiatedByUs != link.initiatedByUs &&
                 link.createdAt - existing.createdAt < RACE_WINDOW_MS
@@ -493,12 +611,16 @@ class P2pNode(
                 if (dialed != null && dialed.transport.isLocal && dialed.transport !in routes) {
                     routes = routes + (dialed.transport to dialed)
                 }
+                // A contact is someone this device reached out to, or said yes to. Anyone can
+                // dial in and prove an identity: that alone only makes a request.
+                val contact = known?.isContact == true || (link.initiatedByUs && known?.isRequest != true)
                 peers + (peerId to (known ?: PeerInfo(peerId, link.remote.name)).copy(
                     name = link.remote.name,
                     state = LinkState.CONNECTED,
                     routes = routes,
                     linkedVia = link.transport,
-                    isContact = true,
+                    isContact = contact,
+                    isRequest = !contact,
                 ))
             }
             true
@@ -511,6 +633,11 @@ class P2pNode(
         note("Linked to ${label(peerId)} by ${link.transport}, ${if (link.initiatedByUs) "dialed from here" else "dialed by them"}")
         scope.launch(Dispatchers.IO) { readLoop(link) }
         scope.launch { pingLoop(link) }
+        if (_peers.value[peerId]?.isRequest == true) {
+            // Told nothing until the user answers, not even where this device can be dialed.
+            note("${label(peerId)} asks to be a contact")
+            return
+        }
         scope.launch {
             _onion.value?.let { onion ->
                 try {
@@ -528,8 +655,8 @@ class P2pNode(
             while (true) {
                 when (val frame = link.read()) {
                     is Frame.Text -> {
-                        receive(peerId, frame)
-                        link.send(Frame.Ack(frame.msgId))
+                        // What is not kept is not confirmed: its sender will offer it again.
+                        if (receive(peerId, frame)) link.send(Frame.Ack(frame.msgId))
                     }
 
                     is Frame.Ack -> {
@@ -594,11 +721,25 @@ class P2pNode(
         }
     }
 
-    private fun receive(peerId: String, frame: Frame.Text) {
+    /**
+     * Files a message that arrived, and returns whether it is kept. A stranger whose request
+     * waits for an answer only gets to leave a few short ones: anyone can make up identities and
+     * dial in, and none of them may fill this device up.
+     */
+    private fun receive(peerId: String, frame: Frame.Text): Boolean {
+        var kept = true
         _messages.update { all ->
+            kept = true
             val conversation = all[peerId].orEmpty()
             // The same message can arrive twice if the sender never saw our ack.
             if (conversation.any { !it.outgoing && it.id == frame.msgId }) return@update all
+            val peer = _peers.value[peerId]
+            val refused = peerId in _blocked.value || peer == null || (peer.isRequest &&
+                (conversation.size >= MAX_REQUEST_MESSAGES || frame.text.length > MAX_REQUEST_TEXT))
+            if (refused) {
+                kept = false
+                return@update all
+            }
             all + (peerId to conversation + ChatMessage(
                 id = frame.msgId,
                 peerId = peerId,
@@ -610,6 +751,7 @@ class P2pNode(
                 encrypted = true,
             ))
         }
+        return kept
     }
 
     private fun append(message: ChatMessage) {
@@ -656,5 +798,15 @@ class P2pNode(
         private const val RACE_WINDOW_MS = 5_000L
         private const val AUTO_DIAL_INTERVAL_MS = 10_000L
         private const val LINK_CHECK_MS = 4_000L
+
+        /**
+         * How many strangers can wait for an answer at once; the next ones are turned away.
+         * Kept low: each open link holds a thread that reads from it, and those are not endless.
+         */
+        const val MAX_REQUESTS = 20
+
+        /** How many messages a stranger can leave before being answered, and how long each. */
+        const val MAX_REQUEST_MESSAGES = 20
+        const val MAX_REQUEST_TEXT = 2_000
     }
 }

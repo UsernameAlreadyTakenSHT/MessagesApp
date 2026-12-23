@@ -89,7 +89,9 @@ class P2pNodeTest {
         assertEquals("Bob", seenByAlice.name)
         assertEquals("Alice", seenByBob.name)
         assertEquals(Transport.LAN, seenByAlice.linkedVia)
-        assertTrue(seenByAlice.isContact && seenByBob.isContact)
+        // Whoever dialed has a contact; whoever was dialed only has someone asking.
+        assertTrue(seenByAlice.isContact && !seenByAlice.isRequest)
+        assertTrue(seenByBob.isRequest && !seenByBob.isContact)
     }
 
     @Test
@@ -453,7 +455,7 @@ class P2pNodeTest {
         assertTrue(bobSeenByAlice.isVerified)
         assertEquals("Bob", bobSeenByAlice.name)
         val aliceSeenByBob = bob.awaitState(alice.id, LinkState.CONNECTED)
-        assertTrue(aliceSeenByBob.isContact)
+        assertTrue(aliceSeenByBob.isRequest)
         assertFalse(aliceSeenByBob.isVerified)
 
         bob.setVerified(alice.id, true)
@@ -598,5 +600,170 @@ class P2pNodeTest {
         )
         assertEquals(frames, frames.map { Wire.decode(Wire.encode(it)) })
         assertTrue(runCatching { Wire.decode("pas du json".toByteArray()) }.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun `someone who dials in is a request until accepted, and is not called back before`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "bonjour")
+        bob.awaitMessage(alice.id) { it.text == "bonjour" }
+        assertTrue(bob.peers.value[alice.id]!!.isRequest)
+
+        // Out of reach and back: still asking, kept, and bob does not dial on his own.
+        alice.stop()
+        bob.awaitState(alice.id, LinkState.DISCONNECTED)
+        bob.onPeerDiscovered(alice.id, "Alice", routeTo(alice))
+        assertFalse(bob.connectTo(alice.id))
+        bob.onPeerLost(alice.id, Transport.LAN)
+        assertTrue(bob.peers.value[alice.id]!!.isRequest)
+
+        bob.onPeerDiscovered(alice.id, "Alice", routeTo(alice))
+        bob.acceptRequest(alice.id)
+        val accepted = bob.awaitState(alice.id, LinkState.CONNECTED)
+        assertTrue(accepted.isContact && !accepted.isRequest)
+    }
+
+    @Test
+    fun `a request stays one however often they dial, whatever they send and whatever is dialed here`(): Unit = runBlocking {
+        alice.start()
+        alice.addContact(bob.id)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        alice.announceOnion("a".repeat(56))
+        repeat(3) {
+            assertTrue(alice.connectTo(bob.id))
+            alice.sendText(bob.id, "coucou $it")
+            bob.awaitMessage(alice.id) { message -> message.text == "coucou $it" }
+            bob.dialContacts()
+            bob.checkLinks()
+            assertTrue(bob.peers.value[alice.id]!!.isRequest)
+            assertFalse(bob.peers.value[alice.id]!!.isContact)
+            alice.stop()
+            bob.awaitState(alice.id, LinkState.DISCONNECTED)
+            assertFalse(bob.connectTo(alice.id))
+            alice.start()
+        }
+        assertTrue(bob.peers.value[alice.id]!!.isRequest)
+    }
+
+    @Test
+    fun `writing back to a request accepts it`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        bob.awaitState(alice.id, LinkState.CONNECTED)
+
+        bob.sendText(alice.id, "oui ?")
+
+        assertEquals("oui ?", alice.awaitMessage(bob.id) { !it.outgoing }.text)
+        assertTrue(bob.peers.value[alice.id]!!.isContact)
+        assertFalse(bob.peers.value[alice.id]!!.isRequest)
+    }
+
+    @Test
+    fun `a request can only leave a few short messages`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "x".repeat(P2pNode.MAX_REQUEST_TEXT + 1))
+        repeat(P2pNode.MAX_REQUEST_MESSAGES + 3) { alice.sendText(bob.id, "message $it") }
+        // Confirmed by bob one after the other: once the last kept one is, the rest was seen.
+        alice.awaitMessage(bob.id) { it.text == "message ${P2pNode.MAX_REQUEST_MESSAGES - 1}" && it.status == ChatMessage.Status.DELIVERED }
+        delay(300)
+
+        val kept = bob.messages.value[alice.id].orEmpty()
+        assertEquals((0 until P2pNode.MAX_REQUEST_MESSAGES).map { "message $it" }, kept.map { it.text })
+        // What was not kept was not confirmed either.
+        val unconfirmed = alice.messages.value[bob.id].orEmpty().filter { it.status != ChatMessage.Status.DELIVERED }
+        assertEquals(4, unconfirmed.size)
+
+        // Once accepted, what was turned away comes through when offered again.
+        bob.acceptRequest(alice.id)
+        alice.stop()
+        bob.awaitState(alice.id, LinkState.DISCONNECTED)
+        alice.start()
+        alice.connect(routeTo(bob))
+        bob.awaitMessage(alice.id) { it.text == "message ${P2pNode.MAX_REQUEST_MESSAGES + 2}" }
+    }
+
+    @Test
+    fun `a blocked peer is cut off, forgotten and refused, until unblocked`(): Unit = runBlocking {
+        alice.start()
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "bonjour")
+        bob.awaitMessage(alice.id) { it.text == "bonjour" }
+
+        bob.block(alice.id)
+
+        assertEquals(mapOf(alice.id to "Alice"), bob.blocked.value)
+        assertFalse(alice.id in bob.peers.value)
+        assertTrue(bob.messages.value[alice.id].isNullOrEmpty())
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+
+        // Dialing again proves who it is, and that is as far as it gets.
+        alice.connect(routeTo(bob))
+        alice.sendText(bob.id, "tu es là ?")
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        delay(300)
+        assertFalse(alice.id in bob.peers.value)
+        assertTrue(bob.messages.value[alice.id].isNullOrEmpty())
+        assertTrue(alice.messages.value[bob.id].orEmpty().none { it.status == ChatMessage.Status.DELIVERED && it.text == "tu es là ?" })
+        // Seen nearby: not listed either, and nothing bob writes goes to it.
+        bob.onPeerDiscovered(alice.id, "Alice", routeTo(alice))
+        assertFalse(alice.id in bob.peers.value)
+        bob.sendText(alice.id, "non")
+        assertTrue(bob.messages.value[alice.id].isNullOrEmpty())
+
+        bob.unblock(alice.id)
+        assertTrue(bob.blocked.value.isEmpty())
+        alice.connect(routeTo(bob))
+        assertTrue(bob.awaitState(alice.id, LinkState.CONNECTED).isRequest)
+    }
+
+    @Test
+    fun `adding someone by hand unblocks them`(): Unit = runBlocking {
+        bob.block(alice.id)
+        bob.addContact(alice.id, "Alice", verified = true)
+        assertTrue(bob.blocked.value.isEmpty())
+        assertTrue(bob.peers.value[alice.id]!!.isContact)
+    }
+
+    @Test
+    fun `no more than so many requests wait at once`(): Unit = runBlocking {
+        val port = bob.start()
+        val strangers = List(P2pNode.MAX_REQUESTS + 1) { P2pNode(Keys.generate(), "Stranger $it", scope) }
+        try {
+            for (stranger in strangers.dropLast(1)) {
+                stranger.connect(TcpRoute(Endpoint("127.0.0.1", port), Transport.LAN))
+                bob.awaitState(stranger.id, LinkState.CONNECTED)
+            }
+            val late = strangers.last()
+            late.connect(TcpRoute(Endpoint("127.0.0.1", port), Transport.LAN))
+            late.awaitState(bob.id, LinkState.DISCONNECTED)
+            assertFalse(late.id in bob.peers.value)
+            assertEquals(P2pNode.MAX_REQUESTS, bob.peers.value.values.count { it.isRequest })
+            // A contact is not a stranger: there is always room for one.
+            bob.addContact(alice.id)
+            alice.connect(routeTo(bob))
+            assertTrue(bob.awaitState(alice.id, LinkState.CONNECTED).isContact)
+        } finally {
+            strangers.forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `messages posted in a burst show, leave and arrive in the order written`(): Unit = runBlocking {
+        alice.addContact(bob.id)
+        bob.addContact(alice.id)
+        alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
+        val texts = List(60) { "message $it" }
+
+        // No link yet: the first ones wait for it while the others pile up behind.
+        for (text in texts) alice.post(bob.id, text)
+
+        assertEquals(texts, alice.messages.value[bob.id].orEmpty().map { it.text })
+        bob.awaitMessage(alice.id) { it.text == texts.last() }
+        assertEquals(texts, bob.messages.value[alice.id].orEmpty().map { it.text })
+        withTimeout(5_000) {
+            alice.messages.first { all -> all[bob.id].orEmpty().all { it.status == ChatMessage.Status.DELIVERED } }
+        }
     }
 }

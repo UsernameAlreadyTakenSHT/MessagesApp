@@ -38,7 +38,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val relayOnline: StateFlow<Boolean> = app.relayOnline
 
     val peers: StateFlow<List<PeerInfo>> = node.peers
-        .map { peers -> peers.values.sortedBy { it.name.lowercase() } }
+        // Who asks comes first: an answer is expected.
+        .map { peers -> peers.values.sortedWith(compareBy({ !it.isRequest }, { it.name.lowercase() })) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val messages: StateFlow<Map<String, List<ChatMessage>>> = node.messages
@@ -61,7 +62,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val peerId = openPeerId ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        app.scope.launch { node.sendText(peerId, trimmed) }
+        // Filed right here, in the order typed: two messages in a row must not swap places.
+        node.post(peerId, trimmed)
     }
 
     fun rename(name: String) = app.rename(name)
@@ -124,6 +126,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (openPeerId == peerId) openPeerId = null
         app.scope.launch { node.removeContact(peerId) }
     }
+
+    /** Who is blocked: id and the name each had then, by name. */
+    val blocked: StateFlow<List<Pair<String, String>>> = node.blocked
+        .map { blocked -> blocked.toList().sortedBy { it.second.lowercase() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun acceptRequest(peerId: String) = node.acceptRequest(peerId)
+
+    fun block(peerId: String) {
+        if (openPeerId == peerId) openPeerId = null
+        app.scope.launch { node.block(peerId) }
+    }
+
+    fun unblock(peerId: String) = node.unblock(peerId)
 }
 
 enum class AddResult { ADDED, INVALID, SELF }
