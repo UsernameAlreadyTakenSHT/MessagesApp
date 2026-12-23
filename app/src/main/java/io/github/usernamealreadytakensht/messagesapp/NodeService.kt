@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -37,13 +38,11 @@ class NodeService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL_MESSAGES, getString(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH)
         )
-        val running = Notification.Builder(this, CHANNEL_RUNNING)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.running_title))
-            .setContentText(getString(R.string.running_text))
-            .setContentIntent(openApp())
-            .setOngoing(true)
-            .build()
+        // Locked with a PIN or password and not opened since the app started: nothing it
+        // stores can be read, so nothing can be received. The notification says so.
+        val sealed = !app.lock.unsealed.value
+        val running = running(if (sealed) R.string.running_locked_title else R.string.running_title,
+            if (sealed) R.string.running_locked_text else R.string.running_text)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(RUNNING_ID, running, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
@@ -57,10 +56,22 @@ class NodeService : Service() {
             return
         }
         watching = app.scope.launch {
+            if (sealed) {
+                app.lock.unsealed.first { it }
+                notifications.notify(RUNNING_ID, running(R.string.running_title, R.string.running_text))
+            }
             launch { announceRequests() }
             announceIncoming()
         }
     }
+
+    private fun running(title: Int, text: Int): Notification = Notification.Builder(this, CHANNEL_RUNNING)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(getString(title))
+        .setContentText(getString(text))
+        .setContentIntent(openApp())
+        .setOngoing(true)
+        .build()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // No intent: Android brought the service back after ending the process. Nothing runs yet.

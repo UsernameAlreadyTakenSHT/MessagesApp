@@ -5,9 +5,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /** What it takes to open the app. */
 enum class LockKind {
@@ -31,22 +36,33 @@ interface LockSettings {
 }
 
 /**
- * Keeps the app's screens closed until the user proves who they are.
+ * Keeps the app closed until the user proves who they are, and holds the key everything the
+ * app stores is encrypted under, the master key.
  *
- * The lock guards the screens, not the network side: messages keep arriving behind it, as they
- * do behind the phone's own lock. What is kept on the device is encrypted separately, see
- * [MessageCipher].
+ * With a PIN or a password the master key is itself kept encrypted under a key made from that
+ * secret: after the app starts, until the secret is given once, nothing the app stores can be
+ * read, by the app or by anyone, so no message can be received either. Once given, the master
+ * key stays in memory for as long as the app runs: closing the screens again does not take it
+ * away, and messages keep arriving behind them as they do behind the phone's own lock.
  *
- * A PIN or password is never stored. What is stored is the result of stretching it with
- * Argon2id, which makes every guess slow, then passing it through [bind], a function only this
- * phone can compute: someone with a copy of the app's files cannot try guesses elsewhere.
- * Guesses made here are slowed down too, more and more after the first few.
+ * With no lock, or with the phone's own, the master key is only protected by [protect], which
+ * is this phone's doing: the app can always read what it stores.
+ *
+ * A PIN or password is never stored. It is stretched with Argon2id, which makes every guess
+ * slow, then passed through [bind], a function only this phone can compute: someone with a
+ * copy of the app's files cannot try guesses elsewhere. Guesses made here are slowed down too,
+ * more and more after the first few. All the same a secret is only as good as it is hard to
+ * guess: whoever can make this phone run [bind] at will gets through four digits quickly.
  *
  * There is no way around a forgotten PIN or password short of erasing the app's data.
  */
 class AppLock(
     private val settings: LockSettings,
     private val bind: (ByteArray) -> ByteArray,
+    /** Encrypts with a key that never leaves this phone. */
+    private val protect: (ByteArray) -> ByteArray = { it },
+    /** Undoes [protect]; null if it cannot. */
+    private val reveal: (ByteArray) -> ByteArray? = { it },
     private val now: () -> Long = System::currentTimeMillis,
     private val memoryKib: Int = MEMORY_KIB,
 ) {
@@ -63,6 +79,49 @@ class AppLock(
     /** Whether the screens are closed right now. */
     val locked: StateFlow<Boolean> = _locked.asStateFlow()
 
+    /** The master key, once it could be read; with a PIN or password, not before [open]. */
+    private var master: ByteArray? =
+        if (_kind.value == LockKind.PIN || _kind.value == LockKind.PASSWORD) null else readMaster(null) ?: newMaster(null)
+
+    private val _unsealed = MutableStateFlow(master != null)
+
+    /** Whether what the app stores can be read. Once true, stays so until the app stops. */
+    val unsealed: StateFlow<Boolean> = _unsealed.asStateFlow()
+
+    /** A copy of the master key, or null while what the app stores cannot be read. */
+    @Synchronized
+    fun masterKey(): ByteArray? = master?.copyOf()
+
+    /** Reads the stored master key, which is under [key] if there is a PIN or password. */
+    private fun readMaster(key: ByteArray?): ByteArray? {
+        val record = settings.read(KEY_MASTER)?.let(::decode)?.let(reveal) ?: return null
+        val found = if (key == null) record else try {
+            aes(Cipher.DECRYPT_MODE, key, record.copyOf(NONCE_BYTES)).doFinal(record, NONCE_BYTES, record.size - NONCE_BYTES)
+        } catch (_: GeneralSecurityException) {
+            return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return found.takeIf { it.size == MASTER_BYTES }
+    }
+
+    /** How [master] is written down: as it is, or under [key] if there is a PIN or password. */
+    private fun record(master: ByteArray, key: ByteArray?): String {
+        if (key == null) return encode(protect(master))
+        val nonce = ByteArray(NONCE_BYTES).also { SecureRandom().nextBytes(it) }
+        return encode(protect(nonce + aes(Cipher.ENCRYPT_MODE, key, nonce).doFinal(master)))
+    }
+
+    private fun aes(mode: Int, key: ByteArray, nonce: ByteArray) = Cipher.getInstance("AES/GCM/NoPadding")
+        .apply { init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)) }
+
+    /** There is no master key that can be read: what it protected is lost, a new one starts. */
+    private fun newMaster(key: ByteArray?): ByteArray {
+        val fresh = ByteArray(MASTER_BYTES).also { SecureRandom().nextBytes(it) }
+        settings.write(mapOf(KEY_MASTER to record(fresh, key)))
+        return fresh
+    }
+
     /** The outcome of an attempt to open with a PIN or password. */
     sealed interface Attempt {
         data object Opened : Attempt
@@ -78,14 +137,19 @@ class AppLock(
     @Synchronized
     fun setSecret(kind: LockKind, secret: String): Boolean {
         if (!isAcceptable(kind, secret)) return false
+        // Only someone who is in can change the lock.
+        val master = master ?: return false
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
+        val derived = derive(secret, salt)
         settings.write(mapOf(
             KEY_KIND to kind.name,
             KEY_SALT to encode(salt),
-            KEY_VERIFIER to encode(verifier(secret, salt)),
+            KEY_VERIFIER to encode(derived.verifier),
+            KEY_MASTER to record(master, derived.key),
             KEY_FAILURES to null,
             KEY_RETRY_AT to null,
         ))
+        derived.key.fill(0)
         _kind.value = kind
         return true
     }
@@ -93,16 +157,18 @@ class AppLock(
     /** Locks with whatever unlocks the phone from now on. */
     @Synchronized
     fun setSystem() {
+        val master = master ?: return
         settings.write(mapOf(KEY_KIND to LockKind.SYSTEM.name, KEY_SALT to null, KEY_VERIFIER to null,
-            KEY_FAILURES to null, KEY_RETRY_AT to null))
+            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null))
         _kind.value = LockKind.SYSTEM
     }
 
     /** No lock any more. */
     @Synchronized
     fun clear() {
+        val master = master ?: return
         settings.write(mapOf(KEY_KIND to null, KEY_SALT to null, KEY_VERIFIER to null,
-            KEY_FAILURES to null, KEY_RETRY_AT to null))
+            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null))
         _kind.value = LockKind.NONE
         _locked.value = false
     }
@@ -129,8 +195,14 @@ class AppLock(
         waitMs().let { if (it > 0) return Attempt.TooSoon(it) }
         val salt = settings.read(KEY_SALT)?.let(::decode)
         val expected = settings.read(KEY_VERIFIER)?.let(::decode)
-        if (salt != null && expected != null && MessageDigest.isEqual(verifier(secret, salt), expected)) {
+        val derived = salt?.let { derive(secret, it) }
+        if (derived != null && expected != null && MessageDigest.isEqual(derived.verifier, expected)) {
             settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null))
+            if (master == null) {
+                master = readMaster(derived.key) ?: newMaster(derived.key)
+                _unsealed.value = true
+            }
+            derived.key.fill(0)
             _locked.value = false
             return Attempt.Opened
         }
@@ -168,7 +240,19 @@ class AppLock(
         graceUntil = 0L
     }
 
-    private fun verifier(secret: String, salt: ByteArray): ByteArray {
+    /** What a PIN or password gives: [verifier] tells whether it is the right one, [key] opens the master key. */
+    private class Derived(val verifier: ByteArray, val key: ByteArray)
+
+    private fun derive(secret: String, salt: ByteArray): Derived {
+        val bound = bound(secret, salt)
+        // Two unrelated values: the verifier is stored, and must say nothing about the key.
+        return Derived(hmac(bound, "MessagesApp lock: check"), hmac(bound, "MessagesApp lock: key")).also { bound.fill(0) }
+    }
+
+    private fun hmac(key: ByteArray, purpose: String): ByteArray =
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(purpose.toByteArray())
+
+    private fun bound(secret: String, salt: ByteArray): ByteArray {
         val parameters = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
             .withVersion(Argon2Parameters.ARGON2_VERSION_13)
             .withSalt(salt)
@@ -200,6 +284,9 @@ class AppLock(
         private const val KEY_KIND = "lock_kind"
         private const val KEY_SALT = "lock_salt"
         private const val KEY_VERIFIER = "lock_verifier"
+        private const val KEY_MASTER = "lock_master"
+        private const val MASTER_BYTES = 32
+        private const val NONCE_BYTES = 12
         private const val KEY_FAILURES = "lock_failures"
         private const val KEY_RETRY_AT = "lock_retry_at"
 

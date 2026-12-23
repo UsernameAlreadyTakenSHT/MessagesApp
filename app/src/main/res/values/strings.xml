@@ -90,6 +90,8 @@
     <string name="notifications_hidden_help">Says that a message arrived, not from whom nor what it says.</string>
     <string name="notifications_off">No notifications</string>
     <string name="notifications_off_help">Messages wait in the app.</string>
+    <string name="running_locked_title">MessagesApp is locked</string>
+    <string name="running_locked_text">Open it and unlock to receive messages</string>
     <string name="running_text">Staying reachable for your contacts</string>
 
     <string name="profiles_other">Other profiles</string>
@@ -147,6 +149,7 @@
     <string name="lock_pin_rule">At least %1$d digits</string>
     <string name="lock_password_rule">At least %1$d characters</string>
     <string name="lock_again">Once more</string>
+    <string name="lock_strict">What the app keeps is encrypted with it. Each time the app or the phone restarts, no message arrives until you unlock once. A short PIN is quick to guess for someone who gets hold of the phone unlocked: a long password protects far better.</string>
     <string name="lock_no_recovery">There is no way to recover it. If you forget it, the only way back in is to erase the app\'s data.</string>
     <string name="lock_title">MessagesApp is locked</string>
     <string name="lock_unlock">Unlock</string>

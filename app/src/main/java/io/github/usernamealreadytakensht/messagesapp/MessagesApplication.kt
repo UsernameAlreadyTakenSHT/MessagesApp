@@ -188,7 +188,7 @@ class MessagesApplication : Application() {
     /** The phone was just turned on: go on the air behind the notification, if asked to. */
     fun onBoot() {
         if (!_startAtBoot.value || !_hasProfile.value) return
-        note("Started with the phone")
+        note(if (lock.unsealed.value) "Started with the phone" else "Started with the phone, waiting to be unlocked")
         NodeService.start(this)
         startTransports()
     }
@@ -239,12 +239,17 @@ class MessagesApplication : Application() {
                 }
             },
             bind = { data -> StorageKey.bind(LOCK_KEY_ALIAS, data) },
+            protect = { data -> StorageKey.wrap(MASTER_KEY_ALIAS, data) },
+            reveal = { data -> StorageKey.unwrap(MASTER_KEY_ALIAS, data) },
         )
     }
 
     /** Encrypts what this profile keeps on the device: its conversations and what follows. */
     private val storage: MessageCipher by lazy {
-        val key = StorageKey.forMessages(prefs, KEY_STORAGE_KEY, storageKeyAlias(activeProfile))
+        // Nothing that reads or writes what is stored runs before the lock gave the key.
+        val master = checkNotNull(lock.masterKey()) { "Nothing stored can be read before the app is unlocked" }
+        val key = StorageKey.forMessages(prefs, KEY_STORAGE_KEY, storageKeyAlias(activeProfile), master)
+        master.fill(0)
         MessageCipher(key).also { key.fill(0) }
     }
 
@@ -279,9 +284,19 @@ class MessagesApplication : Application() {
         if (now) edit.commit() else edit.apply()
     }
 
-    /** The screens were just opened: what is on them now counts as seen. */
+    /**
+     * The screens were just opened: what is on them now counts as seen. With a PIN or password
+     * this is also when what the app stores can be read at last, and so when it can go on the
+     * air if it was started before.
+     */
     fun onUnlocked() {
-        if (_hasProfile.value) markRead()
+        if (!_hasProfile.value) return
+        markRead()
+        if (isVisible) {
+            NodeService.clearMessages(this)
+            NodeService.start(this)
+        }
+        startTransports()
     }
 
     /** How many of each peer's messages the user has seen, by peer id. */
@@ -473,9 +488,10 @@ class MessagesApplication : Application() {
     /** The app is on screen: start everything, and arrange to go on once it no longer is. */
     fun onForeground() {
         isVisible = true
-        if (_hasProfile.value) markRead()
         applyStartAtBoot()
-        if (!_hasProfile.value) return
+        // Locked with a PIN or password and not opened yet: [onUnlocked] takes over from here.
+        if (!_hasProfile.value || !lock.unsealed.value) return
+        markRead()
         NodeService.clearMessages(this)
         NodeService.start(this)
         startTransports()
@@ -483,7 +499,7 @@ class MessagesApplication : Application() {
 
     /** Starts every transport that is allowed to run. Safe to call again. */
     fun startTransports() {
-        if (!_hasProfile.value) return
+        if (!_hasProfile.value || !lock.unsealed.value) return
         scope.launch(Dispatchers.IO) {
             gate.withLock {
                 if (!_nearby.value) {
@@ -723,6 +739,7 @@ class MessagesApplication : Application() {
         /** Such values are filled up to a multiple of this: how many contacts there are only shows roughly. */
         const val SEALED_BLOCK_BYTES = 1024
         const val LOCK_KEY_ALIAS = "app_lock"
+        const val MASTER_KEY_ALIAS = "master"
         const val KEY_MESSAGE_NOTIFICATIONS = "message_notifications"
         const val MAX_NAME_LENGTH = 40
         const val JOURNAL_SIZE = 300

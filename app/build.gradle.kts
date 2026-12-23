@@ -1,6 +1,20 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+// Release signing, kept out of the repository: the properties file named by
+// MESSAGESAPP_KEYSTORE_PROPERTIES, else ~/.messagesapp/keystore.properties. Its storeFile is
+// relative to that file. Without one, the release build stays unsigned.
+val keystorePropsFile = listOfNotNull(
+    System.getenv("MESSAGESAPP_KEYSTORE_PROPERTIES")?.let(::File),
+    File(System.getProperty("user.home"), ".messagesapp/keystore.properties"),
+).firstOrNull { it.isFile }
+val keystoreProps = Properties().apply {
+    keystorePropsFile?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -15,6 +29,32 @@ android {
         targetSdk = 37
         versionCode = 9
         versionName = "0.1.8"
+    }
+
+    signingConfigs {
+        if (keystoreProps.isNotEmpty()) {
+            create("release") {
+                storeFile = keystorePropsFile!!.parentFile.resolve(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // What is given out: not debuggable, so that plugging the phone into a computer
+            // does not open the app's files, and signed with a key of its own. The code is
+            // left as it is, neither shrunk nor renamed.
+            if (keystoreProps.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
+            vcsInfo.include = false
+        }
+    }
+    // No Google-encrypted list of dependencies in the APK: nobody else can read it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     compileOptions {

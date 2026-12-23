@@ -116,7 +116,9 @@ fun LockScreen(
                 }
             }
             val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocus() }
+            // At first, and again after each attempt: the field is off while one is checked,
+            // which takes the cursor away from it.
+            LaunchedEffect(checking) { if (!checking) focus.requestFocus() }
             OutlinedTextField(
                 value = secret,
                 onValueChange = { typed ->
@@ -238,6 +240,12 @@ fun LockSection(current: LockKind, systemAvailable: Boolean, onChoose: (LockKind
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = keyboard.copy(imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            stringResource(R.string.lock_strict),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
         )
         Text(
             stringResource(R.string.lock_no_recovery),
