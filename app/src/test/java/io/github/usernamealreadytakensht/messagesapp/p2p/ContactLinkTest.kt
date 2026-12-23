@@ -15,6 +15,15 @@ class ContactLinkTest {
     }
 
     @Test
+    fun `a link carries the onion address, and drops one that is not an address`() {
+        val onion = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx"
+        val link = ContactLink(id, "Bob", onion)
+        assertEquals(link, ContactLink.parse(link.toString()))
+        assertEquals(ContactLink(id, onion = onion), ContactLink.parse("messagesapp:$id?o=${onion.uppercase()}"))
+        assertEquals(ContactLink(id, "Bob"), ContactLink.parse("messagesapp:$id?n=Bob&o=example.com"))
+    }
+
+    @Test
     fun `an id typed by hand is accepted with spaces and capitals`() {
         val typed = "  " + id.uppercase().chunked(4).joinToString(" ") + "\n"
         assertEquals(ContactLink(id), ContactLink.parse(typed))

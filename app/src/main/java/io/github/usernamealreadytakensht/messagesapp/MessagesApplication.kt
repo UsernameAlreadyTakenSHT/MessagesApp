@@ -15,6 +15,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import io.github.usernamealreadytakensht.messagesapp.p2p.lan.LanDiscovery
 import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +39,7 @@ import java.security.spec.ECGenParameterSpec
 
 /**
  * Owns the profile and the network side of the app, which live as long as the process, not as
- * a screen: the identity key, the node, and the three transports that feed it.
+ * a screen: the identity key, the node, and the transports that feed it.
  */
 class MessagesApplication : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -52,7 +53,7 @@ class MessagesApplication : Application() {
             scope.launch {
                 node.peers
                     .map { peers ->
-                        peers.values.filter { it.isContact }.map { SavedContact(it.id, it.name, it.isVerified) }
+                        peers.values.filter { it.isContact }.map { SavedContact(it.id, it.name, it.isVerified, it.onion) }
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
@@ -62,6 +63,7 @@ class MessagesApplication : Application() {
 
     private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
+    private val tor: TorTransport by lazy { TorTransport(this, node, scope) }
     private var relay: RelayClient? = null
     private var relayWatcher: Job? = null
 
@@ -84,6 +86,10 @@ class MessagesApplication : Application() {
     val port: StateFlow<Int?> = _port.asStateFlow()
 
     val bluetoothStatus: StateFlow<BluetoothTransport.Status> get() = bluetooth.status
+    val torStatus: StateFlow<TorTransport.Status> get() = tor.status
+
+    /** Where this device can be reached through Tor, or null while it cannot. */
+    val onion: StateFlow<String?> get() = node.onion
 
     private val _relayAddress by lazy { MutableStateFlow(prefs.getString(KEY_RELAY, "").orEmpty()) }
 
@@ -130,6 +136,8 @@ class MessagesApplication : Application() {
                     }
                 }
                 bluetooth.start()
+                tor.start()
+                tor.onForeground()
                 if (relay == null) connectRelay()
             }
         }
@@ -217,7 +225,12 @@ class MessagesApplication : Application() {
                 val contact = contacts.getJSONObject(i)
                 val id = contact.getString("id")
                 if (Keys.isValidId(id)) {
-                    node.addContact(id, contact.optString("name").ifBlank { null }, contact.optBoolean("verified"))
+                    node.addContact(
+                        id,
+                        contact.optString("name").ifBlank { null },
+                        contact.optBoolean("verified"),
+                        contact.optString("onion").ifBlank { null },
+                    )
                 }
             }
         } catch (e: JSONException) {
@@ -228,12 +241,15 @@ class MessagesApplication : Application() {
     private fun saveContacts(contacts: List<SavedContact>) {
         val json = JSONArray()
         for (contact in contacts) {
-            json.put(JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified))
+            json.put(
+                JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
+                    .put("onion", contact.onion.orEmpty())
+            )
         }
         prefs.edit().putString(KEY_CONTACTS, json.toString()).apply()
     }
 
-    private data class SavedContact(val id: String, val name: String, val verified: Boolean)
+    private data class SavedContact(val id: String, val name: String, val verified: Boolean, val onion: String?)
 
     private companion object {
         const val TAG = "MessagesApplication"

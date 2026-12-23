@@ -28,13 +28,15 @@
     <string name="contact_remove_confirm">Supprimer</string>
     <string name="contact_details">Voir le contact</string>
     <string name="profile_relay">Serveur relais (hôte:port)</string>
-    <string name="profile_relay_help">Pour joindre vos contacts par Internet. Laissez vide pour ne pas l\'utiliser.</string>
+    <string name="profile_relay_help">Facultatif : Tor suffit pour joindre vos contacts par Internet. Laissez vide pour ne pas l\'utiliser.</string>
     <string name="copy">Copier</string>
     <string name="save">Enregistrer</string>
 
     <string name="transport_lan">Wi-Fi</string>
     <string name="transport_bluetooth">Bluetooth</string>
-    <string name="transport_internet">Internet</string>
+    <string name="transport_tor">Tor</string>
+    <string name="transport_tor_starting">Tor · démarrage…</string>
+    <string name="transport_internet">Relais</string>
 
     <string name="searching_title">Recherche d\'appareils…</string>
     <string name="searching_body">Ouvrez l\'app sur un autre téléphone, sur le même Wi-Fi ou à portée de Bluetooth : il apparaîtra ici.</string>
@@ -44,7 +46,8 @@
     <string name="state_connected">Connecté · %1$s</string>
     <string name="state_connecting">Connexion…</string>
     <string name="state_available">À portée · %1$s</string>
-    <string name="state_internet">Joignable par Internet</string>
+    <string name="state_tor">Joignable par Tor</string>
+    <string name="state_internet">Joignable par le relais</string>
     <string name="state_offline">Hors de portée</string>
 
     <string name="add">Ajouter</string>

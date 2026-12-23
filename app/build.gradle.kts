@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "io.github.usernamealreadytakensht.messagesapp"
     compileSdk {
-        version = release(37) { minorApiLevel = 1 }
+        version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
@@ -39,6 +39,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     // QR codes: drawing the profile's, scanning a contact's.
     implementation(libs.zxing.embedded)
+    // Tor, to reach contacts across the Internet without a server of our own.
+    implementation(libs.tor.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

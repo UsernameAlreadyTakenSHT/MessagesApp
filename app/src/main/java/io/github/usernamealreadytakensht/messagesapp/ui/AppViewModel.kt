@@ -11,6 +11,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.ContactLink
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val port: StateFlow<Int?> = app.port
     val bluetooth: StateFlow<BluetoothTransport.Status> = app.bluetoothStatus
+    val tor: StateFlow<TorTransport.Status> = app.torStatus
+
+    /** This device's onion address, which goes in its QR code once Tor is ready. */
+    val onion: StateFlow<String?> = app.onion
     val relayAddress: StateFlow<String> = app.relayAddress
     val relayOnline: StateFlow<Boolean> = app.relayOnline
 
@@ -62,7 +67,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setRelay(address: String) = app.setRelay(address)
 
     /** What to put in this profile's QR code, or to send to someone. */
-    fun contactLink(): String = ContactLink(selfId, name.value).toString()
+    fun contactLink(): String = ContactLink(selfId, name.value, onion.value).toString()
 
     /**
      * Adds the person behind a scanned code, a pasted link or a typed id as a verified contact,
@@ -71,7 +76,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun addContact(scannedOrTyped: String): AddResult {
         val link = ContactLink.parse(scannedOrTyped) ?: return AddResult.INVALID
         if (link.id == selfId) return AddResult.SELF
-        node.addContact(link.id, link.name, verified = true)
+        node.addContact(link.id, link.name, verified = true, onion = link.onion)
         openChat(link.id)
         return AddResult.ADDED
     }

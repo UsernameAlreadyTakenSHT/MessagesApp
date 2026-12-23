@@ -57,6 +57,7 @@ import java.util.Date
 @Composable
 fun ChatScreen(
     peer: PeerInfo,
+    torOn: Boolean,
     relayOnline: Boolean,
     messages: List<ChatMessage>,
     onSend: (String) -> Unit,
@@ -88,7 +89,7 @@ fun ChatScreen(
                         Column {
                             PeerName(peer, MaterialTheme.typography.titleMedium)
                             Text(
-                                stateLabel(peer, relayOnline),
+                                stateLabel(peer, torOn, relayOnline),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

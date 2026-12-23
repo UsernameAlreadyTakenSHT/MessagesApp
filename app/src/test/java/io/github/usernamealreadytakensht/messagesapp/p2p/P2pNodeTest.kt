@@ -25,6 +25,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
 
 /** Real nodes talking over loopback TCP, directly or through a real relay server. */
 class P2pNodeTest {
@@ -220,6 +222,106 @@ class P2pNodeTest {
         alice.onPeerDiscovered(bob.id, "Bob", routeTo(bob))
         delay(300)
         assertEquals(LinkState.DISCONNECTED, alice.peers.value[bob.id]?.state)
+    }
+
+    /**
+     * Stands in for Tor: a SOCKS5 proxy that connects each host name it is asked for to the
+     * local port given for it, and refuses the others.
+     */
+    private fun fakeTor(hosts: Map<String, Int>): Int {
+        val server = ServerSocket(0)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.invokeOnCompletion { server.close() }
+        thread(isDaemon = true) {
+            while (true) {
+                val client = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return@thread
+                }
+                thread(isDaemon = true) {
+                    try {
+                        val input = DataInputStream(client.getInputStream())
+                        val output = client.getOutputStream()
+                        input.readUnsignedByte()
+                        input.skipBytes(input.readUnsignedByte())
+                        output.write(byteArrayOf(5, 0))
+                        input.skipBytes(4)
+                        val host = String(ByteArray(input.readUnsignedByte()).also(input::readFully))
+                        val port = input.readUnsignedShort()
+                        val target = hosts[host].takeIf { port == Onion.PORT }
+                        if (target == null) {
+                            output.write(byteArrayOf(5, 4, 0, 1, 0, 0, 0, 0, 0, 0))
+                            client.close()
+                            return@thread
+                        }
+                        val upstream = Socket("127.0.0.1", target)
+                        output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                        thread(isDaemon = true) {
+                            runCatching { upstream.getInputStream().copyTo(output) }
+                            client.close()
+                        }
+                        runCatching { input.copyTo(upstream.getOutputStream()) }
+                        upstream.close()
+                    } catch (_: IOException) {
+                        client.close()
+                    }
+                }
+            }
+        }
+        return server.localPort
+    }
+
+    private val bobOnion = "b".repeat(56)
+
+    @Test
+    fun `a contact out of reach is dialed at its onion address`(): Unit = runBlocking {
+        val proxy = fakeTor(mapOf("$bobOnion.onion" to bob.start()))
+        alice.routeByOnion = { SocksRoute(proxy, "$it.onion", Onion.PORT) }
+        alice.addContact(bob.id, "Bob", verified = true, onion = bobOnion)
+
+        alice.sendText(bob.id, "par Tor")
+
+        bob.awaitMessage(alice.id) { it.text == "par Tor" }
+        alice.awaitMessage(bob.id) { it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(Transport.TOR, alice.awaitState(bob.id, LinkState.CONNECTED).linkedVia)
+    }
+
+    @Test
+    fun `an onion address that leads nowhere fails the message, and one that leads to someone else too`(): Unit =
+        runBlocking {
+            val carol = node("Carol")
+            try {
+                val proxy = fakeTor(mapOf("${"c".repeat(56)}.onion" to carol.start()))
+                alice.routeByOnion = { SocksRoute(proxy, "$it.onion", Onion.PORT) }
+
+                alice.addContact(bob.id, "Bob", verified = true, onion = bobOnion)
+                alice.sendText(bob.id, "personne")
+                assertEquals(ChatMessage.Status.FAILED, alice.messages.value[bob.id]!!.single().status)
+
+                // Carol answers at the address given for Bob: she proves she is Carol, not Bob.
+                alice.addContact(bob.id, onion = "c".repeat(56))
+                alice.sendText(bob.id, "pas pour Carol")
+                assertTrue(alice.messages.value[bob.id]!!.all { it.status == ChatMessage.Status.FAILED })
+                assertTrue(carol.messages.value[alice.id].isNullOrEmpty())
+            } finally {
+                carol.stop()
+            }
+        }
+
+    @Test
+    fun `peers tell each other their onion address, when linked and when it changes`(): Unit = runBlocking {
+        alice.announceOnion("a".repeat(56))
+        alice.connect(routeTo(bob))
+        withTimeout(5_000) { bob.peers.first { it[alice.id]?.onion == "a".repeat(56) } }
+
+        bob.announceOnion(bobOnion)
+        withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == bobOnion } }
+
+        // Nonsense is not kept.
+        alice.announceOnion("pas une adresse")
+        bob.announceOnion("b".repeat(55) + "c")
+        withTimeout(5_000) { alice.peers.first { it[bob.id]?.onion == "b".repeat(55) + "c" } }
+        assertEquals("a".repeat(56), bob.peers.value[alice.id]?.onion)
     }
 
     @Test

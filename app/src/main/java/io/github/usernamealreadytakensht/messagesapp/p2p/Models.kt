@@ -7,7 +7,12 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 data class Identity(val id: String, val name: String)
 
 /** The ways two devices can be linked, in order of preference. */
-enum class Transport { LAN, BLUETOOTH, INTERNET }
+enum class Transport {
+    LAN, BLUETOOTH, TOR, INTERNET;
+
+    /** Whether this transport only reaches devices nearby, which discovery has to see first. */
+    val isLocal: Boolean get() = this == LAN || this == BLUETOOTH
+}
 
 enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
 
@@ -20,6 +25,8 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *   when out of reach.
  * @property isVerified the user got this id from the person, not just from the network: the
  *   name shown really is theirs.
+ * @property onion where it says it can be reached through Tor, without the `.onion` suffix. Only
+ *   a hint on where to dial: the handshake still decides who answered.
  */
 data class PeerInfo(
     val id: String,
@@ -29,6 +36,7 @@ data class PeerInfo(
     val linkedVia: Transport? = null,
     val isContact: Boolean = false,
     val isVerified: Boolean = false,
+    val onion: String? = null,
 )
 
 data class ChatMessage(

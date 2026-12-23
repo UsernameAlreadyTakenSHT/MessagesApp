@@ -22,6 +22,9 @@ sealed interface Frame {
     /** The peer received the message [msgId]. */
     data class Ack(val msgId: String) : Frame
 
+    /** Where the sender can be reached through Tor from now on, or null for nowhere. */
+    data class Address(val onion: String?) : Frame
+
     data object Ping : Frame
 
     data object Pong : Frame
@@ -52,6 +55,7 @@ object Wire {
                 .put("ts", frame.timestamp)
 
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
+            is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
             is Frame.Unknown -> json.put("t", frame.type)
@@ -71,6 +75,7 @@ object Wire {
                 "auth" -> Frame.Auth(json.getString("sig"))
                 "text" -> Frame.Text(json.getString("id"), json.getString("text"), json.getLong("ts"))
                 "ack" -> Frame.Ack(json.getString("id"))
+                "addr" -> Frame.Address(json.optString("onion").ifEmpty { null })
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong
                 else -> Frame.Unknown(type)

@@ -44,6 +44,15 @@ class P2pNode(
     @Volatile
     var name: String = name
 
+    /** Turns a peer's onion address into a route through Tor, once Tor is ready. */
+    @Volatile
+    var routeByOnion: ((onion: String) -> Route?)? = null
+
+    private val _onion = MutableStateFlow<String?>(null)
+
+    /** Where this device can be reached through Tor, or null while it cannot. */
+    val onion: StateFlow<String?> = _onion.asStateFlow()
+
     /** A route of last resort to a peer that no discovery sees, or null if there is none. */
     @Volatile
     var routeAnywhere: ((peerId: String) -> Route?)? = null
@@ -139,6 +148,17 @@ class P2pNode(
         scope.launch { connectTo(id) }
     }
 
+    /** Records this device's own onion address and tells every connected peer about it. */
+    suspend fun announceOnion(onion: String?) {
+        _onion.value = onion
+        for (link in lock.withLock { links.values.toList() }) {
+            try {
+                link.send(Frame.Address(onion))
+            } catch (_: IOException) {
+            }
+        }
+    }
+
     /** Records that the peer [id] can no longer be reached through [transport]. */
     fun onPeerLost(id: String, transport: Transport) {
         _peers.update { peers ->
@@ -155,15 +175,35 @@ class P2pNode(
      * under the start of its id until it connects and tells its own.
      *
      * @param verified the id came from the person (typed in, scanned), see [PeerInfo.isVerified].
+     * @param onion where the person can be reached through Tor, if they said so.
      */
-    fun addContact(id: String, name: String? = null, verified: Boolean = false) {
+    fun addContact(id: String, name: String? = null, verified: Boolean = false, onion: String? = null) {
         if (id == this.id) return
+        val address = onion?.takeIf(Onion::isValid)
         _peers.update { peers ->
             val known = peers[id]
-            peers + (id to (known?.copy(isContact = true, isVerified = known.isVerified || verified)
-                ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified)))
+            peers + (id to (known?.copy(
+                isContact = true,
+                isVerified = known.isVerified || verified,
+                onion = address ?: known.onion,
+            ) ?: PeerInfo(id, name ?: id.take(8), isContact = true, isVerified = verified, onion = address)))
         }
     }
+
+    /**
+     * Tries to link to every contact that is not connected, or with [onlyWithUnsent] only to
+     * those a message is waiting for. For transports that reach a peer without seeing it first.
+     */
+    fun dialContacts(onlyWithUnsent: Boolean = false) {
+        for (peer in _peers.value.values) {
+            if (!peer.isContact || peer.state != LinkState.DISCONNECTED) continue
+            if (onlyWithUnsent && !hasUnsent(peer.id)) continue
+            scope.launch { connectTo(peer.id) }
+        }
+    }
+
+    private fun hasUnsent(peerId: String) =
+        _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED }
 
     /** Records whether the user vouches for the peer [id], see [PeerInfo.isVerified]. */
     fun setVerified(id: String, verified: Boolean) {
@@ -232,7 +272,7 @@ class P2pNode(
             if (underway != null) return@withLock emptyList()
             val peer = _peers.value[peerId] ?: return false
             val routes = peer.routes.values.sortedBy { it.transport } +
-                listOfNotNull(routeAnywhere?.invoke(peerId))
+                listOfNotNull(peer.onion?.let { routeByOnion?.invoke(it) }, routeAnywhere?.invoke(peerId))
             if (routes.isEmpty()) return false
             connecting[peerId] = attempt
             setState(peerId, LinkState.CONNECTING)
@@ -369,7 +409,7 @@ class P2pNode(
                 val known = peers[peerId]
                 var routes = known?.routes.orEmpty()
                 // A route the user typed by hand is worth remembering; discovery knows better.
-                if (dialed != null && dialed.transport != Transport.INTERNET && dialed.transport !in routes) {
+                if (dialed != null && dialed.transport.isLocal && dialed.transport !in routes) {
                     routes = routes + (dialed.transport to dialed)
                 }
                 peers + (peerId to (known ?: PeerInfo(peerId, link.remote.name)).copy(
@@ -389,7 +429,15 @@ class P2pNode(
         }
         scope.launch(Dispatchers.IO) { readLoop(link) }
         scope.launch { pingLoop(link) }
-        scope.launch { resendFailed(link) }
+        scope.launch {
+            _onion.value?.let { onion ->
+                try {
+                    link.send(Frame.Address(onion))
+                } catch (_: IOException) {
+                }
+            }
+            resendFailed(link)
+        }
     }
 
     private suspend fun readLoop(link: PeerLink) {
@@ -403,6 +451,7 @@ class P2pNode(
                     }
 
                     is Frame.Ack -> advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                    is Frame.Address -> setOnion(peerId, frame.onion)
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
                 }
@@ -477,6 +526,14 @@ class P2pNode(
         }
     }
 
+    private fun setOnion(peerId: String, onion: String?) {
+        if (onion != null && !Onion.isValid(onion)) return
+        _peers.update { peers ->
+            val known = peers[peerId] ?: return@update peers
+            peers + (peerId to known.copy(onion = onion))
+        }
+    }
+
     private fun setState(peerId: String, state: LinkState) {
         _peers.update { peers ->
             val known = peers[peerId] ?: return@update peers
@@ -487,7 +544,7 @@ class P2pNode(
     companion object {
         /** The TCP port tried first, so that a manual connection has a predictable target. */
         const val DEFAULT_PORT = 47800
-        private const val HANDSHAKE_TIMEOUT_MS = 10_000L
+        private const val HANDSHAKE_TIMEOUT_MS = 20_000L
         private const val RACE_WINDOW_MS = 5_000L
         private const val AUTO_DIAL_INTERVAL_MS = 10_000L
     }

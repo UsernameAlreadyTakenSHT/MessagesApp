@@ -76,6 +76,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import kotlinx.coroutines.launch
 
 private enum class Dialog { NONE, ADD_BY_ID }
@@ -91,6 +92,9 @@ fun PeersScreen(
     val name by viewModel.name.collectAsState()
     val port by viewModel.port.collectAsState()
     val bluetooth by viewModel.bluetooth.collectAsState()
+    val tor by viewModel.tor.collectAsState()
+    // Read here so that the QR code is redrawn when the onion address arrives.
+    val onion by viewModel.onion.collectAsState()
     val relayAddress by viewModel.relayAddress.collectAsState()
     val relayOnline by viewModel.relayOnline.collectAsState()
 
@@ -187,7 +191,8 @@ fun PeersScreen(
             TransportRow(
                 lan = port != null,
                 bluetooth = bluetooth == BluetoothTransport.Status.ON,
-                internet = relayOnline,
+                tor = tor,
+                relay = relayOnline.takeIf { relayAddress.isNotEmpty() },
             )
             if (permissionMissing) PermissionCard(onGrantPermission)
 
@@ -200,7 +205,7 @@ fun PeersScreen(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
                     itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
-                        PeerRow(peer, index, peers.size, relayOnline, onClick = { viewModel.openChat(peer.id) })
+                        PeerRow(peer, index, peers.size, tor == TorTransport.Status.ON, relayOnline, onClick = { viewModel.openChat(peer.id) })
                     }
                 }
             }
@@ -212,7 +217,7 @@ fun PeersScreen(
             name = name,
             id = viewModel.selfId,
             relayAddress = relayAddress,
-            contactLink = viewModel.contactLink(),
+            contactLink = remember(name, onion) { viewModel.contactLink() },
             onSave = { newName, newRelay ->
                 viewModel.rename(newName)
                 viewModel.setRelay(newRelay)
@@ -236,7 +241,7 @@ fun PeersScreen(
 
 /** Which transports are up right now. */
 @Composable
-private fun TransportRow(lan: Boolean, bluetooth: Boolean, internet: Boolean) {
+private fun TransportRow(lan: Boolean, bluetooth: Boolean, tor: TorTransport.Status, relay: Boolean?) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -244,10 +249,15 @@ private fun TransportRow(lan: Boolean, bluetooth: Boolean, internet: Boolean) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Scrolls rather than wrap: with a large font the three do not fit side by side.
+        // Scrolls rather than wrap: with a large font they do not fit side by side.
         TransportPill(stringResource(R.string.transport_lan), lan)
         TransportPill(stringResource(R.string.transport_bluetooth), bluetooth)
-        TransportPill(stringResource(R.string.transport_internet), internet)
+        TransportPill(
+            stringResource(if (tor == TorTransport.Status.STARTING) R.string.transport_tor_starting else R.string.transport_tor),
+            tor == TorTransport.Status.ON,
+        )
+        // The relay is optional: it only shows for someone who set one up.
+        if (relay != null) TransportPill(stringResource(R.string.transport_internet), relay)
     }
 }
 
@@ -313,12 +323,12 @@ private fun Searching(modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PeerRow(peer: PeerInfo, index: Int, count: Int, relayOnline: Boolean, onClick: () -> Unit) {
+private fun PeerRow(peer: PeerInfo, index: Int, count: Int, torOn: Boolean, relayOnline: Boolean, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         leadingContent = { Avatar(peer.name, connected = peer.state == LinkState.CONNECTED) },
-        supportingContent = { Text(stateLabel(peer, relayOnline)) },
+        supportingContent = { Text(stateLabel(peer, torOn, relayOnline)) },
         trailingContent = {
             if (peer.state == LinkState.CONNECTING) LoadingIndicator(Modifier.size(32.dp))
         },
@@ -369,12 +379,13 @@ internal fun transportLabel(transport: Transport): String = stringResource(
     when (transport) {
         Transport.LAN -> R.string.transport_lan
         Transport.BLUETOOTH -> R.string.transport_bluetooth
+        Transport.TOR -> R.string.transport_tor
         Transport.INTERNET -> R.string.transport_internet
     }
 )
 
 @Composable
-internal fun stateLabel(peer: PeerInfo, relayOnline: Boolean): String {
+internal fun stateLabel(peer: PeerInfo, torOn: Boolean, relayOnline: Boolean): String {
     val linkedVia = peer.linkedVia
     return when {
         peer.state == LinkState.CONNECTED && linkedVia != null ->
@@ -386,6 +397,7 @@ internal fun stateLabel(peer: PeerInfo, relayOnline: Boolean): String {
             stringResource(R.string.state_available, transports.joinToString(", "))
         }
 
+        torOn && peer.onion != null -> stringResource(R.string.state_tor)
         relayOnline -> stringResource(R.string.state_internet)
         else -> stringResource(R.string.state_offline)
     }
