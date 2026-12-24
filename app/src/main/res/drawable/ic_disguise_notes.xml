@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A sheet with a few lines written on it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,31h30a4,4 0,0 1,4 4v38a4,4 0,0 1,-4 4h-30a4,4 0,0 1,-4 -4v-38a4,4 0,0 1,4 -4z" />
+    <path
+        android:pathData="M43,44h22M43,54h22M43,64h12"
+        android:strokeColor="#F9A825"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round" />
+</vector>

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.Disguise
 import io.github.usernamealreadytakensht.messagesapp.Unopened
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -102,6 +103,8 @@ fun OptionsScreen(
     lockKind: LockKind,
     systemLockAvailable: Boolean,
     onLock: (LockKind, String) -> Unit,
+    disguise: Disguise,
+    onDisguise: (Disguise) -> Unit,
     eraseUnopenedMs: Long,
     onEraseUnopened: (Long) -> Unit,
     autoLockMs: Long,
@@ -208,6 +211,20 @@ fun OptionsScreen(
                         enabled = false,
                         onChange = {},
                     )
+                    var pickingDisguise by remember { mutableStateOf(false) }
+                    SettingsRow(
+                        stringResource(R.string.disguise_title),
+                        summary = stringResource(disguise.label),
+                    ) { pickingDisguise = true }
+                    if (pickingDisguise) {
+                        ChoiceDialog(
+                            title = stringResource(R.string.disguise_title),
+                            options = Disguise.entries.map { it to stringResource(it.label) },
+                            selected = disguise,
+                            onSelect = onDisguise,
+                            onDismiss = { pickingDisguise = false },
+                        )
+                    }
                     var pickingUnopened by remember { mutableStateOf(false) }
                     val never = stringResource(R.string.timer_off)
                     SettingsRow(

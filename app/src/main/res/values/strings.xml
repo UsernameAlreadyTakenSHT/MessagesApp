@@ -216,7 +216,7 @@
 
     <string name="channel_running">Running in the background</string>
     <string name="channel_messages">Messages</string>
-    <string name="running_title">MessagesApp is running</string>
+    <string name="running_title">%1$s is running</string>
     <string name="new_message">New message</string>
 
     <string name="options">Options</string>
@@ -226,7 +226,6 @@
     <string name="options_notifications">Notifications</string>
     <string name="notifications_hidden_help">Says that a message arrived, not from whom nor what it says.</string>
     <string name="notifications_off_help">Messages wait in the app.</string>
-    <string name="running_locked_title">MessagesApp is locked</string>
     <string name="running_locked_text">Open it and unlock to receive messages</string>
     <string name="running_text">Staying reachable for your contacts</string>
 
@@ -325,13 +324,21 @@
     <string name="lock_again">Once more</string>
     <string name="lock_strict">What the app keeps is encrypted with it. Each time the app or the phone restarts, no message arrives until you unlock once. A short PIN is quick to guess for someone who gets hold of the phone unlocked: a long password protects far better.</string>
     <string name="lock_no_recovery">There is no way to recover it. If you forget it, the only way back in is to erase the app\'s data.</string>
-    <string name="lock_title">MessagesApp is locked</string>
+    <string name="lock_title">%1$s is locked</string>
     <string name="lock_unlock">Unlock</string>
     <string name="lock_wrong_pin">Wrong PIN</string>
     <string name="lock_wrong_password">Wrong password</string>
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
     <string name="erase_unopened_title">Erase everything if unopened for</string>
+    <string name="disguise_title">App icon and name</string>
+    <string name="disguise_calculator">Calculator</string>
+    <string name="disguise_notes">Notes</string>
+    <string name="disguise_weather">Weather</string>
+    <string name="channel_plain_running">Background</string>
+    <string name="channel_plain_messages">Alerts</string>
+    <string name="running_plain_text">Tap to open</string>
+    <string name="new_plain">New notification</string>
     <string name="veil_title">Tap to reveal</string>
     <string name="veil_help">Received messages stay hidden until tapped.</string>
     <string name="veil_on">On</string>
