@@ -123,7 +123,7 @@ fun PeersScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(LocalAppName.current, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold)
                         Text(
                             name,
                             style = MaterialTheme.typography.bodyMedium,

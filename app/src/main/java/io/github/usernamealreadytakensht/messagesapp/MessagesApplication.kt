@@ -267,7 +267,7 @@ class MessagesApplication : Application() {
         // Still open after starting again, for who was in.
         if (!lock.locked.value) handOver(lock.handOver())
         stopService(Intent(this, NodeService::class.java))
-        startActivity(Intent.makeRestartActivityTask(_disguise.value.component(this)))
+        startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
         Runtime.getRuntime().exit(0)
     }
 
@@ -303,7 +303,7 @@ class MessagesApplication : Application() {
     @Volatile
     private var recorded = false
 
-    /** Whether the app keeps itself out of what captures the screen, as [AppActivity] sets it. */
+    /** Whether the app keeps itself out of what captures the screen, as [MainActivity] sets it. */
     private val screenProtected get() = _screenSecurity.value || lock.kind.value != LockKind.NONE
 
     /** Android says a picture of the screen was taken while the app was on it. */
@@ -454,7 +454,6 @@ class MessagesApplication : Application() {
         super.onCreate()
         // Before anything is shown or started: left unopened for too long, nothing is left.
         if (eraseIfUnopened()) return
-        wearDisguise()
         // A profile that stops being hidden, with the lock it stood on, is in the list again.
         scope.launch { lock.doors.drop(1).collect { _otherProfiles.value = readOtherProfiles() } }
         scope.launch {
@@ -463,53 +462,6 @@ class MessagesApplication : Application() {
                 // Left open on screen, it is being opened all along.
                 if (isVisible && !lock.locked.value) opened()
                 eraseIfUnopened()
-            }
-        }
-    }
-
-    private val _disguise by lazy { MutableStateFlow(Disguise.named(appPrefs.getString(KEY_DISGUISE, null))) }
-
-    /** What the app passes for on this phone, see [Disguise]. For every profile alike. */
-    val disguise: StateFlow<Disguise> get() = _disguise.asStateFlow()
-
-    /**
-     * Changes [disguise]. What is on screen starts again from the new icon: Android closes
-     * whatever was opened from one that is no longer there.
-     */
-    fun setDisguise(disguise: Disguise) {
-        if (disguise == _disguise.value) return
-        appPrefs.edit().putString(KEY_DISGUISE, disguise.name).commit()
-        _disguise.value = disguise
-        try {
-            packageManager.setComponentEnabledSetting(
-                disguise.component(this), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP,
-            )
-            lock.expectReturn()
-            startActivity(Intent.makeRestartActivityTask(disguise.component(this)))
-        } catch (e: RuntimeException) {
-            Log.w(TAG, "Cannot open the app from its new icon", e)
-        }
-        wearDisguise()
-    }
-
-    /** Has the phone show the icon that was chosen, and that one alone. */
-    private fun wearDisguise() {
-        val chosen = _disguise.value
-        // The one to show first: at no time is there none.
-        for (each in listOf(chosen) + Disguise.entries.filter { it != chosen }) {
-            try {
-                val component = each.component(this)
-                val state = packageManager.getComponentEnabledSetting(component)
-                val shown = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                    (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && each == Disguise.NONE)
-                if (shown == (each == chosen)) continue
-                packageManager.setComponentEnabledSetting(
-                    component,
-                    if (each == chosen) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP,
-                )
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "Cannot change the app's icon", e)
             }
         }
     }
@@ -1165,7 +1117,6 @@ class MessagesApplication : Application() {
         const val KEY_START_AT_BOOT = "start_at_boot"
         const val KEY_SCREEN_SECURITY = "screen_security"
         const val KEY_VEIL = "veil"
-        const val KEY_DISGUISE = "disguise"
         const val KEY_BRIDGES = "bridges"
         const val KEY_BRIDGE_LINES = "bridge_lines"
         const val KEY_BRIDGES_TRYING = "bridges_trying"

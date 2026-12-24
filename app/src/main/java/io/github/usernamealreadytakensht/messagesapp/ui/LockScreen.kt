@@ -1,6 +1,5 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
-import io.github.usernamealreadytakensht.messagesapp.Disguise
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.material3.AlertDialog
@@ -87,7 +86,7 @@ fun LockScreen(
                 modifier = Modifier.size(48.dp),
                 tint = MaterialTheme.colorScheme.primary,
             )
-            Text(stringResource(R.string.lock_title, LocalAppName.current), style = MaterialTheme.typography.headlineSmall)
+            Text(stringResource(R.string.lock_title), style = MaterialTheme.typography.headlineSmall)
 
             if (kind == LockKind.SYSTEM) {
                 // Asked once on arrival; the button is for who dismissed the question.
@@ -472,6 +471,3 @@ internal fun CodeDialog(
         },
     )
 }
-
-/** The name the app goes by on this phone: its own, or the one it passes for, see [Disguise]. */
-internal val LocalAppName = staticCompositionLocalOf { "MessagesApp" }

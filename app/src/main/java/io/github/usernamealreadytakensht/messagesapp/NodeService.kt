@@ -1,6 +1,5 @@
 package io.github.usernamealreadytakensht.messagesapp
 
-import kotlinx.coroutines.flow.drop
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -32,11 +31,18 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        nameChannels()
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL_RUNNING, getString(R.string.channel_running), NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) }
+        )
+        notifications.createNotificationChannel(
+            NotificationChannel(CHANNEL_MESSAGES, getString(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH)
+        )
         // Locked with a PIN or password and not opened since the app started: nothing it
         // stores can be read, so nothing can be received. The notification says so.
         val sealed = !app.lock.unsealed.value
-        val running = running(sealed)
+        val running = running(if (sealed) R.string.running_locked_title else R.string.running_title,
+            if (sealed) R.string.running_locked_text else R.string.running_text)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(RUNNING_ID, running, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
@@ -50,60 +56,22 @@ class NodeService : Service() {
             return
         }
         watching = app.scope.launch {
-            // Passing for something else, or no longer: said under that name from then on.
-            launch {
-                app.disguise.drop(1).collect {
-                    nameChannels()
-                    notifications.notify(RUNNING_ID, running(!app.lock.unsealed.value))
-                }
-            }
             if (sealed) {
                 app.lock.unsealed.first { it }
-                notifications.notify(RUNNING_ID, running(sealed = false))
+                notifications.notify(RUNNING_ID, running(R.string.running_title, R.string.running_text))
             }
             launch { announceRequests() }
             announceIncoming()
         }
     }
 
-    /** Whether the app passes for something else, which its notifications then say nothing against. */
-    private val plain get() = app.disguise.value != Disguise.NONE
-
-    private val smallIcon get() = if (plain) R.drawable.ic_notification_plain else R.drawable.ic_notification
-
-    /** Names the two sorts of notifications, as the phone's settings list them. A name can change; the rest stays. */
-    private fun nameChannels() {
-        notifications.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_RUNNING,
-                getString(if (plain) R.string.channel_plain_running else R.string.channel_running),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply { setShowBadge(false) }
-        )
-        notifications.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_MESSAGES,
-                getString(if (plain) R.string.channel_plain_messages else R.string.channel_messages),
-                NotificationManager.IMPORTANCE_HIGH,
-            )
-        )
-    }
-
-    private fun running(sealed: Boolean): Notification {
-        val name = getString(app.disguise.value.label)
-        val text = when {
-            plain -> R.string.running_plain_text
-            sealed -> R.string.running_locked_text
-            else -> R.string.running_text
-        }
-        return Notification.Builder(this, CHANNEL_RUNNING)
-            .setSmallIcon(smallIcon)
-            .setContentTitle(getString(if (sealed) R.string.lock_title else R.string.running_title, name))
-            .setContentText(getString(text))
-            .setContentIntent(openApp())
-            .setOngoing(true)
-            .build()
-    }
+    private fun running(title: Int, text: Int): Notification = Notification.Builder(this, CHANNEL_RUNNING)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(getString(title))
+        .setContentText(getString(text))
+        .setContentIntent(openApp())
+        .setOngoing(true)
+        .build()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // No intent: Android brought the service back after ending the process. Nothing runs yet.
@@ -151,9 +119,9 @@ class NodeService : Service() {
      */
     private fun announce(text: Int = R.string.new_message) {
         val notification = Notification.Builder(this, CHANNEL_MESSAGES)
-            .setSmallIcon(smallIcon)
-            .setContentTitle(getString(app.disguise.value.label))
-            .setContentText(getString(if (plain) R.string.new_plain else text))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(text))
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(openApp())
@@ -166,7 +134,7 @@ class NodeService : Service() {
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
         this,
         0,
-        Intent(this, AppActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 

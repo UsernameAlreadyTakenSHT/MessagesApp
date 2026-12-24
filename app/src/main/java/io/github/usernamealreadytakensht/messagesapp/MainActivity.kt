@@ -1,8 +1,5 @@
 package io.github.usernamealreadytakensht.messagesapp
 
-import android.app.ActivityManager
-import androidx.compose.ui.res.stringResource
-import io.github.usernamealreadytakensht.messagesapp.ui.LocalAppName
 import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 import io.github.usernamealreadytakensht.messagesapp.ui.LocalUsed
@@ -60,7 +57,7 @@ import io.github.usernamealreadytakensht.messagesapp.ui.OwnProfile
 import io.github.usernamealreadytakensht.messagesapp.ui.PeersScreen
 import io.github.usernamealreadytakensht.messagesapp.ui.WelcomeScreen
 
-class AppActivity : ComponentActivity() {
+class MainActivity : ComponentActivity() {
     private val app get() = application as MessagesApplication
 
     private var permissionMissing by mutableStateOf(false)
@@ -80,22 +77,6 @@ class AppActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Opened from its icon while already open under another: the one that is there will do.
-        if (!isTaskRoot && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            finish()
-            return
-        }
-        // In the list of recent apps, under the name and the icon it passes for.
-        app.disguise.value.let { disguise ->
-            @Suppress("DEPRECATION")
-            setTaskDescription(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ActivityManager.TaskDescription.Builder().setLabel(getString(disguise.label)).setIcon(disguise.icon).build()
-                } else {
-                    ActivityManager.TaskDescription(getString(disguise.label), disguise.icon)
-                }
-            )
-        }
         enableEdgeToEdge()
         permissionMissing = app.missingPermissions().isNotEmpty()
         // Someone who has no profile yet is asked once it is created, not before saying hello.
@@ -105,8 +86,7 @@ class AppActivity : ComponentActivity() {
 
         setContent {
             // Whatever is done in the app tells the lock that it is in use.
-            val disguise by app.disguise.collectAsState()
-            CompositionLocalProvider(LocalUsed provides app.lock::used, LocalAppName provides stringResource(disguise.label)) {
+            CompositionLocalProvider(LocalUsed provides app.lock::used) {
             AppTheme {
                 // Left unused for longer than the user allows, the app locks by itself.
                 LaunchedEffect(Unit) {
@@ -246,8 +226,6 @@ class AppActivity : ComponentActivity() {
                         lockKind = lockKind,
                         systemLockAvailable = systemLockAvailable,
                         onLock = ::chooseLock,
-                        disguise = disguise,
-                        onDisguise = app::setDisguise,
                         eraseUnopenedMs = app.eraseUnopenedMs.collectAsState().value,
                         onEraseUnopened = app::setEraseUnopened,
                         autoLockMs = app.lock.autoLockMs.collectAsState().value,
@@ -309,9 +287,7 @@ class AppActivity : ComponentActivity() {
      * pattern or password otherwise, and calls [onSuccess] if it vouches for them.
      */
     private fun askSystem(onSuccess: () -> Unit) {
-        // Under the name the app goes by on this phone, see Disguise.
-        val prompt = BiometricPrompt.Builder(this)
-            .setTitle(getString(R.string.lock_system_prompt, getString(app.disguise.value.label)))
+        val prompt = BiometricPrompt.Builder(this).setTitle(getString(R.string.lock_system_prompt))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             prompt.setAllowedAuthenticators(
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -360,7 +336,7 @@ class AppActivity : ComponentActivity() {
             }
         } catch (e: RuntimeException) {
             // A phone whose Android does not let apps know.
-            Log.w("AppActivity", "Cannot watch for captures of the screen", e)
+            Log.w("MainActivity", "Cannot watch for captures of the screen", e)
         }
     }
 
