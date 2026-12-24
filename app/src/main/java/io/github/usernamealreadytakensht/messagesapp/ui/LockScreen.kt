@@ -118,6 +118,7 @@ fun LockScreen(
                     scope.launch {
                         when (val attempt = onSubmit(secret)) {
                             AppLock.Attempt.Opened -> Unit
+                            is AppLock.Attempt.Elsewhere -> Unit
                             // The app erases what it holds and stops: nothing more to show.
                             AppLock.Attempt.Erase -> Unit
                             is AppLock.Attempt.Wrong -> {
@@ -357,18 +358,36 @@ fun LockExtras(
         enabled = secret,
         onClick = { picking = 3 },
     )
-    if (picking == 3 && secret) DuressDialog(pin, duress, onDuress, onDismiss = { picking = 0 })
+    if (picking == 3 && secret) {
+        CodeDialog(
+            pin, duress,
+            title = stringResource(if (pin) R.string.duress_pin else R.string.duress_password),
+            help = stringResource(R.string.duress_help),
+            onCode = onDuress,
+            onDismiss = { picking = 0 },
+        )
+    }
 }
 
-/** Where the duress code is typed, twice, or removed. */
+/**
+ * Where a second code is typed, twice, or removed: the duress code, or the one of a hidden
+ * profile. [onCode] says whether it will do; null takes away the one there is.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DuressDialog(pin: Boolean, set: Boolean, onDuress: suspend (String?) -> Boolean, onDismiss: () -> Unit) {
+internal fun CodeDialog(
+    pin: Boolean,
+    set: Boolean,
+    title: String,
+    help: String,
+    onCode: suspend (String?) -> Boolean,
+    onDismiss: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val kind = if (pin) LockKind.PIN else LockKind.PASSWORD
     var secret by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
-    /** It was the very one that unlocks. */
+    /** It already opens something. */
     var refused by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val keyboard = KeyboardOptions(keyboardType = if (pin) KeyboardType.NumberPassword else KeyboardType.Password)
@@ -377,17 +396,17 @@ private fun DuressDialog(pin: Boolean, set: Boolean, onDuress: suspend (String?)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (pin) R.string.duress_pin else R.string.duress_password)) },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.duress_help), Modifier.padding(bottom = 8.dp))
+                Text(help, Modifier.padding(bottom = 8.dp))
                 OutlinedTextField(
                     value = secret,
                     onValueChange = {
                         secret = clean(it)
                         refused = false
                     },
-                    label = { Text(stringResource(if (pin) R.string.duress_pin else R.string.duress_password)) },
+                    label = { Text(stringResource(if (pin) R.string.lock_pin else R.string.lock_password)) },
                     isError = refused,
                     supportingText = {
                         Text(
@@ -423,7 +442,7 @@ private fun DuressDialog(pin: Boolean, set: Boolean, onDuress: suspend (String?)
                 onClick = {
                     saving = true
                     scope.launch {
-                        if (onDuress(secret)) {
+                        if (onCode(secret)) {
                             onDismiss()
                         } else {
                             refused = true
@@ -441,7 +460,7 @@ private fun DuressDialog(pin: Boolean, set: Boolean, onDuress: suspend (String?)
                     TextButton(
                         onClick = {
                             scope.launch {
-                                onDuress(null)
+                                onCode(null)
                                 onDismiss()
                             }
                         },

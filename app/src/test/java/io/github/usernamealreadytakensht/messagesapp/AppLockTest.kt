@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +25,122 @@ class AppLockTest {
 
     /** The lock as a new run of the app finds it. Little memory, to keep the tests quick. */
     private fun lock(phone: String = "this phone") = AppLock(settings, bound(phone), now = { time }, uptime = { time }, memoryKib = 64)
+
+    @Test
+    fun `a door has its own code, which opens that place and no other`() {
+        val lock = lock()
+        assertTrue(lock.setSecret(LockKind.PIN, "4821"))
+        val master = lock.masterKey()!!
+        assertTrue(lock.setDoor("attic", "7733"))
+        assertEquals(setOf("attic"), lock.doors.value)
+        lock.lock()
+
+        // From the place everyone sees: the door's code leads elsewhere, and opens nothing here.
+        val away = lock.open("7733") as AppLock.Attempt.Elsewhere
+        assertEquals("attic", away.door)
+        assertArrayEquals(master, away.master)
+        assertTrue(lock.locked.value)
+        assertEquals(AppLock.Attempt.Opened, lock.open("4821"))
+
+        // From behind the door: its code opens, the usual one leads back out.
+        lock.lock()
+        val back = lock.open("4821", here = "attic") as AppLock.Attempt.Elsewhere
+        assertEquals(null, back.door)
+        assertTrue(lock.locked.value)
+        assertEquals(AppLock.Attempt.Opened, lock.open("7733", here = "attic"))
+        assertFalse(lock.locked.value)
+    }
+
+    @Test
+    fun `a door opens what is stored after a restart, as the usual code does`() {
+        val first = lock()
+        assertTrue(first.setSecret(LockKind.PASSWORD, "correct horse"))
+        val master = first.masterKey()!!
+        assertTrue(first.setDoor("attic", "battery staple"))
+
+        val later = lock()
+        assertFalse(later.unsealed.value)
+        assertEquals(AppLock.Attempt.Opened, later.open("battery staple", here = "attic"))
+        assertTrue(later.unsealed.value)
+        assertArrayEquals(master, later.masterKey())
+
+        // And a run that starts elsewhere is given the key to go on with, without being opened.
+        val other = lock()
+        val away = other.open("battery staple") as AppLock.Attempt.Elsewhere
+        assertFalse(other.unsealed.value)
+        val next = lock()
+        next.takeOver(away.master)
+        assertTrue(next.unsealed.value)
+        assertFalse(next.locked.value)
+        assertArrayEquals(master, next.masterKey())
+    }
+
+    @Test
+    fun `a door's code is none that already opens something, and outlives a change of PIN`() {
+        val lock = lock()
+        assertTrue(lock.setSecret(LockKind.PIN, "4821"))
+        assertTrue(lock.setDuress("9999"))
+        assertFalse(lock.setDoor("attic", "4821"))
+        assertFalse(lock.setDoor("attic", "9999"))
+        assertFalse(lock.setDoor("attic", "12"))
+        assertTrue(lock.setDoor("attic", "7733"))
+        assertFalse(lock.setDoor("cellar", "7733"))
+        assertTrue(lock.setDoor("cellar", "5511"))
+        // Nor can what opens a door become what opens the app, or what erases it.
+        assertFalse(lock.setSecret(LockKind.PIN, "7733"))
+        assertFalse(lock.setDuress("5511"))
+
+        assertTrue(lock.setSecret(LockKind.PIN, "1357"))
+        assertEquals(setOf("attic", "cellar"), lock.doors.value)
+        lock.lock()
+        assertEquals("cellar", (lock.open("5511") as AppLock.Attempt.Elsewhere).door)
+        assertEquals(AppLock.Attempt.Wrong(0), lock.open("4821"))
+
+        lock.open("1357")
+        lock.removeDoor("cellar")
+        lock.lock()
+        assertEquals(AppLock.Attempt.Wrong(0), lock.open("5511"))
+        assertEquals("attic", (lock.open("7733") as AppLock.Attempt.Elsewhere).door)
+    }
+
+    @Test
+    fun `doors go with the lock they stand on, and with a code that can no longer be typed`() {
+        val lock = lock()
+        assertFalse(lock.setDoor("attic", "7733"))
+        assertTrue(lock.setSecret(LockKind.PASSWORD, "correct horse"))
+        assertTrue(lock.setDoor("attic", "battery staple"))
+        assertTrue(lock.setDoor("cellar", "246810"))
+        // Digits alone from now on: only the door that is digits stays.
+        assertTrue(lock.setSecret(LockKind.PIN, "4821"))
+        assertEquals(setOf("cellar"), lock.doors.value)
+
+        lock.clear()
+        assertEquals(emptySet<String>(), lock.doors.value)
+        assertTrue(lock.setSecret(LockKind.PIN, "4821"))
+        lock.lock()
+        assertEquals(AppLock.Attempt.Wrong(0), lock.open("246810"))
+    }
+
+    @Test
+    fun `the key is only handed over while the screens are open`() {
+        val lock = lock()
+        assertTrue(lock.setSecret(LockKind.PIN, "4821"))
+        val master = lock.masterKey()!!
+        assertArrayEquals(master, lock.handOver())
+        lock.lock()
+        assertEquals(null, lock.handOver())
+
+        // A run that takes over is open, and reads what the other wrote.
+        val next = lock()
+        assertTrue(next.locked.value)
+        next.takeOver(master)
+        assertFalse(next.locked.value)
+        assertArrayEquals(master, next.masterKey())
+        // Nothing to take over with: it stays closed.
+        val closed = lock()
+        closed.takeOver(null)
+        assertTrue(closed.locked.value)
+    }
 
     @Test
     fun `without a lock the app is open, and stays so`() {

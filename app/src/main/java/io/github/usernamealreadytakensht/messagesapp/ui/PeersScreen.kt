@@ -362,6 +362,9 @@ fun OwnProfile(viewModel: AppViewModel, onDismiss: () -> Unit) {
         onNewOneTimeLink = viewModel::newOneTimeLink,
         onCancelOneTimeLink = viewModel::cancelOneTimeLink,
         onDelete = viewModel::deleteProfile,
+        hidden = viewModel.hidden.collectAsState().value,
+        lockKind = viewModel.lockKind.collectAsState().value,
+        onHide = viewModel::hideProfile,
         onDismiss = onDismiss,
     )
 }

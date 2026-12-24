@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.LockKind
+import androidx.compose.ui.draw.alpha
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -70,8 +72,23 @@ fun ProfileSheet(
     onNewOneTimeLink: (onMade: (String?) -> Unit) -> Unit,
     onCancelOneTimeLink: (onion: String) -> Unit,
     onDelete: (id: String) -> Unit,
+    hidden: Boolean,
+    lockKind: LockKind,
+    onHide: suspend (String?) -> Boolean,
     onDismiss: () -> Unit,
 ) {
+    var hiding by rememberSaveable { mutableStateOf(false) }
+    val coded = lockKind == LockKind.PIN || lockKind == LockKind.PASSWORD
+    if (hiding && coded) {
+        CodeDialog(
+            pin = lockKind == LockKind.PIN,
+            set = hidden,
+            title = stringResource(R.string.profile_hidden),
+            help = stringResource(R.string.profile_hidden_help),
+            onCode = onHide,
+            onDismiss = { hiding = false },
+        )
+    }
     var draftName by rememberSaveable { mutableStateOf(name) }
     val context = LocalContext.current
     var creating by rememberSaveable { mutableStateOf(false) }
@@ -339,6 +356,31 @@ fun ProfileSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.save))
+            }
+
+            // Hidden, it is in no list and opens with a code of its own on the lock screen.
+            val canHide = hidden || (coded && otherProfiles.isNotEmpty())
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .alpha(if (canHide) 1f else 0.38f)
+                    .clickable(enabled = canHide, role = Role.Button) { hiding = true }
+                    .padding(vertical = 4.dp),
+            ) {
+                Text(stringResource(R.string.profile_hidden), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(
+                        when {
+                            hidden -> R.string.veil_on
+                            !coded -> R.string.profile_hidden_needs_lock
+                            otherProfiles.isEmpty() -> R.string.profile_hidden_needs_other
+                            else -> R.string.timer_off
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             Text(stringResource(R.string.profiles_other), style = MaterialTheme.typography.titleMedium)

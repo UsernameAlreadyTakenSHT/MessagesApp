@@ -331,6 +331,10 @@
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
     <string name="erase_unopened_title">Erase everything if unopened for</string>
+    <string name="profile_hidden">Hidden profile</string>
+    <string name="profile_hidden_help">In no list: typed on the lock screen, this code opens it.</string>
+    <string name="profile_hidden_needs_lock">Needs a PIN or password lock</string>
+    <string name="profile_hidden_needs_other">Needs another profile</string>
     <string name="disguise_title">App icon and name</string>
     <string name="disguise_calculator">Calculator</string>
     <string name="disguise_notes">Notes</string>
@@ -355,7 +359,7 @@
     <string name="duress_password">Duress password</string>
     <string name="duress_on">On</string>
     <string name="duress_help">Typed in place of yours, it erases everything in the app.</string>
-    <string name="duress_same">Must differ from the one that unlocks</string>
+    <string name="duress_same">Already in use: choose another</string>
     <string name="duress_remove">Remove</string>
     <string name="voice_hold">Voice message: hold to record</string>
     <string name="voice_release">Release to listen · slide left to cancel</string>

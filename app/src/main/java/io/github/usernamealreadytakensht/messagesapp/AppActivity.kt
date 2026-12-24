@@ -126,13 +126,16 @@ class AppActivity : ComponentActivity() {
                         triesLeft = app.lock::triesLeft,
                         onSubmit = { secret ->
                             // Made slow on purpose: off the thread that draws.
-                            withContext(Dispatchers.Default) { app.lock.open(secret) }
+                            withContext(Dispatchers.Default) {
+                                app.lock.open(secret, here = app.activeProfile.takeIf { app.hidden.value })
+                            }
                                 .also {
                                     when (it) {
                                         AppLock.Attempt.Opened -> {
                                             app.onUnlocked()
                                             app.opened()
                                         }
+                                        is AppLock.Attempt.Elsewhere -> app.openElsewhere(it)
                                         AppLock.Attempt.Erase -> app.eraseEverything()
                                         else -> Unit
                                     }

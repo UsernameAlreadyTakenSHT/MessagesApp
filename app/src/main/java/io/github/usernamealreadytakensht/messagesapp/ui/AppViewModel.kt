@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.LockKind
 import io.github.usernamealreadytakensht.messagesapp.Scrub
 import android.app.Application
 import android.media.MediaMetadataRetriever
@@ -374,6 +375,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun newProfile(name: String) = app.newProfile(name)
 
     fun switchProfile(id: String) = app.switchProfile(id)
+
+    /** Whether the profile in use shows in no list and opens with a code of its own. */
+    val hidden: StateFlow<Boolean> = app.hidden
+
+    /** Whether a profile can be hidden: only behind a lock that has a code, and digits alone if so. */
+    val lockKind: StateFlow<LockKind> = app.lock.kind
+
+    /** Hides the profile in use behind [secret], or shows it again with null. Slow on purpose. */
+    suspend fun hideProfile(secret: String?): Boolean = withContext(Dispatchers.Default) { app.hideProfile(secret) }
 
     fun deleteProfile(id: String) = app.deleteProfile(id)
 

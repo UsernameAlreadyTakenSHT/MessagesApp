@@ -102,7 +102,78 @@ class MessagesApplication : Application() {
     /** The profiles one can change to: all but the one in use. */
     val otherProfiles: StateFlow<List<Profile>> get() = _otherProfiles.asStateFlow()
 
-    private fun readOtherProfiles() = profileIds().filter { it != activeProfile }.map { id ->
+    /** The profiles that only open with a code of their own, and show in no list, see [hideProfile]. */
+    private val hiddenProfiles get() = lock.doors.value
+
+    /** Whether the profile in use is one of those. */
+    val hidden: StateFlow<Boolean> by lazy {
+        lock.doors.map { activeProfile in it }.stateIn(scope, SharingStarted.Eagerly, activeProfile in lock.doors.value)
+    }
+
+    /**
+     * Hides the profile in use behind [secret], a code of the same sort as the app's lock:
+     * from then on it is in no list, and opens when that code is given on the lock screen in
+     * place of the usual one. With null, it is a profile like the others again. False if the
+     * code will not do, or if no other profile would be left for the usual code to open.
+     *
+     * It hides from whoever looks at the app, not from whoever reads its files.
+     */
+    fun hideProfile(secret: String?): Boolean {
+        if (secret == null) {
+            lock.removeDoor(activeProfile)
+        } else {
+            if (profileIds().none { it != activeProfile && it !in hiddenProfiles }) return false
+            if (!lock.setDoor(activeProfile, secret)) return false
+        }
+        _otherProfiles.value = readOtherProfiles()
+        return true
+    }
+
+    /** The profile the usual code opens when a hidden one is in use: the last one used that is not. */
+    private fun shownProfile(): String? {
+        val shown = profileIds().filter { it !in hiddenProfiles }
+        return appPrefs.getString(KEY_SHOWN, null)?.takeIf { it in shown } ?: shown.firstOrNull()
+    }
+
+    /**
+     * The right code was given for another profile than the one in use: the app starts again
+     * on that one, open, without anything of this one having shown.
+     */
+    fun openElsewhere(attempt: AppLock.Attempt.Elsewhere) {
+        val target = attempt.door ?: shownProfile()
+        if (target == null || target !in profileIds()) return
+        handOver(attempt.master)
+        appPrefs.edit().putString(KEY_ACTIVE, target).commit()
+        restart()
+    }
+
+    /**
+     * Leaves the master key for the run of the app that starts next, for a few seconds and
+     * under a key of this phone: starting again then does not ask who is there once more.
+     */
+    private fun handOver(master: ByteArray?) {
+        val until = System.currentTimeMillis() + HANDOVER_MS
+        val sealed = master?.let { Base64.encodeToString(StorageKey.wrap(MASTER_KEY_ALIAS, it), Base64.NO_WRAP) }
+        appPrefs.edit().putLong(KEY_HANDOVER_UNTIL, until).putString(KEY_HANDOVER, sealed).commit()
+    }
+
+    /** Takes what [handOver] left, once: it is gone from the phone before anything is done with it. */
+    private fun takeOver(lock: AppLock) {
+        if (!appPrefs.contains(KEY_HANDOVER_UNTIL)) return
+        val left = appPrefs.getLong(KEY_HANDOVER_UNTIL, 0) - System.currentTimeMillis()
+        val sealed = appPrefs.getString(KEY_HANDOVER, null)
+        appPrefs.edit().remove(KEY_HANDOVER_UNTIL).remove(KEY_HANDOVER).commit()
+        if (left !in 0..HANDOVER_MS) return
+        val master = try {
+            sealed?.let { StorageKey.unwrap(MASTER_KEY_ALIAS, Base64.decode(it, Base64.NO_WRAP)) }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        lock.takeOver(master)
+        master?.fill(0)
+    }
+
+    private fun readOtherProfiles() = profileIds().filter { it != activeProfile && it !in hiddenProfiles }.map { id ->
         Profile(id, getSharedPreferences(prefsName(id), Context.MODE_PRIVATE).getString(KEY_NAME, null) ?: id)
     }
 
@@ -119,13 +190,21 @@ class MessagesApplication : Application() {
     /** Changes to the profile [id], which restarts the app. */
     fun switchProfile(id: String) {
         if (id == activeProfile || id !in profileIds()) return
-        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds()).toString()).putString(KEY_ACTIVE, id).commit()
+        // Still open after starting again, for who was in.
+        if (!lock.locked.value) handOver(lock.handOver())
+        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds()).toString()).putString(KEY_ACTIVE, id)
+            // Where the usual code leads back to from a hidden profile.
+            .apply { if (activeProfile !in hiddenProfiles) putString(KEY_SHOWN, activeProfile) }
+            .commit()
         restart()
     }
 
     /** Erases the profile [id] for good: key, contacts, conversations, Tor address. */
     fun deleteProfile(id: String) {
         if (id == activeProfile) return
+        // The usual code must have a profile to open.
+        if (profileIds().none { it != id && it !in hiddenProfiles }) return
+        lock.removeDoor(id)
         appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds() - id).toString()).commit()
         deleteSharedPreferences(prefsName(id))
         deleteSharedPreferences(torPrefsName(id))
@@ -323,7 +402,7 @@ class MessagesApplication : Application() {
             reveal = { data -> StorageKey.unwrap(MASTER_KEY_ALIAS, data) },
             // Goes on while the phone sleeps, and is not the user's to set.
             uptime = SystemClock::elapsedRealtime,
-        )
+        ).also(::takeOver)
     }
 
     override fun onCreate() {
@@ -331,6 +410,8 @@ class MessagesApplication : Application() {
         // Before anything is shown or started: left unopened for too long, nothing is left.
         if (eraseIfUnopened()) return
         wearDisguise()
+        // A profile that stops being hidden, with the lock it stood on, is in the list again.
+        scope.launch { lock.doors.drop(1).collect { _otherProfiles.value = readOtherProfiles() } }
         scope.launch {
             while (true) {
                 delay(UNOPENED_CHECK_MS)
@@ -1028,6 +1109,10 @@ class MessagesApplication : Application() {
         const val KEY_SCREEN_SECURITY = "screen_security"
         const val KEY_VEIL = "veil"
         const val KEY_DISGUISE = "disguise"
+        const val KEY_SHOWN = "shown_profile"
+        const val KEY_HANDOVER = "handover"
+        const val KEY_HANDOVER_UNTIL = "handover_until"
+        const val HANDOVER_MS = 15_000L
         const val KEY_ERASE_UNOPENED = "erase_unopened_ms"
         const val KEY_OPENED_AT = "opened_at"
         const val UNOPENED_CHECK_MS = 3_600_000L

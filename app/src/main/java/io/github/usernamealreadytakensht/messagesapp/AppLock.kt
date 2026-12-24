@@ -60,6 +60,13 @@ interface LockSettings {
  * second PIN or password, the duress code, given in place of the real one, and one wrong
  * attempt too many. The lock forgets its own keys on the spot, which alone leaves all that
  * the app stored unreadable; erasing the rest is for who called.
+ *
+ * Besides the PIN or password there can be others, each the door to one place of the app, see
+ * [setDoor]: given on the lock screen, such a code opens that place and no other, and the
+ * usual one never opens it. A door holds a copy of the master key under a key made from its
+ * code, so that it opens after a restart like the usual one does. Doors have a salt of their
+ * own and outlive a change of PIN or password. They are no secret to whoever reads the app's
+ * files: only to whoever looks at its screens.
  */
 class AppLock(
     private val settings: LockSettings,
@@ -100,8 +107,11 @@ class AppLock(
     fun masterKey(): ByteArray? = master?.copyOf()
 
     /** Reads the stored master key, which is under [key] if there is a PIN or password. */
-    private fun readMaster(key: ByteArray?): ByteArray? {
-        val record = settings.read(KEY_MASTER)?.let(::decode)?.let(reveal) ?: return null
+    private fun readMaster(key: ByteArray?): ByteArray? = unwrap(settings.read(KEY_MASTER), key)
+
+    /** Reads a master key written down by [record]. */
+    private fun unwrap(stored: String?, key: ByteArray?): ByteArray? {
+        val record = stored?.let(::decode)?.let(reveal) ?: return null
         val found = if (key == null) record else try {
             aes(Cipher.DECRYPT_MODE, key, record.copyOf(NONCE_BYTES)).doFinal(record, NONCE_BYTES, record.size - NONCE_BYTES)
         } catch (_: GeneralSecurityException) {
@@ -170,6 +180,10 @@ class AppLock(
         val derived = derive(secret, salt)
         derived.key.fill(0)
         if (MessageDigest.isEqual(derived.verifier, settings.read(KEY_VERIFIER)?.let(::decode))) return false
+        deriveDoor(secret)?.let { asDoor ->
+            asDoor.key.fill(0)
+            if (doorOf(asDoor) != null) return false
+        }
         settings.write(mapOf(KEY_DURESS to encode(derived.duress)))
         _duress.value = true
         return true
@@ -184,6 +198,101 @@ class AppLock(
 
     private fun hasSecret() = _kind.value == LockKind.PIN || _kind.value == LockKind.PASSWORD
 
+    private fun doorNames(): List<String> = settings.read(KEY_DOORS)?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+
+    private val _doors = MutableStateFlow(doorNames().toSet())
+
+    /** The places that have a door of their own, by the name each was given. */
+    val doors: StateFlow<Set<String>> = _doors.asStateFlow()
+
+    /** A door as it is written down: whether its code is digits alone, what tells it is the right one, the master key under it. */
+    private class Door(val digits: Boolean, val verifier: ByteArray, val master: String)
+
+    private fun door(name: String): Door? {
+        val parts = settings.read(KEY_DOOR + name)?.split(':') ?: return null
+        if (parts.size != 3) return null
+        return Door(parts[0] == "1", decode(parts[1]) ?: return null, parts[2])
+    }
+
+    /** What [secret] gives as the code of a door, if there can be doors at all. */
+    private fun deriveDoor(secret: String): Derived? {
+        val salt = settings.read(KEY_DOOR_SALT)?.let(::decode) ?: return null
+        val bound = bound(secret, salt)
+        return Derived(hmac(bound, "MessagesApp lock: door check"), hmac(bound, "MessagesApp lock: door key"), ByteArray(0))
+            .also { bound.fill(0) }
+    }
+
+    /** The door [derived] opens, if any. */
+    private fun doorOf(derived: Derived?): String? =
+        if (derived == null) null else doorNames().firstOrNull { name -> MessageDigest.isEqual(door(name)?.verifier, derived.verifier) }
+
+    /**
+     * Gives the place called [name] a door: [secret], of the same sort as the PIN or password,
+     * then opens it and nothing else. False if it is not acceptable, or already opens
+     * something: the app, another door, or the erasing. Slow on purpose, like [open].
+     */
+    @Synchronized
+    fun setDoor(name: String, secret: String): Boolean {
+        val master = master ?: return false
+        if (!hasSecret() || !isAcceptable(_kind.value, secret) || name.isEmpty() || ',' in name) return false
+        val usual = settings.read(KEY_SALT)?.let(::decode)?.let { derive(secret, it) } ?: return false
+        usual.key.fill(0)
+        if (MessageDigest.isEqual(usual.verifier, settings.read(KEY_VERIFIER)?.let(::decode))) return false
+        if (MessageDigest.isEqual(usual.duress, settings.read(KEY_DURESS)?.let(::decode))) return false
+        if (settings.read(KEY_DOOR_SALT) == null) {
+            settings.write(mapOf(KEY_DOOR_SALT to encode(ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) })))
+        }
+        val derived = deriveDoor(secret) ?: return false
+        val taken = doorOf(derived)
+        if (taken != null && taken != name) {
+            derived.key.fill(0)
+            return false
+        }
+        val digits = if (secret.all { it in '0'..'9' }) "1" else "0"
+        settings.write(mapOf(
+            KEY_DOOR + name to "$digits:${encode(derived.verifier)}:${record(master, derived.key)}",
+            KEY_DOORS to (doorNames() - name + name).joinToString(","),
+        ))
+        derived.key.fill(0)
+        _doors.value = doorNames().toSet()
+        return true
+    }
+
+    /** The place called [name] has no door any more. */
+    @Synchronized
+    fun removeDoor(name: String) {
+        if (name !in doorNames()) return
+        settings.write(mapOf(KEY_DOOR + name to null, KEY_DOORS to (doorNames() - name).joinToString(",").ifEmpty { null }))
+        _doors.value = doorNames().toSet()
+    }
+
+    /** What removes every door, to be written with the rest of a change. */
+    private fun noDoors(): Map<String, String?> =
+        doorNames().associate { KEY_DOOR + it to null } + mapOf(KEY_DOORS to null, KEY_DOOR_SALT to null)
+
+    /**
+     * The master key, for the app to start again without asking who is there once more: only
+     * while the screens are open. Null otherwise.
+     */
+    @Synchronized
+    fun handOver(): ByteArray? = if (_locked.value) null else master?.copyOf()
+
+    /**
+     * The app starts again where another run of it left: with [master] as that run gave it by
+     * [handOver] or [open], and the screens open. For a lock that needs no secret, [master]
+     * is not needed either.
+     */
+    @Synchronized
+    fun takeOver(master: ByteArray?) {
+        if (this.master == null) {
+            if (master == null || master.size != MASTER_BYTES) return
+            this.master = master.copyOf()
+            _unsealed.value = true
+        }
+        used()
+        _locked.value = false
+    }
+
     /** How many attempts are left before everything is erased; null if none was wrong, or nothing ever is. */
     fun triesLeft(): Int? {
         val limit = _eraseAfter.value
@@ -193,7 +302,8 @@ class AppLock(
 
     /** Forgets every key the lock holds: nothing the app stored can be read again, by anyone. */
     private fun forget() {
-        settings.write(ALL_KEYS.associateWith { null })
+        settings.write(ALL_KEYS.associateWith { null } + noDoors())
+        _doors.value = emptySet()
         master?.fill(0)
         master = null
     }
@@ -213,6 +323,13 @@ class AppLock(
 
         /** Too early after wrong ones: nothing was tried. */
         data class TooSoon(val waitMs: Long) : Attempt
+
+        /**
+         * The right code, for another place than the one that is open: [door], or what has no
+         * door when null. Nothing was opened here. [master] is for the app to start again
+         * there, see [takeOver].
+         */
+        class Elsewhere(val door: String?, val master: ByteArray) : Attempt
     }
 
     /** Locks with a PIN or a password from now on. False if [secret] is not acceptable. */
@@ -221,6 +338,13 @@ class AppLock(
         if (!isAcceptable(kind, secret)) return false
         // Only someone who is in can change the lock.
         val master = master ?: return false
+        // What already opens a door cannot open the app as well.
+        deriveDoor(secret)?.let { asDoor ->
+            asDoor.key.fill(0)
+            if (doorOf(asDoor) != null) return false
+        }
+        // A door whose code cannot be typed where digits alone can is no door any more.
+        if (kind == LockKind.PIN) doorNames().filter { door(it)?.digits != true }.forEach(::removeDoor)
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
         val derived = derive(secret, salt)
         settings.write(mapOf(
@@ -245,7 +369,8 @@ class AppLock(
         val master = master ?: return
         settings.write(mapOf(KEY_KIND to LockKind.SYSTEM.name, KEY_SALT to null, KEY_VERIFIER to null,
             KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null,
-            KEY_DURESS to null, KEY_ERASE_AFTER to null))
+            KEY_DURESS to null, KEY_ERASE_AFTER to null) + noDoors())
+        _doors.value = emptySet()
         _kind.value = LockKind.SYSTEM
         _duress.value = false
         _eraseAfter.value = 0
@@ -258,7 +383,8 @@ class AppLock(
         val master = master ?: return
         settings.write(mapOf(KEY_KIND to null, KEY_SALT to null, KEY_VERIFIER to null,
             KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null,
-            KEY_DURESS to null, KEY_ERASE_AFTER to null))
+            KEY_DURESS to null, KEY_ERASE_AFTER to null) + noDoors())
+        _doors.value = emptySet()
         _kind.value = LockKind.NONE
         _duress.value = false
         _eraseAfter.value = 0
@@ -281,15 +407,22 @@ class AppLock(
     fun waitMs(): Long =
         ((settings.read(KEY_RETRY_AT)?.toLongOrNull() ?: 0L) - now()).coerceIn(0L, MAX_WAIT_MS)
 
-    /** Tries to open with [secret]. Slow on purpose: not to be called on the main thread. */
+    /**
+     * Tries to open with [secret]. Slow on purpose: not to be called on the main thread.
+     *
+     * [here] is the door of the place that is open behind the screens, or null when that
+     * place has none. The code of another place opens nothing here, see [Attempt.Elsewhere].
+     */
     @Synchronized
-    fun open(secret: String): Attempt {
+    fun open(secret: String, here: String? = null): Attempt {
         val kind = _kind.value
         if (kind != LockKind.PIN && kind != LockKind.PASSWORD) return Attempt.Wrong(0)
         val waiting = waitMs()
         val salt = settings.read(KEY_SALT)?.let(::decode)
         val expected = settings.read(KEY_VERIFIER)?.let(::decode)
         val derived = salt?.let { derive(secret, it) }
+        // Worked out whatever the rest says: how long an attempt takes tells nothing of it.
+        val asDoor = deriveDoor(secret)
         // The duress code is taken at any time, even while attempts must wait: guessing it
         // gains nothing but the erasing.
         val duress = settings.read(KEY_DURESS)?.let(::decode)
@@ -300,20 +433,26 @@ class AppLock(
         }
         if (waiting > 0) {
             derived?.key?.fill(0)
+            asDoor?.key?.fill(0)
             return Attempt.TooSoon(waiting)
         }
         if (derived != null && expected != null && MessageDigest.isEqual(derived.verifier, expected)) {
+            asDoor?.key?.fill(0)
             settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null))
-            if (master == null) {
-                master = readMaster(derived.key) ?: newMaster(derived.key)
-                _unsealed.value = true
-            }
+            val found = master ?: readMaster(derived.key) ?: newMaster(derived.key)
             derived.key.fill(0)
-            used()
-            _locked.value = false
-            return Attempt.Opened
+            // Behind a door, the usual code is the code of another place.
+            if (here != null && here in doorNames()) return Attempt.Elsewhere(null, found.copyOf())
+            return opened(found)
         }
         derived?.key?.fill(0)
+        val name = doorOf(asDoor)
+        val found = if (name == null || asDoor == null) null else master ?: unwrap(door(name)?.master, asDoor.key)
+        asDoor?.key?.fill(0)
+        if (name != null && found != null) {
+            settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null))
+            return if (name == here) opened(found) else Attempt.Elsewhere(name, found.copyOf())
+        }
         val failures = (settings.read(KEY_FAILURES)?.toIntOrNull() ?: 0) + 1
         val limit = _eraseAfter.value
         if (limit > 0 && failures >= limit) {
@@ -327,6 +466,16 @@ class AppLock(
         }
         settings.write(mapOf(KEY_FAILURES to failures.toString(), KEY_RETRY_AT to (now() + wait).toString()))
         return Attempt.Wrong(wait, if (limit > 0) limit - failures else null)
+    }
+
+    private fun opened(found: ByteArray): Attempt {
+        if (master == null) {
+            master = found
+            _unsealed.value = true
+        }
+        used()
+        _locked.value = false
+        return Attempt.Opened
     }
 
     /** When the app was last used, on the clock of [uptime]. */
@@ -433,6 +582,9 @@ class AppLock(
         private const val KEY_AUTO_LOCK = "lock_after_ms"
         private const val KEY_ERASE_AFTER = "lock_erase_after"
         private const val KEY_DURESS = "lock_duress"
+        private const val KEY_DOORS = "lock_doors"
+        private const val KEY_DOOR = "lock_door_"
+        private const val KEY_DOOR_SALT = "lock_door_salt"
         private val ALL_KEYS = listOf(
             KEY_KIND, KEY_SALT, KEY_VERIFIER, KEY_MASTER, KEY_FAILURES, KEY_RETRY_AT, KEY_AUTO_LOCK, KEY_ERASE_AFTER, KEY_DURESS,
         )
