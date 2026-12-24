@@ -38,6 +38,9 @@ class WireTest {
             Frame.React("a", false, null),
             Frame.Reacted("a", true, "\u2764\uFE0F"),
             Frame.Reacted("a", false, null),
+            Frame.Live("typing th"),
+            Frame.Live(""),
+            Frame.LiveShown,
         )
         for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
         // A name is only a name: no path in it, and nothing that makes its ending read as another.

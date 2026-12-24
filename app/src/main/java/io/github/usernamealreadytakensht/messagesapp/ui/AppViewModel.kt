@@ -269,6 +269,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setDefaultTimer(timer: MessageTimer?) = app.setDefaultTimer(timer)
 
     /** Puts an emoji on a message, in place of the one put there before; null takes it off. */
+    /** What each contact is writing live, by id, and the contacts who see what is written to them live. */
+    val liveFrom: StateFlow<Map<String, String>> = node.liveFrom
+    val liveShownTo: StateFlow<Set<String>> = node.liveShownTo
+
+    /** Shows [text] to [peerId] as it is written, without sending it; empty takes it off their screen. */
+    fun showLive(peerId: String, text: String) = node.showLive(peerId, text)
+
     fun react(message: ChatMessage, emoji: String?) = node.react(message.peerId, message.id, message.outgoing, emoji)
 
     /** Deletes a message of the open conversation, for both sides. */

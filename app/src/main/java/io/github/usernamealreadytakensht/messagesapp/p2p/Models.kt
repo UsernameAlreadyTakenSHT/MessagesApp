@@ -134,6 +134,12 @@ data class Reply(val msgId: String, val outgoing: Boolean)
  * What is put on a message to answer it without words: one emoji. Each of the two people of a
  * conversation has one at most on a message, and putting another takes the place of the first.
  */
+/** What is written live: shown to the other side as it is typed, never sent as a message, kept nowhere. */
+object LiveText {
+    /** No more of it is shown than this. */
+    const val MAX_LENGTH = 2000
+}
+
 object Reaction {
     /** More than the longest emoji takes: a family of four, each with a skin tone. */
     const val MAX_LENGTH = 40

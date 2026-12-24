@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
@@ -156,6 +159,9 @@ fun ChatScreen(
     onSendFromPhone: (Uri, Once?, Reply?) -> Unit,
     onSendFile: (Uri, Reply?) -> Unit,
     onSaveFile: (Attachment, to: Uri) -> Unit,
+    liveText: String?,
+    liveShown: Boolean,
+    onLive: (String) -> Unit,
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
@@ -228,6 +234,9 @@ fun ChatScreen(
                     sent()
                 },
                 onSaveFile = onSaveFile,
+                liveText = liveText,
+                liveShown = liveShown,
+                onLive = onLive,
                 answering = reply,
                 onAnswer = { asked -> answering = asked?.let { it.msgId to it.outgoing } },
                 onOpenOnce = onOpenOnce,
@@ -261,6 +270,9 @@ private fun Conversation(
     onPickMedia: (Uri, Once?) -> Unit,
     onPickFile: (Uri) -> Unit,
     onSaveFile: (Attachment, to: Uri) -> Unit,
+    liveText: String?,
+    liveShown: Boolean,
+    onLive: (String) -> Unit,
     answering: Reply?,
     onAnswer: (Reply?) -> Unit,
     onOpenOnce: (ChatMessage) -> ChatMessage?,
@@ -496,8 +508,13 @@ private fun Conversation(
             if (peer.isRequest) {
                 RequestBar(peer.shownName, onAccept, onBlock)
             } else {
+                // What they are writing right now and show without sending: under the last message.
+                if (liveText != null) LiveBubble(liveText)
                 MessageInput(
                     onSend, newCaptureFile, onExpectReturn, onCamera, onVoice,
+                    connected = peer.state == LinkState.CONNECTED,
+                    liveShown = liveShown,
+                    onLive = onLive,
                     onPickMedia = onPickMedia,
                     onPickFile = onPickFile,
                     answered = answering?.let { asked -> messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing } },
@@ -1084,6 +1101,42 @@ private fun PickedMedia(uri: Uri, onSend: (Once?) -> Unit, onCancel: () -> Unit)
     )
 }
 
+/**
+ * What the other side is writing right now and shows without sending: on this screen only, in
+ * no conversation and kept nowhere. The end of it is what shows when it is long.
+ */
+@Composable
+private fun LiveBubble(text: String) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.widthIn(max = 300.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Text(
+                    stringResource(R.string.live_title),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    remember(text) { withEmojis(text) },
+                    Modifier
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(rememberScrollState(), reverseScrolling = true),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+    }
+}
+
 /** Whether it is something to look at, which the app shows: a picture or a film. */
 private val Attachment.shows: Boolean get() = kind == Attachment.Kind.IMAGE || kind == Attachment.Kind.VIDEO
 
@@ -1136,6 +1189,9 @@ private fun MessageInput(
     onExpectReturn: () -> Unit,
     onCamera: () -> Unit,
     onVoice: (File, durationMs: Long, Once?) -> Unit,
+    connected: Boolean,
+    liveShown: Boolean,
+    onLive: (String) -> Unit,
     onPickMedia: (Uri, Once?) -> Unit,
     onPickFile: (Uri) -> Unit,
     answered: ChatMessage?,
@@ -1229,7 +1285,35 @@ private fun MessageInput(
     }
     BackHandler(enabled = emojiOpen) { emojiOpen = false }
 
+    // Live: what is written shows on the other side as it is typed, and is never sent. It is
+    // only ever on a screen: off theirs as soon as this one is left, erased, or out of sight.
+    var live by rememberSaveable { mutableStateOf(false) }
+    var returns by remember { mutableIntStateOf(0) }
+    val showLive by rememberUpdatedState(onLive)
+    LaunchedEffect(live && connected, draft.text, returns) { showLive(if (live && connected) draft.text else "") }
+    DisposableEffect(Unit) { onDispose { showLive("") } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { showLive("") }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { returns++ }
+    fun stopLive() {
+        live = false
+        draft = TextFieldValue()
+    }
+
     Column {
+    if (live) {
+        ComposeNote(
+            title = stringResource(R.string.live_title),
+            text = AnnotatedString(
+                when {
+                    !connected -> stringResource(R.string.live_offline)
+                    liveShown && draft.text.isNotEmpty() -> stringResource(R.string.live_seen, peerName)
+                    else -> stringResource(R.string.live_help)
+                }
+            ),
+            closeLabel = stringResource(R.string.live_stop),
+            onClose = ::stopLive,
+        )
+    }
     // What the next message answers, and whether it is looked at once: said above where it is written.
     val onOnceChoice = { choice: Int -> onceChoice = choice }
     if (answered != null) {
@@ -1296,6 +1380,25 @@ private fun MessageInput(
                         }
                     },
                 ) { Icon(MediaIcons.File, contentDescription = null, tint = it) }
+                AttachTile(
+                    stringResource(R.string.attach_live),
+                    Modifier.weight(1f),
+                    onClick = {
+                        attachOpen = false
+                        if (live) {
+                            stopLive()
+                        } else if (!connected) {
+                            // Nothing waits for later: there is nobody to show it to.
+                            Toast.makeText(context, R.string.live_needs_link, Toast.LENGTH_SHORT).show()
+                        } else {
+                            live = true
+                            onceChoice = ONCE_OFF
+                            emojiOpen = false
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
+                    },
+                ) { Icon(MediaIcons.Eye, contentDescription = null, tint = it) }
             }
         }
     }
@@ -1382,7 +1485,8 @@ private fun MessageInput(
         ) {
             Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.attach_open))
         }
-        if (draft.text.isNotBlank()) {
+        // Live, there is nothing to send: what is written is already where it goes.
+        if (draft.text.isNotBlank() && !live) {
             // Touched, it sends. Held down, it makes what is written a message looked at once,
             // or an ordinary one again: the arrow changes colour, and the choice shows above.
             val armed = onceChoice != ONCE_OFF

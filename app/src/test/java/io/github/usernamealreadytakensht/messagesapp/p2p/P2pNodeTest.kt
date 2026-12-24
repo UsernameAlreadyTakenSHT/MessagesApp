@@ -1492,6 +1492,49 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `what is written live shows on the other side as it is written and is kept nowhere`(): Unit = runBlocking {
+        conversation()
+        val before = bob.messages.value[alice.id]!!.size
+
+        alice.showLive(bob.id, "he")
+        alice.showLive(bob.id, "hello th")
+        withTimeout(5_000) { bob.liveFrom.first { it[alice.id] == "hello th" } }
+        // Bob's device says it shows it, and no message came of it on either side.
+        withTimeout(5_000) { alice.liveShownTo.first { bob.id in it } }
+        assertEquals(before, bob.messages.value[alice.id]!!.size)
+        assertEquals(before, alice.messages.value[bob.id]!!.size)
+
+        // Erased, it is gone from the other screen; so is the word that it was shown.
+        alice.showLive(bob.id, "")
+        withTimeout(5_000) { bob.liveFrom.first { alice.id !in it } }
+        withTimeout(5_000) { alice.liveShownTo.first { bob.id !in it } }
+
+        // It goes with the link, and nothing of it waits for the next one.
+        alice.showLive(bob.id, "still here")
+        withTimeout(5_000) { bob.liveFrom.first { it[alice.id] == "still here" } }
+        alice.stop()
+        withTimeout(5_000) { bob.liveFrom.first { alice.id !in it } }
+        assertEquals(before, bob.messages.value[alice.id]!!.size)
+    }
+
+    @Test
+    fun `a stranger shows nothing live`(): Unit = runBlocking {
+        // Carol reached for Alice, who has only been asked: what Carol writes live is not shown.
+        val carol = node("Carol")
+        try {
+            carol.start()
+            carol.connect(routeTo(alice))
+            carol.showLive(alice.id, "let me in")
+            carol.sendText(alice.id, "after")
+            alice.awaitMessage(carol.id) { it.text == "after" }
+            assertTrue(alice.liveFrom.value.isEmpty())
+            assertTrue(carol.liveShownTo.value.isEmpty())
+        } finally {
+            carol.stop()
+        }
+    }
+
+    @Test
     fun `an emoji put on a message while the peer is away reaches it at the next link`(): Unit = runBlocking {
         conversation()
         bob.stop()

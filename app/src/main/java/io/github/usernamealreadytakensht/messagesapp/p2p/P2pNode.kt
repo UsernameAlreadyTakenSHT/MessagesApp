@@ -128,6 +128,22 @@ class P2pNode(
     /** Every peer that is a contact, visible, connected, or has a conversation, by id. */
     val peers: StateFlow<Map<String, PeerInfo>> = _peers.asStateFlow()
 
+    private val _liveFrom = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * What each contact is writing right now and shows without sending it, by id. On screen
+     * only: it is in no conversation, is written nowhere, and goes with the link.
+     */
+    val liveFrom: StateFlow<Map<String, String>> = _liveFrom.asStateFlow()
+
+    private val _liveShownTo = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The contacts whose device said that what is written to them live is on its screen. */
+    val liveShownTo: StateFlow<Set<String>> = _liveShownTo.asStateFlow()
+
+    /** What the user is writing live to each contact, by id: what is wanted on their screen. */
+    private val liveWanted = MutableStateFlow<Map<String, String>>(emptyMap())
+
     private val _blocked = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /**
@@ -645,6 +661,16 @@ class P2pNode(
      * Whether the peer can be told now what was put on [message] here: not while it has not
      * confirmed the message itself, of which it may have nothing yet.
      */
+    /**
+     * Shows [text] to [peerId] as it is written, without ever sending it as a message: it is
+     * kept nowhere, here or there, and an empty one takes it off their screen. Only to a
+     * contact, and only over a link that is open: there is nothing to catch up with later.
+     */
+    fun showLive(peerId: String, text: String) {
+        val shown = text.take(LiveText.MAX_LENGTH)
+        liveWanted.update { if (shown.isEmpty()) it - peerId else it + (peerId to shown) }
+    }
+
     private fun owesReaction(message: ChatMessage) =
         message.reactionOwed && (!message.outgoing || message.status == ChatMessage.Status.DELIVERED)
 
@@ -1284,6 +1310,17 @@ class P2pNode(
 
                     is Frame.Reacted -> reactionTold(peerId, frame.msgId, frame.mine, frame.emoji)
 
+                    is Frame.Live -> {
+                        // Only from a contact: someone who only asked shows nothing here.
+                        if (_peers.value[peerId]?.isContact == true) {
+                            val first = frame.text.isNotEmpty() && peerId !in _liveFrom.value
+                            _liveFrom.update { if (frame.text.isEmpty()) it - peerId else it + (peerId to frame.text) }
+                            if (first) link.send(Frame.LiveShown)
+                        }
+                    }
+
+                    Frame.LiveShown -> if (peerId in liveWanted.value) _liveShownTo.update { it + peerId }
+
                     is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
                     is Frame.Timer -> adoptTimer(peerId, frame)
                     Frame.Ping -> link.send(Frame.Pong)
@@ -1303,6 +1340,10 @@ class P2pNode(
                             val known = peers[peerId] ?: return@update peers
                             peers + (peerId to known.copy(state = LinkState.DISCONNECTED, linkedVia = null))
                         }
+                        // What was written live was only ever on a screen: it goes with the link.
+                        _liveFrom.update { it - peerId }
+                        _liveShownTo.update { it - peerId }
+                        liveWanted.update { it - peerId }
                     }
                 }
                 // What was on its way stopped there, and goes on with the next link.
@@ -1604,6 +1645,25 @@ class P2pNode(
     }
 
     init {
+        // What is written live leaves in the order it was written; when several wait, only
+        // the latest does, which is all that is still worth showing.
+        scope.launch {
+            var shown = emptyMap<String, String>()
+            liveWanted.collect { wanted ->
+                for (peerId in shown.keys + wanted.keys) {
+                    val text = wanted[peerId].orEmpty()
+                    if (text == shown[peerId].orEmpty()) continue
+                    if (text.isEmpty()) _liveShownTo.update { it - peerId }
+                    if (_peers.value[peerId]?.isContact != true) continue
+                    try {
+                        linkFor(peerId)?.send(Frame.Live(text))
+                    } catch (_: IOException) {
+                        // The link is going: what it carried goes with it.
+                    }
+                }
+                shown = wanted
+            }
+        }
         // Last, once everything above exists. What is due goes when it is due: looked at
         // whenever something changes, then again when time alone brings the next one.
         scope.launch {
