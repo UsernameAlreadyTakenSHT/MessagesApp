@@ -301,6 +301,9 @@ private fun eraseLabel(tries: Int): String =
  * What goes with a lock, under the choice of one: when the app locks by itself and, with a PIN
  * or password, what erases everything: wrong attempts, and a second secret, the duress code.
  * [onDuress] sets that code, or removes it given null, and says whether it was taken.
+ *
+ * All of it always shows, greyed where the lock chosen does not allow it: without a lock
+ * nothing of it applies, and the phone's own lock counts its own attempts.
  */
 @Composable
 fun LockExtras(
@@ -312,11 +315,17 @@ fun LockExtras(
     duress: Boolean,
     onDuress: suspend (String?) -> Boolean,
 ) {
-    if (kind == LockKind.NONE) return
+    val locked = kind != LockKind.NONE
+    val secret = kind == LockKind.PIN || kind == LockKind.PASSWORD
     var picking by remember { mutableIntStateOf(0) }
     SettingsDivider()
-    SettingsRow(stringResource(R.string.auto_lock_title), summary = autoLockLabel(autoLockMs), onClick = { picking = 1 })
-    if (picking == 1) {
+    SettingsRow(
+        stringResource(R.string.auto_lock_title),
+        summary = autoLockLabel(autoLockMs),
+        enabled = locked,
+        onClick = { picking = 1 },
+    )
+    if (picking == 1 && locked) {
         ChoiceDialog(
             title = stringResource(R.string.auto_lock_title),
             options = (AppLock.AUTO_LOCK_CHOICES + autoLockMs).distinct().sorted().map { it to autoLockLabel(it) },
@@ -325,11 +334,14 @@ fun LockExtras(
             onDismiss = { picking = 0 },
         )
     }
-    // The phone's own lock counts its own attempts.
-    if (kind != LockKind.PIN && kind != LockKind.PASSWORD) return
-    val pin = kind == LockKind.PIN
-    SettingsRow(stringResource(R.string.erase_after_title), summary = eraseLabel(eraseAfter), onClick = { picking = 2 })
-    if (picking == 2) {
+    val pin = kind != LockKind.PASSWORD
+    SettingsRow(
+        stringResource(R.string.erase_after_title),
+        summary = eraseLabel(eraseAfter),
+        enabled = secret,
+        onClick = { picking = 2 },
+    )
+    if (picking == 2 && secret) {
         ChoiceDialog(
             title = stringResource(R.string.erase_after_title),
             options = (AppLock.ERASE_CHOICES + eraseAfter).distinct().sorted().map { it to eraseLabel(it) },
@@ -341,9 +353,10 @@ fun LockExtras(
     SettingsRow(
         stringResource(if (pin) R.string.duress_pin else R.string.duress_password),
         summary = stringResource(if (duress) R.string.duress_on else R.string.timer_off),
+        enabled = secret,
         onClick = { picking = 3 },
     )
-    if (picking == 3) DuressDialog(pin, duress, onDuress, onDismiss = { picking = 0 })
+    if (picking == 3 && secret) DuressDialog(pin, duress, onDuress, onDismiss = { picking = 0 })
 }
 
 /** Where the duress code is typed, twice, or removed. */

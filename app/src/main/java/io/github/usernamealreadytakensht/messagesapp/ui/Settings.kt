@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import io.github.usernamealreadytakensht.messagesapp.R
 /**
  * One line: what it is about, under it the value in force or a word of explanation, and maybe an
  * icon before. With [onClick] it leads somewhere; [danger] is for what cannot be taken back.
+ * Not [enabled], it shows greyed and leads nowhere: there, but not for now.
  */
 @Composable
 internal fun SettingsRow(
@@ -50,13 +52,15 @@ internal fun SettingsRow(
     icon: (@Composable () -> Unit)? = null,
     danger: Boolean = false,
     warn: Boolean = false,
+    enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
+            .alpha(if (enabled) 1f else 0.38f)
             .heightIn(min = 56.dp)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
