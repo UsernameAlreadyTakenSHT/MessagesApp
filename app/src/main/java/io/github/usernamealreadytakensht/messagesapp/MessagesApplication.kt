@@ -24,7 +24,6 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Signer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transport
 import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTransport
 import io.github.usernamealreadytakensht.messagesapp.p2p.lan.LanDiscovery
-import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -562,8 +561,8 @@ class MessagesApplication : Application() {
         }
     }
 
-    /** The addresses of the links made to be used once that nobody has used yet. */
-    val oneTimeLinks: StateFlow<List<String>> get() = tor.oneTimeLinks
+    /** The links made to be used once that nobody has used yet. */
+    val oneTimeLinks: StateFlow<List<TorTransport.OneTimeLink>> get() = tor.oneTimeLinks
 
     /**
      * Makes a link that works for one person, once, and returns its address; null if it could
@@ -580,8 +579,6 @@ class MessagesApplication : Application() {
     fun cancelOneTimeLinks(onion: String? = null) {
         scope.launch { tor.cancelOneTimeLinks(onion) }
     }
-    private var relay: RelayClient? = null
-    private var relayWatcher: Job? = null
     private var retrying: Job? = null
 
     private val gate = Mutex()
@@ -621,16 +618,6 @@ class MessagesApplication : Application() {
 
     /** The address that goes in this profile's link and QR code, or null while there is none. */
     val onion: StateFlow<String?> get() = node.invite
-
-    private val _relayAddress by lazy { MutableStateFlow(prefs.getString(KEY_RELAY, "").orEmpty()) }
-
-    /** The relay server as the user typed it, "host" or "host:port"; empty for none. */
-    val relayAddress: StateFlow<String> get() = _relayAddress.asStateFlow()
-
-    private val _relayOnline = MutableStateFlow(false)
-
-    /** Whether this device is registered with the relay, hence reachable from the Internet. */
-    val relayOnline: StateFlow<Boolean> = _relayOnline.asStateFlow()
 
     private val _messageNotifications by lazy {
         val saved = appPrefs.getString(KEY_MESSAGE_NOTIFICATIONS, null) ?: prefs.getString(KEY_MESSAGE_NOTIFICATIONS, null)
@@ -749,34 +736,6 @@ class MessagesApplication : Application() {
                 bluetooth.refreshAdvertising()
             }
         }
-    }
-
-    fun setRelay(address: String) {
-        val clean = address.trim()
-        if (clean == _relayAddress.value) return
-        prefs.edit().putString(KEY_RELAY, clean).apply()
-        _relayAddress.value = clean
-        scope.launch { gate.withLock { connectRelay() } }
-    }
-
-    /** (Re)connects to the configured relay, or disconnects if there is none. */
-    private fun connectRelay() {
-        relay?.stop()
-        relayWatcher?.cancel()
-        relay = null
-        node.routeAnywhere = null
-        _relayOnline.value = false
-
-        val address = _relayAddress.value
-        if (address.isEmpty()) return
-        val host = address.substringBeforeLast(':', address)
-        val port = address.substringAfterLast(':', "").toIntOrNull() ?: RelayClient.DEFAULT_PORT
-        val client = RelayClient(host, port, signer, scope) { node.accept(it, Transport.INTERNET) }
-        relay = client
-        // Without a registration there is no point asking the relay for anyone.
-        node.routeAnywhere = { peerId -> if (client.online.value) client.routeTo(peerId) else null }
-        relayWatcher = scope.launch { client.online.collect { _relayOnline.value = it } }
-        client.start()
     }
 
     private val needsLocalNetworkPermission get() = Build.VERSION.SDK_INT >= LOCAL_NETWORK_PERMISSION_SDK
@@ -941,7 +900,6 @@ class MessagesApplication : Application() {
         fun storageKeyAlias(profile: String) = if (profile == FIRST_PROFILE) "storage" else "storage_$profile"
 
         const val KEY_NAME = "name"
-        const val KEY_RELAY = "relay"
         const val KEY_CONTACTS = "contacts"
         const val KEY_BLOCKED = "blocked"
         const val KEY_READ = "read"

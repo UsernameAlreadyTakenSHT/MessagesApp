@@ -92,8 +92,6 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
-    // The relay server, to test the Internet transport against the real thing.
-    testImplementation(project(":relay"))
     // Real org.json for the JVM tests: the one in android.jar is a stub.
     testImplementation(libs.org.json)
 }

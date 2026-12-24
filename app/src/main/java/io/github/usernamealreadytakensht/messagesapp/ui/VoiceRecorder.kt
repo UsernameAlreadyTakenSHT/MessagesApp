@@ -1,5 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import android.content.Context
 import android.media.MediaRecorder
 import android.os.Build
@@ -124,7 +128,13 @@ internal class VoiceRecorder(context: Context, val file: File) {
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun RecordingBar(recorder: VoiceRecorder, onSend: () -> Unit, onCancel: () -> Unit) {
+internal fun RecordingBar(
+    recorder: VoiceRecorder,
+    onSend: () -> Unit,
+    onCancel: () -> Unit,
+    once: Boolean,
+    onToggleOnce: () -> Unit,
+) {
     var elapsed by remember(recorder) { mutableLongStateOf(0L) }
     LaunchedEffect(recorder) {
         while (true) {
@@ -136,6 +146,7 @@ internal fun RecordingBar(recorder: VoiceRecorder, onSend: () -> Unit, onCancel:
     // Off screen, Android cuts the microphone: what was said so far is kept, to send or not.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { recorder.stop() }
 
+    val label = stringResource(if (once) R.string.once_cancel else R.string.once_chip)
     Row(
         Modifier
             .fillMaxWidth()
@@ -164,6 +175,18 @@ internal fun RecordingBar(recorder: VoiceRecorder, onSend: () -> Unit, onCancel:
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
+        // Whether what is said leaves to be listened to once: for how long shows above, once it is on.
+        IconToggleButton(
+            checked = once,
+            onCheckedChange = { onToggleOnce() },
+            modifier = Modifier.size(44.dp),
+            colors = IconButtonDefaults.iconToggleButtonColors(
+                checkedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                checkedContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            ),
+        ) {
+            Box(Modifier.semantics { contentDescription = label }) { OnceMark(LocalContentColor.current, Modifier.size(24.dp)) }
+        }
         FilledIconButton(onClick = onSend, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(44.dp)) {
             Icon(
                 Icons.AutoMirrored.Filled.Send,

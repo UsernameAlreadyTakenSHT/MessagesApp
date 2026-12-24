@@ -89,10 +89,13 @@ class TorTransport(
     private val _status = MutableStateFlow(Status.OFF)
     val status: StateFlow<Status> = _status.asStateFlow()
 
-    private val _oneTimeLinks = MutableStateFlow<List<String>>(emptyList())
+    /** A link made to be used once: where it leads, and when it stops working if nobody used it. */
+    data class OneTimeLink(val onion: String, val expiresAt: Long)
 
-    /** The addresses of the links made to be used once that nobody has used yet, oldest first. */
-    val oneTimeLinks: StateFlow<List<String>> = _oneTimeLinks.asStateFlow()
+    private val _oneTimeLinks = MutableStateFlow<List<OneTimeLink>>(emptyList())
+
+    /** The links made to be used once that nobody has used yet, oldest first. */
+    val oneTimeLinks: StateFlow<List<OneTimeLink>> = _oneTimeLinks.asStateFlow()
 
     private var started = false
     private var service: TorService? = null
@@ -238,8 +241,29 @@ class TorTransport(
 
     /** The app is on screen again: contacts that could not be reached get another try. */
     fun onForeground() {
-        if (_status.value == Status.ON) node.dialContacts()
+        if (_status.value != Status.ON) return
+        node.dialContacts()
+        scope.launch { expireOneTimeLinks() }
     }
+
+    /**
+     * Retires the links made to be used once that nobody used in time: a link given out and
+     * forgotten does not stay a way in for ever.
+     */
+    private suspend fun expireOneTimeLinks() = withContext(Dispatchers.IO) {
+        val gone = synchronized(publishing) {
+            val names = services.keys.filter { it.startsWith(ONCE) && expired(it) }
+            names.forEach { close(it, forget = true) }
+            if (names.isNotEmpty()) listOneTimeLinks()
+            names.size
+        }
+        if (gone > 0) onEvent("$gone one-time link${if (gone == 1) "" else "s"} nobody used expired")
+    }
+
+    /** When the link kept under [name] was made: it is written in the name. */
+    private fun madeAt(name: String) = name.removePrefix(ONCE).substringBefore('_').toLongOrNull() ?: 0L
+
+    private fun expired(name: String) = System.currentTimeMillis() >= madeAt(name) + ONE_TIME_LINK_LIFE_MS
 
     private suspend fun run() {
         val service = bind()
@@ -256,7 +280,10 @@ class TorTransport(
                 // Nobody left to wait for, as when there is no contact at all.
                 retireShared()
             }
-            for (name in keys.names().filter { it.startsWith(ONCE) }.sorted()) openOnce(control, name)
+            for (name in keys.names().filter { it.startsWith(ONCE) }.sorted()) {
+                // Ran out while the app was not running: it is not put back.
+                if (expired(name)) keys.save(name, null) else openOnce(control, name)
+            }
             listOneTimeLinks()
             announced()
         }
@@ -278,6 +305,7 @@ class TorTransport(
         while (true) {
             delay(RETRY_INTERVAL_MS)
             node.dialContacts(onlyWithUnsent = true)
+            expireOneTimeLinks()
         }
     }
 
@@ -341,7 +369,8 @@ class TorTransport(
 
     /** Called under [publishing]. */
     private fun listOneTimeLinks() {
-        _oneTimeLinks.value = services.filterKeys { it.startsWith(ONCE) }.toSortedMap().values.map { it.onion }
+        _oneTimeLinks.value = services.filterKeys { it.startsWith(ONCE) }.toSortedMap()
+            .map { (name, door) -> OneTimeLink(door.onion, madeAt(name) + ONE_TIME_LINK_LIFE_MS) }
     }
 
     /**
@@ -352,7 +381,9 @@ class TorTransport(
         val oneAtATime = Mutex()
         return open(control, name) { duplex ->
             oneAtATime.withLock {
-                if (synchronized(publishing) { name !in services }) {
+                // Used or cancelled meanwhile, or too old: whatever the clock that retires it
+                // is doing, nobody comes in through a link whose time is over.
+                if (synchronized(publishing) { name !in services } || expired(name)) {
                     duplex.close()
                     return@withLock
                 }
@@ -496,6 +527,9 @@ class TorTransport(
 
         /** How many links made to be used once can wait at the same time: each is an address to keep up. */
         const val MAX_ONE_TIME_LINKS = 5
+
+        /** How long a link made to be used once waits for someone to use it. */
+        const val ONE_TIME_LINK_LIFE_MS = 7L * 24 * 3_600_000
 
         /** Followed by a contact's id: the key of the address that contact was given. */
         private const val PEER = "peer_"

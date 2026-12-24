@@ -44,8 +44,9 @@ object Film {
             when (type) {
                 "moov", "trak", "mdia" -> walk(file, body, next, type)
                 "mvhd", "tkhd", "mdhd" -> forgetDates(file, body, next)
-                // What the recorder says about itself, and where the film was taken if it knew.
-                "meta", "udta" -> if (inside == "moov" || inside == "trak") empty(file, at, body, next)
+                // What the recorder says about itself, and where the film was taken if it knew;
+                // "uuid" is where a phone puts notes of a kind of its own.
+                "meta", "udta", "uuid" -> if (inside == "" || inside == "moov" || inside == "trak") empty(file, at, body, next)
             }
             at = next
         }

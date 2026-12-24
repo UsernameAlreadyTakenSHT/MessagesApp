@@ -12,20 +12,29 @@
     <string name="link_new_title">Make a new link?</string>
     <string name="link_new_body">The QR code and link you gave out so far stop working: nobody can add you with them any more, nor tell whether you are connected. Your contacts are not affected.</string>
     <string name="invite_once_title">One-time links</string>
-    <string name="invite_once_help">A link for one person: it stops working as soon as someone has used it, and it works even while \"Accept new contacts\" is off. Whoever uses it still waits for you to accept them.</string>
+    <string name="invite_once_help">A link for one person: it stops working as soon as someone has used it, or after a week if nobody has, and it works even while \"Accept new contacts\" is off. Whoever uses it still waits for you to accept them.</string>
     <string name="invite_once_new">New one-time link</string>
     <string name="invite_once_waiting">Link %1$d · not used yet</string>
+    <plurals name="invite_once_expires_days">
+        <item quantity="one">Expires in %d day</item>
+        <item quantity="other">Expires in %d days</item>
+    </plurals>
+    <plurals name="invite_once_expires_hours">
+        <item quantity="one">Expires in %d hour</item>
+        <item quantity="other">Expires in %d hours</item>
+    </plurals>
+    <string name="invite_once_expires_soon">Expires in less than an hour</string>
     <string name="invite_once_show">Show</string>
     <string name="invite_once_cancel">Cancel link %1$d</string>
     <string name="invite_once_tor">Available once Tor is connected.</string>
     <string name="invite_once_full">Too many links are waiting (limit: %1$d). Cancel one first.</string>
     <string name="invite_once_failed">The link could not be made. Try again in a moment.</string>
     <string name="invite_once_shown_title">One-time link</string>
-    <string name="invite_once_shown_body">Have this code scanned, or send the link. It works once, for the first person who uses it.</string>
+    <string name="invite_once_shown_body">Have this code scanned, or send the link. It works once, for the first person who uses it within a week.</string>
     <string name="invite_once_qr">QR code of the one-time link</string>
     <string name="profile_invitations_off">Your link and QR code are switched off: nobody new can add you. To be added, turn on \"Accept new contacts\" in the options, under Privacy.</string>
     <string name="invitations_title">Accept new contacts</string>
-    <string name="invitations_help">On, whoever has your link or QR code can ask to be a contact, and can tell whether this phone is connected. Off, they lead nowhere: nobody new can reach you. Your contacts are not affected either way.</string>
+    <string name="invitations_help">Anyone with your link or QR code can ask to be a contact.</string>
     <string name="emoji_open">Emoji</string>
     <string name="emoji_keyboard">Keyboard</string>
     <string name="emoji_smileys">Smileys</string>
@@ -41,7 +50,7 @@
     <string name="timer_off">Off</string>
     <string name="timer_after_sent">After sending</string>
     <string name="timer_after_seen">After seen</string>
-    <string name="timer_help_shared">One setting for both: %1$s can change it too, and needs this version of the app or a later one. Each device deletes its own copy, and nothing can force the other to.</string>
+    <string name="timer_help_shared">One setting for both: %1$s can change it too.</string>
     <string name="timer_mark">Disappearing message</string>
     <plurals name="duration_seconds">
         <item quantity="one">%d second</item>
@@ -67,9 +76,7 @@
         <item quantity="one">%d year</item>
         <item quantity="other">%d years</item>
     </plurals>
-    <string name="timer_default_help">For the conversations that start from now on: with someone you add, or whose request you accept, unless they chose first. Those you already have keep their own setting, in the contact\'s details.</string>
     <string name="options_history">Messages</string>
-    <string name="history_help">What this device keeps of every conversation that has no rule of its own, whatever your contacts do with their copies. A conversation gets its own in the contact\'s details.</string>
     <string name="keep_title">Kept on this device</string>
     <string name="keep_usual">Same as the others</string>
     <string name="keep_own">A rule for this conversation</string>
@@ -117,7 +124,6 @@
     <string name="transport_bluetooth">Bluetooth</string>
     <string name="transport_tor">Tor</string>
     <string name="transport_tor_starting">Tor · starting…</string>
-    <string name="transport_internet">Relay</string>
 
     <string name="searching_title">No contacts yet</string>
     <string name="searching_body">Add someone with the + button: scan the QR code of their profile, or paste their link.</string>
@@ -127,7 +133,6 @@
     <string name="state_connecting">Connecting…</string>
     <string name="state_available">In range · %1$s</string>
     <string name="state_tor">Not connected</string>
-    <string name="state_internet">Reachable through the relay</string>
     <string name="state_offline">Offline</string>
 
     <string name="add">Add</string>
@@ -140,16 +145,37 @@
     <string name="add_by_id_field">Contact\'s identifier or link</string>
     <string name="add_by_id_invalid">This is not a valid identifier.</string>
     <string name="cancel">Cancel</string>
-    <string name="message_actions">Reply, copy or delete</string>
+    <string name="message_actions">React, reply, copy or delete</string>
+    <string name="reaction_add">React with this</string>
+    <string name="reaction_remove">Remove your reaction</string>
+    <string name="reaction_more">More reactions</string>
     <string name="message_reply">Reply</string>
     <string name="reply_self">You</string>
     <string name="reply_to">Replying to %1$s</string>
     <string name="reply_gone">Message not available</string>
     <string name="reply_show">Show the message</string>
     <string name="reply_cancel">Cancel the reply</string>
-    <string name="attach_open">Camera, voice message, view once</string>
+    <string name="attach_open">Camera, gallery, file, voice message</string>
     <string name="attach_camera">Camera</string>
-    <string name="attach_voice">Voice message</string>
+    <string name="attach_gallery">Gallery</string>
+    <string name="attach_file">File</string>
+    <string name="source_app">From app</string>
+    <string name="source_phone">From phone</string>
+    <string name="file_send_title">Send this file?</string>
+    <string name="file_send_body">%1$s is sent as it is: whatever it says about you or your phone goes with it. A photo or a video picked from the gallery is cleaned of that first.</string>
+    <string name="file_too_large_title">File too large</string>
+    <string name="file_too_large">%1$s cannot be sent: %2$s at most.</string>
+    <string name="file_kept">%1$s · Kept in the app</string>
+    <string name="file_export">Save a copy</string>
+    <string name="file_export_body">This file is kept inside the app, encrypted: no other app can read it. A copy saved elsewhere on the phone can be read by other apps, and is not deleted with the message.</string>
+    <string name="file_saved">Copy saved</string>
+    <string name="file_save_failed">The copy could not be saved</string>
+    <string name="media_send_image">Send this photo?</string>
+    <string name="media_send_video">Send this video?</string>
+    <string name="import_failed">This could not be read, and was not sent</string>
+    <string name="import_too_large">Too large to be sent</string>
+    <string name="import_video_as_is">This video could not be cleaned: it is sent as it is</string>
+    <string name="attach_voice">Voice</string>
     <string name="once_choice_closed">No timer</string>
     <string name="once_choice_seconds">%1$d s</string>
     <string name="once_chip">View once</string>
@@ -159,6 +185,7 @@
     <string name="once_image">View-once photo</string>
     <string name="once_video">View-once video</string>
     <string name="once_audio">View-once voice message</string>
+    <string name="once_file">View-once file</string>
     <string name="once_tap">Tap to view</string>
     <string name="once_tap_timed">Tap to view · %1$d s</string>
     <string name="once_timed">Visible for %1$d s</string>
@@ -213,8 +240,9 @@
     <string name="message_encrypted">Encrypted</string>
     <string name="screen_security_title">Screen security</string>
     <string name="screen_security_help">Blocks screenshots and screen recordings of the app on this phone, and hides it in the list of recent apps.</string>
+    <string name="incognito_keyboard_title">Incognito keyboard</string>
+    <string name="incognito_keyboard_help">Always on: the keyboard is asked not to learn what you type.</string>
     <string name="screen_security_locked">Always on while the app has a lock: screenshots and screen recordings are blocked, and the app is hidden in the list of recent apps.</string>
-    <string name="capture_note">If a screenshot or a screen recording is taken while a conversation is open, the other person is told, and it is written in the conversation, whether screen security blocked it or not. Android reports screenshots from version 14 and recordings from version 15; nothing can tell when a screen is photographed with another device.</string>
     <string name="capture_screenshot">%1$s took a screenshot</string>
     <string name="capture_recording">%1$s started recording the screen</string>
     <string name="capture_screenshot_own">You took a screenshot</string>
@@ -228,9 +256,11 @@
     <string name="receiving_image">Receiving a photo · %1$d%%</string>
     <string name="receiving_video">Receiving a video · %1$d%%</string>
     <string name="receiving_audio">Receiving a voice message · %1$d%%</string>
+    <string name="receiving_file">Receiving a file · %1$d%%</string>
     <string name="media_image">Photo</string>
     <string name="media_video">Video</string>
     <string name="media_audio">Voice message</string>
+    <string name="media_file">File</string>
     <string name="media_unavailable">Unavailable</string>
     <string name="media_play">Play</string>
     <string name="media_pause">Pause</string>
@@ -297,10 +327,9 @@
     <string name="battery_allowed">The app is allowed to run in the background without restriction.</string>
     <string name="timer_summary_sent">%1$s after sending</string>
     <string name="timer_summary_seen">%1$s after seen</string>
-    <string name="timer_default_title">Default timer for new conversations</string>
+    <string name="timer_default_title">Disappearing messages · new conversations</string>
     <string name="keep_age">Keep messages</string>
     <string name="keep_limit">Conversation length limit</string>
-    <string name="keep_note">Only what this device keeps: %1$s is not told, and their copy is not touched.</string>
     <string name="options_help">Help</string>
     <string name="options_security">App security</string>
     <string name="options_contacts">Contacts</string>
@@ -314,5 +343,4 @@
     <string name="contact_identity">Identifier</string>
     <string name="contact_nickname">Nickname</string>
     <string name="contact_nickname_none">None</string>
-    <string name="timer_help">Two timers, set apart. After sending: a message is deleted from both devices that long after it is sent, seen or not. After seen: that long after the person it was written to has seen it. With both, whichever comes first.</string>
 </resources>

@@ -38,6 +38,8 @@ sealed interface Frame {
         val height: Int = 0,
         val once: Once? = null,
         val reply: Reply? = null,
+        val name: String = "",
+        val imported: Boolean = false,
     ) : Frame
 
     /** The message [msgId], written by the peer to be looked at once, was opened. Answered by an [Ack]. */
@@ -69,7 +71,15 @@ sealed interface Frame {
     /** The peer did what a [Delete] with the same fields asked, or had nothing to delete. */
     data class Deleted(val msgId: String, val mine: Boolean) : Frame
 
-    /** Where the sender can be reached through Tor from now on, or null for nowhere. */
+    /**
+     * The sender put [emoji] on the message [msgId], in place of what it had put there before;
+     * null takes it off. [mine] is true if whoever sends this frame wrote the message.
+     */
+    data class React(val msgId: String, val mine: Boolean, val emoji: String?) : Frame
+
+    /** The peer took note of a [React] with the same fields, or had no such message. */
+    data class Reacted(val msgId: String, val mine: Boolean, val emoji: String?) : Frame
+
     /**
      * Where the sender can be dialed through Tor: [onion] is for its contacts only, [invite]
      * is the address of its link and QR code, there for whoever it gave them to.
@@ -124,6 +134,9 @@ object Wire {
                     .put("id", frame.msgId).put("ts", frame.timestamp)
                     .put("kind", frame.kind.name.lowercase()).put("size", frame.size).put("hash", frame.hash)
                     .put("dur", frame.durationMs).put("w", frame.width).put("h", frame.height)
+                if (frame.name.isNotEmpty()) json.put("name", frame.name)
+                // Said only of what was not taken in the app, as nothing was before this was said.
+                if (frame.imported) json.put("src", "phone")
                 frame.timer?.sentMs?.let { json.put("ttl", it) }
                 frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
                 extras(json, frame.once, frame.reply)
@@ -145,6 +158,8 @@ object Wire {
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
+            is Frame.React -> json.put("t", "react").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
+            is Frame.Reacted -> json.put("t", "reacted").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
@@ -178,6 +193,7 @@ object Wire {
                         json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
                         json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
                         if (type == "media_once") Once.of(json.optLong("show")) else null, reply(json),
+                        Attachment.cleanName(json.optString("name")), json.optString("src") == "phone",
                     )
                 }
                 "captured" -> {
@@ -189,6 +205,9 @@ object Wire {
                 "ack" -> Frame.Ack(json.getString("id"))
                 "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
                 "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
+                // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
+                "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
+                "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong

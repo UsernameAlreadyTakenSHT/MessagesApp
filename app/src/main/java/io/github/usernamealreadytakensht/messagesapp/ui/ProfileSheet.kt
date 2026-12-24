@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -64,7 +65,7 @@ fun ProfileSheet(
     suggestName: () -> String,
     onNewLink: () -> Unit,
     torReady: Boolean,
-    oneTimeLinks: List<String>,
+    oneTimeLinks: List<TorTransport.OneTimeLink>,
     oneTimeLink: (onion: String) -> String,
     onNewOneTimeLink: (onMade: (String?) -> Unit) -> Unit,
     onCancelOneTimeLink: (onion: String) -> Unit,
@@ -80,8 +81,8 @@ fun ProfileSheet(
     var shownOnce by rememberSaveable { mutableStateOf<String?>(null) }
     var onceFailed by rememberSaveable { mutableStateOf(false) }
 
-    // Gone from the list: it was used, or cancelled. Nothing left to show.
-    shownOnce?.takeIf { it in oneTimeLinks }?.let { onion ->
+    // Gone from the list: it was used, cancelled, or its time ran out. Nothing left to show.
+    shownOnce?.takeIf { shown -> oneTimeLinks.any { it.onion == shown } }?.let { onion ->
         val link = oneTimeLink(onion)
         val shareText = stringResource(R.string.share_text, link)
         AlertDialog(
@@ -277,13 +278,20 @@ fun ProfileSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    oneTimeLinks.forEachIndexed { index, onion ->
+                    oneTimeLinks.forEachIndexed { index, waiting ->
+                        val onion = waiting.onion
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                stringResource(R.string.invite_once_waiting, index + 1),
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.invite_once_waiting, index + 1),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    expiryLabel(waiting.expiresAt - System.currentTimeMillis()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             TextButton(onClick = { shownOnce = onion }, shapes = ButtonDefaults.shapes()) {
                                 Text(stringResource(R.string.invite_once_show))
                             }
@@ -367,5 +375,16 @@ fun ProfileSheet(
                 Text(stringResource(R.string.profile_new))
             }
         }
+    }
+}
+
+/** How long a link made to be used once still works, in words. */
+@Composable
+private fun expiryLabel(leftMs: Long): String {
+    val hours = (leftMs / 3_600_000).toInt()
+    return when {
+        hours >= 24 -> pluralStringResource(R.plurals.invite_once_expires_days, hours / 24, hours / 24)
+        hours >= 1 -> pluralStringResource(R.plurals.invite_once_expires_hours, hours, hours)
+        else -> stringResource(R.string.invite_once_expires_soon)
     }
 }

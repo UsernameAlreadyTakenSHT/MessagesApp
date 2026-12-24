@@ -51,7 +51,7 @@ class MediaFiles(private val dir: File) : AttachmentStore {
     }
 
     /**
-     * Keeps what [source] holds, which was just taken on this device, and returns what a
+     * Keeps what [source] holds, which was just taken or chosen on this device, and returns what a
      * message says of it. Fails, keeping nothing, on what is empty or larger than can be sent.
      */
     @Throws(IOException::class)
@@ -61,6 +61,8 @@ class MediaFiles(private val dir: File) : AttachmentStore {
         durationMs: Long = 0,
         width: Int = 0,
         height: Int = 0,
+        name: String = "",
+        imported: Boolean = false,
     ): Attachment {
         val incoming = receive()
         try {
@@ -77,7 +79,10 @@ class MediaFiles(private val dir: File) : AttachmentStore {
             }
             if (size == 0L) throw IOException("Nothing to keep")
             incoming.finish()
-            return Attachment(kind, size, Keys.encode(digest.digest()), durationMs, width, height, incoming.file, incoming.key)
+            return Attachment(
+                kind, size, Keys.encode(digest.digest()), durationMs, width, height, incoming.file, incoming.key,
+                Attachment.cleanName(name), imported,
+            )
         } catch (e: IOException) {
             incoming.discard()
             throw e

@@ -3,7 +3,8 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 import java.io.IOException
 
 /**
- * What a message carries besides words: a picture, a film or a voice, taken in the app.
+ * What a message carries besides words: a picture, a film or a voice, taken in the app or
+ * chosen on the phone, or a file of any other sort.
  *
  * @property size how many bytes it is.
  * @property hash the SHA-256 of those bytes: what arrives is kept only if it is the same.
@@ -11,6 +12,10 @@ import java.io.IOException
  * @property width as its sender has it, like [height]: the shape to leave for it on screen.
  * @property file where this device keeps it, see [AttachmentStore]. Never said to anyone.
  * @property key what it is encrypted with there. Never said to anyone.
+ * @property name what a file is called, as its sender has it and within what [cleanName]
+ *   lets through; empty for a picture, a film or a voice, which go without a name.
+ * @property imported whether it was chosen among what the phone already held, rather than
+ *   taken in the app. Its sender's word: an app that was changed says what it likes.
  */
 data class Attachment(
     val kind: Kind,
@@ -21,8 +26,15 @@ data class Attachment(
     val height: Int = 0,
     val file: String = "",
     val key: String = "",
+    val name: String = "",
+    val imported: Boolean = false,
 ) {
-    enum class Kind { IMAGE, VIDEO, AUDIO }
+    enum class Kind {
+        IMAGE, VIDEO, AUDIO,
+
+        /** Anything else, sent as it is and kept as it came: the app shows its name, never what is in it. */
+        FILE,
+    }
 
     companion object {
         /** The largest one sent or taken: about a minute of film as the app records it, with room. */
@@ -33,6 +45,22 @@ data class Attachment(
 
         const val MAX_DURATION_MS = 24L * 3_600_000
         const val MAX_SIDE = 20_000
+        const val MAX_NAME_LENGTH = 120
+
+        /**
+         * A file's name as it can be shown and offered to save under: no path, nothing that
+         * does not print, nothing that turns the writing around to make an ending read as
+         * another, and not too long. Empty when nothing of it is left.
+         */
+        fun cleanName(name: String?): String = name.orEmpty()
+            .filterNot { it in TURNS_WRITING || it == '\u200E' || it == '\u200F' }
+            .map { if (it.isISOControl() || it in "/\\:*?\"<>|") '_' else it }
+            .joinToString("")
+            .trim().trimStart('.').trim()
+            .take(MAX_NAME_LENGTH)
+
+        /** The characters that set the direction of what follows them. */
+        private val TURNS_WRITING = ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
     }
 }
 

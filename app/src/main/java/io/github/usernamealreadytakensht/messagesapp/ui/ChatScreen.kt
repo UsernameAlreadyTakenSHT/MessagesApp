@@ -1,5 +1,13 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.Manifest
@@ -108,6 +116,27 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.text.format.Formatter
+import androidx.activity.result.PickVisualMediaRequest
+import io.github.usernamealreadytakensht.messagesapp.Imports
 import java.text.DateFormat
 import java.util.Date
 
@@ -116,7 +145,6 @@ import java.util.Date
 fun ChatScreen(
     peer: PeerInfo,
     torOn: Boolean,
-    relayOnline: Boolean,
     messages: List<ChatMessage>,
     onSend: (String, Once?, Reply?) -> Unit,
     media: MediaFiles,
@@ -125,9 +153,13 @@ fun ChatScreen(
     onExpectReturn: () -> Unit,
     onSendPicture: (jpeg: ByteArray, width: Int, height: Int, Once?, Reply?) -> Unit,
     onSendRecording: (File, Attachment.Kind, durationMs: Long, Once?, Reply?) -> Unit,
+    onSendFromPhone: (Uri, Once?, Reply?) -> Unit,
+    onSendFile: (Uri, Reply?) -> Unit,
+    onSaveFile: (Attachment, to: Uri) -> Unit,
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
+    onReact: (ChatMessage, emoji: String?) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
     onAccept: () -> Unit,
@@ -141,14 +173,11 @@ fun ChatScreen(
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
     var cameraOpen by rememberSaveable { mutableStateOf(false) }
-    // How the next message leaves, whatever it is made of: to be looked at once or not, and in
-    // answer to which message. Back to neither once it left.
-    var onceChoice by rememberSaveable(peer.id) { mutableStateOf(ONCE_OFF) }
+    // Which message the next one answers, whatever it is made of. None once it left. Whether
+    // it is looked at once is asked where each kind is made: once taken, chosen or written.
     var answering by rememberSaveable(peer.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
-    val once = onceOf(onceChoice)
     val reply = answering?.let { Reply(it.first, it.second) }
     fun sent() {
-        onceChoice = ONCE_OFF
         answering = null
     }
     // The contact's page takes the place of the conversation, which keeps what was being typed
@@ -156,7 +185,7 @@ fun ChatScreen(
     val kept = rememberSaveableStateHolder()
     if (contactOpen) {
         ContactScreen(
-            peer, stateLabel(peer, torOn, relayOnline), onSetVerified, onRemove, onBlock, onRename, onSetTimer,
+            peer, stateLabel(peer, torOn), onSetVerified, onRemove, onBlock, onRename, onSetTimer,
             usualRetention, onSetRetention,
             onVerifyByCode = onVerifyByCode,
             onExpectReturn = onExpectReturn,
@@ -164,57 +193,47 @@ fun ChatScreen(
         )
     } else if (cameraOpen) {
         BackHandler { cameraOpen = false }
-        Box {
-            CameraScreen(
-                newFile = newCaptureFile,
-                onAsk = onExpectReturn,
-                onPicture = { jpeg, width, height ->
-                    onSendPicture(jpeg, width, height, once, reply)
-                    sent()
-                },
-                onFilm = { file, durationMs ->
-                    onSendRecording(file, Attachment.Kind.VIDEO, durationMs, once, reply)
-                    sent()
-                },
-                onClose = { cameraOpen = false },
-            )
-            // What is about to be taken leaves to be looked at once: said where it is taken.
-            if (onceChoice != ONCE_OFF) {
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .safeDrawingPadding()
-                        .padding(top = 18.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OnceMark(Color.White, Modifier.size(18.dp))
-                    Text(onceChoiceLabel(onceChoice, long = true), color = Color.White, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
+        CameraScreen(
+            newFile = newCaptureFile,
+            onAsk = onExpectReturn,
+            onPicture = { jpeg, width, height, once ->
+                onSendPicture(jpeg, width, height, once, reply)
+                sent()
+            },
+            onFilm = { file, durationMs, once ->
+                onSendRecording(file, Attachment.Kind.VIDEO, durationMs, once, reply)
+                sent()
+            },
+            onClose = { cameraOpen = false },
+        )
     } else {
         kept.SaveableStateProvider("conversation") {
             Conversation(
-                peer, torOn, relayOnline, messages, media, transfers, newCaptureFile, onExpectReturn,
-                onSend = { text ->
+                peer, torOn, messages, media, transfers, newCaptureFile, onExpectReturn,
+                onSend = { text, once ->
                     onSend(text, once, reply)
                     sent()
                 },
                 onCamera = { cameraOpen = true },
-                onVoice = { file, durationMs ->
+                onVoice = { file, durationMs, once ->
                     onSendRecording(file, Attachment.Kind.AUDIO, durationMs, once, reply)
                     sent()
                 },
-                onceChoice = onceChoice,
-                onOnceChoice = { onceChoice = it },
+                onPickMedia = { uri, once ->
+                    onSendFromPhone(uri, once, reply)
+                    sent()
+                },
+                onPickFile = { uri ->
+                    onSendFile(uri, reply)
+                    sent()
+                },
+                onSaveFile = onSaveFile,
                 answering = reply,
                 onAnswer = { asked -> answering = asked?.let { it.msgId to it.outgoing } },
                 onOpenOnce = onOpenOnce,
                 onSpendOnce = onSpendOnce,
                 onDelete = onDelete,
+                onReact = onReact,
                 onAccept = onAccept,
                 onBlock = onBlock,
                 onBack = onBack,
@@ -231,22 +250,23 @@ fun ChatScreen(
 private fun Conversation(
     peer: PeerInfo,
     torOn: Boolean,
-    relayOnline: Boolean,
     messages: List<ChatMessage>,
     media: MediaFiles,
     transfers: Map<String, Transfer>,
     newCaptureFile: () -> File,
     onExpectReturn: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, Once?) -> Unit,
     onCamera: () -> Unit,
-    onVoice: (File, durationMs: Long) -> Unit,
-    onceChoice: Int,
-    onOnceChoice: (Int) -> Unit,
+    onVoice: (File, durationMs: Long, Once?) -> Unit,
+    onPickMedia: (Uri, Once?) -> Unit,
+    onPickFile: (Uri) -> Unit,
+    onSaveFile: (Attachment, to: Uri) -> Unit,
     answering: Reply?,
     onAnswer: (Reply?) -> Unit,
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
+    onReact: (ChatMessage, emoji: String?) -> Unit,
     onAccept: () -> Unit,
     onBlock: () -> Unit,
     onBack: () -> Unit,
@@ -266,6 +286,51 @@ private fun Conversation(
                 onSpendOnce(shown)
                 shown.attachment?.let(Pictures::forget)
             }
+        }
+    }
+    // The message whose file is being saved, from when the phone is asked where until it answers.
+    val context = LocalContext.current
+    val unnamed = stringResource(R.string.media_file)
+    var saving by rememberSaveable { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { to ->
+        val asked = saving
+        saving = null
+        val attachment = messages.firstOrNull { asked != null && it.id == asked.first && it.outgoing == asked.second }?.attachment
+        if (to != null && attachment != null) onSaveFile(attachment, to)
+    }
+    // What came with a message stays inside the app, where nothing else reads it. A copy of a
+    // file is written elsewhere only when asked for, after saying what that means.
+    var exporting by rememberSaveable { mutableStateOf<Pair<String, Boolean>?>(null) }
+    exporting?.let { asked ->
+        val attachment = messages.firstOrNull { it.id == asked.first && it.outgoing == asked.second }?.attachment
+        if (attachment != null) {
+            AlertDialog(
+                onDismissRequest = { exporting = null },
+                title = { Text(attachment.name.ifEmpty { unnamed }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = { Text(stringResource(R.string.file_export_body)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            exporting = null
+                            // Where to put the copy is the phone's to ask: under its name, wherever the user says.
+                            saving = asked
+                            onExpectReturn()
+                            try {
+                                saveAs.launch(attachment.name.ifEmpty { unnamed })
+                            } catch (_: ActivityNotFoundException) {
+                                saving = null
+                                Toast.makeText(context, R.string.file_save_failed, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(R.string.file_export)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { exporting = null }, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
         }
     }
     val scope = rememberCoroutineScope()
@@ -302,7 +367,7 @@ private fun Conversation(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    stateLabel(peer, torOn, relayOnline),
+                                    stateLabel(peer, torOn),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -384,7 +449,13 @@ private fun Conversation(
                                     val index = messages.indexOf(answered)
                                     if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
                                 },
-                                onOpen = { viewing = it },
+                                onOpen = {
+                                    if (it.kind == Attachment.Kind.FILE) {
+                                        exporting = message.id to message.outgoing
+                                    } else {
+                                        viewing = it
+                                    }
+                                },
                                 // Opened by whoever it was written to, and by a contact's reader alone.
                                 onReveal = if (!peer.isRequest && !message.outgoing && message.once?.opened == false) {
                                     { revealing = onOpenOnce(message) }
@@ -393,6 +464,7 @@ private fun Conversation(
                                 },
                                 onReply = if (peer.isRequest) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
                                 onDelete = if (peer.isRequest) null else ({ onDelete(message) }),
+                                onReact = if (peer.isRequest) null else ({ emoji -> onReact(message, emoji) }),
                             )
                         }
                     }
@@ -407,6 +479,7 @@ private fun Conversation(
                             Attachment.Kind.IMAGE -> R.string.receiving_image
                             Attachment.Kind.VIDEO -> R.string.receiving_video
                             Attachment.Kind.AUDIO -> R.string.receiving_audio
+                            Attachment.Kind.FILE -> R.string.receiving_file
                         },
                         percent(transfer),
                     ),
@@ -424,7 +497,9 @@ private fun Conversation(
                 RequestBar(peer.shownName, onAccept, onBlock)
             } else {
                 MessageInput(
-                    onSend, newCaptureFile, onExpectReturn, onCamera, onVoice, onceChoice, onOnceChoice,
+                    onSend, newCaptureFile, onExpectReturn, onCamera, onVoice,
+                    onPickMedia = onPickMedia,
+                    onPickFile = onPickFile,
                     answered = answering?.let { asked -> messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing } },
                     peerName = peer.shownName,
                     onCancelAnswer = { onAnswer(null) },
@@ -516,13 +591,6 @@ private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) 
     }
 }
 
-/** "View once" and for how long it stays open, as the user picked it. */
-@Composable
-private fun onceChoiceLabel(choice: Int, long: Boolean = false): String = when {
-    choice <= ONCE_UNTIL_CLOSED -> stringResource(if (long) R.string.once_chip else R.string.once_choice_closed)
-    else -> stringResource(if (long) R.string.once_chip_timed else R.string.once_choice_seconds, choice)
-}
-
 /** A few words for a message where another one answers it: never more than it shows itself. */
 @Composable
 private fun excerpt(message: ChatMessage?): AnnotatedString {
@@ -531,13 +599,12 @@ private fun excerpt(message: ChatMessage?): AnnotatedString {
         message == null -> AnnotatedString(stringResource(R.string.reply_gone))
         message.once != null -> AnnotatedString(stringResource(onceTitle(attachment?.kind)))
         attachment != null -> AnnotatedString(
-            stringResource(
-                when (attachment.kind) {
-                    Attachment.Kind.IMAGE -> R.string.media_image
-                    Attachment.Kind.VIDEO -> R.string.media_video
-                    Attachment.Kind.AUDIO -> R.string.media_audio
-                }
-            )
+            when (attachment.kind) {
+                Attachment.Kind.IMAGE -> stringResource(R.string.media_image)
+                Attachment.Kind.VIDEO -> stringResource(R.string.media_video)
+                Attachment.Kind.AUDIO -> stringResource(R.string.media_audio)
+                Attachment.Kind.FILE -> attachment.name.ifEmpty { stringResource(R.string.media_file) }
+            }
         )
         else -> remember(message.text) { withEmojis(message.text.take(EXCERPT_LENGTH)) }
     }
@@ -591,19 +658,24 @@ private fun OnceRow(message: ChatMessage, once: Once, content: Color, canOpen: B
         Column {
             Text(stringResource(onceTitle(message.attachment?.kind)), style = MaterialTheme.typography.bodyLarge, color = content)
             if (detail != null) Text(detail, style = MaterialTheme.typography.labelMedium, color = content.copy(alpha = 0.75f))
+            // Known before it is opened: whether it was taken for this, or was already on the phone.
+            message.attachment?.takeIf { it.shows }?.let {
+                Text(sourceLabel(it), style = MaterialTheme.typography.labelMedium, color = content.copy(alpha = 0.75f))
+            }
         }
     }
 }
 
 /**
- * One message. Held down, it offers to be answered, copied or, with [onDelete], deleted, which
- * always means for both sides. A picture or a film opens when touched, see [onOpen]; one that
- * is looked at once stays closed until touched, see [onReveal].
+ * One message. Held down, it offers an emoji to put on it, to be answered, copied or, with
+ * [onDelete], deleted, which always means for both sides; pulled to the right, it is answered.
+ * A picture or a film opens when touched, see [onOpen]; one that is looked at once stays closed
+ * until touched, see [onReveal].
  *
  * @param transfer how far its attachment is on its way out, while it is.
  * @param quoted the message it answers, when it answers one that is still there.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun Bubble(
     message: ChatMessage,
@@ -617,14 +689,27 @@ private fun Bubble(
     onReveal: (() -> Unit)?,
     onReply: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    onReact: ((emoji: String?) -> Unit)?,
 ) {
     val attachment = message.attachment
     val once = message.once
     // A picture or a film fills its bubble; words, a voice and what is looked at once sit inside it.
-    val visual = once == null && attachment != null && attachment.kind != Attachment.Kind.AUDIO
+    val visual = once == null && attachment != null && attachment.shows
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    // Any emoji, for when none of the few offered at hand will do.
+    var pickingReaction by remember { mutableStateOf(false) }
+    if (pickingReaction && onReact != null) {
+        ModalBottomSheet(onDismissRequest = { pickingReaction = false }) {
+            EmojiPanel(
+                onPick = {
+                    pickingReaction = false
+                    onReact(it)
+                },
+            )
+        }
+    }
     if (confirmingDelete && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
@@ -710,8 +795,52 @@ private fun Bubble(
         }
     }
 
+    // Pulled to the right far enough and let go, it is the message the next one answers.
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val answer by rememberUpdatedState(onReply)
+    val reach = with(LocalDensity.current) { REPLY_PULL.toPx() }
+    var pulled by remember { mutableFloatStateOf(0f) }
+    val pull = if (onReply == null) Modifier else Modifier.pointerInput(message.id, message.outgoing) {
+        var far = false
+        fun letGo() {
+            scope.launch { animate(pulled, 0f) { value, _ -> pulled = value } }
+        }
+        detectHorizontalDragGestures(
+            onDragStart = { far = false },
+            onDragEnd = {
+                if (pulled >= reach) answer?.invoke()
+                letGo()
+            },
+            onDragCancel = ::letGo,
+        ) { change, amount ->
+            change.consume()
+            pulled = (pulled + amount).coerceIn(0f, reach * 1.3f)
+            // Felt under the finger where letting go starts to count.
+            if (pulled >= reach && !far) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            far = pulled >= reach
+        }
+    }
+    Box(Modifier.fillMaxWidth().then(pull)) {
+        Icon(
+            MediaIcons.Reply,
+            contentDescription = null,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 6.dp)
+                .size(22.dp)
+                .graphicsLayer {
+                    val shown = (pulled / reach).coerceIn(0f, 1f)
+                    alpha = shown
+                    scaleX = 0.6f + 0.4f * shown
+                    scaleY = 0.6f + 0.4f * shown
+                },
+            tint = MaterialTheme.colorScheme.primary,
+        )
     Column(
-        Modifier.fillMaxWidth(),
+        Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(pulled.roundToInt(), 0) },
         horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
     ) {
         Box(
@@ -723,16 +852,62 @@ private fun Bubble(
                     onLongClickLabel = stringResource(R.string.message_actions),
                     onLongClick = { menuOpen = true },
                     onClick = {
-                        if (once != null) onReveal?.invoke() else if (visual && attachment != null) onOpen(attachment)
+                        if (once != null) {
+                            onReveal?.invoke()
+                        } else if (attachment != null && (visual || attachment.kind == Attachment.Kind.FILE)) {
+                            onOpen(attachment)
+                        }
                     },
                 )
         ) {
             // What it says can be copied when it shows: not what is looked at once.
             val copies = attachment == null && once == null
             DropdownMenu(
-                expanded = menuOpen && (copies || onReply != null || onDelete != null),
+                expanded = menuOpen && (copies || onReply != null || onDelete != null || onReact != null),
                 onDismissRequest = { menuOpen = false },
             ) {
+                if (onReact != null) {
+                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        for (emoji in QUICK_REACTIONS) {
+                            // The one already put there is marked, and touching it takes it off.
+                            val chosen = emoji == message.reaction
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                    .clickable(
+                                        onClickLabel = stringResource(if (chosen) R.string.reaction_remove else R.string.reaction_add),
+                                        role = Role.Button,
+                                    ) {
+                                        menuOpen = false
+                                        onReact(if (chosen) null else emoji)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(remember(emoji) { withEmojis(emoji) }, fontSize = 22.sp)
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    menuOpen = false
+                                    pickingReaction = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = stringResource(R.string.reaction_more),
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                }
                 if (onReply != null) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.message_reply)) },
@@ -773,6 +948,16 @@ private fun Bubble(
                 if (visual && attachment != null) {
                     Box {
                         Thumbnail(media, attachment)
+                        Text(
+                            sourceLabel(attachment),
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
                         // Over the picture, on a shade of its own so that it reads on anything.
                         footer(
                             Color.White,
@@ -793,6 +978,8 @@ private fun Bubble(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = content,
                             )
+                        } else if (attachment.kind == Attachment.Kind.FILE) {
+                            FileRow(attachment, content)
                         } else {
                             VoiceRow(voice, attachment, content)
                         }
@@ -806,24 +993,160 @@ private fun Bubble(
                 }
             }
         }
+        if (message.reaction != null || message.peerReaction != null) {
+            // Over the lower edge of the bubble, as if pinned to it.
+            Reactions(
+                message.reaction, message.peerReaction, onReact,
+                Modifier
+                    .padding(horizontal = 12.dp)
+                    .offset(y = (-6).dp),
+            )
+        }
+    }
     }
 }
+
+/**
+ * What the two people of a conversation put on a message: each emoji once, with how many of
+ * them chose it when both did. Touched, an emoji becomes one's own, or stops being it.
+ */
+@Composable
+private fun Reactions(own: String?, theirs: String?, onReact: ((emoji: String?) -> Unit)?, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (emoji in listOfNotNull(theirs, own).distinct()) {
+            val mine = emoji == own
+            val shape = RoundedCornerShape(14.dp)
+            Surface(
+                modifier = Modifier
+                    .clip(shape)
+                    .clickable(
+                        enabled = onReact != null,
+                        onClickLabel = stringResource(if (mine) R.string.reaction_remove else R.string.reaction_add),
+                        role = Role.Button,
+                    ) { onReact?.invoke(if (mine) null else emoji) },
+                shape = shape,
+                color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.5.dp, if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(remember(emoji) { withEmojis(emoji) }, fontSize = 15.sp)
+                    if (mine && emoji == theirs) {
+                        Text("2", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A picture or a film chosen among those of the phone, shown once more before it leaves: this
+ * is where it is said whether it is to be looked at once.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PickedMedia(uri: Uri, onSend: (Once?) -> Unit, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    val film = remember(uri) { Imports.type(context, uri).startsWith("video/") }
+    val preview by produceState<Bitmap?>(null, uri) { value = withContext(Dispatchers.IO) { Imports.preview(context, uri) } }
+    var onceChoice by rememberSaveable(uri) { mutableIntStateOf(ONCE_OFF) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(if (film) R.string.media_send_video else R.string.media_send_image)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                preview?.let {
+                    Image(
+                        it.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                OnceChooser(onceChoice, { onceChoice = it })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSend(onceOf(onceChoice)) }, shapes = ButtonDefaults.shapes()) {
+                Text(stringResource(R.string.send))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+/** Whether it is something to look at, which the app shows: a picture or a film. */
+private val Attachment.shows: Boolean get() = kind == Attachment.Kind.IMAGE || kind == Attachment.Kind.VIDEO
+
+/** Where a picture or a film came from, as whoever sent it says: taken in the app, or already on the phone. */
+@Composable
+private fun sourceLabel(attachment: Attachment): String =
+    stringResource(if (attachment.imported) R.string.source_phone else R.string.source_app)
+
+/** A file in its bubble: what it is called and how large it is. It stays in the app unless a copy is asked for. */
+@Composable
+private fun FileRow(attachment: Attachment, content: Color) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .background(content.copy(alpha = 0.14f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(MediaIcons.File, contentDescription = null, tint = content, modifier = Modifier.size(22.dp))
+        }
+        Column {
+            Text(
+                attachment.name.ifEmpty { stringResource(R.string.media_file) },
+                style = MaterialTheme.typography.bodyLarge,
+                color = content,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(R.string.file_kept, Formatter.formatShortFileSize(context, attachment.size)),
+                style = MaterialTheme.typography.labelMedium,
+                color = content.copy(alpha = 0.75f),
+            )
+        }
+    }
+}
+
+/** How far a message is pulled to the right before letting go answers it. */
+private val REPLY_PULL = 64.dp
+
+/** The emojis offered at hand when a message is held down: heart, thumbs up and down, joy, surprise, tears. */
+private val QUICK_REACTIONS = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22")
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MessageInput(
-    onSend: (String) -> Unit,
+    onSend: (String, Once?) -> Unit,
     newCaptureFile: () -> File,
     onExpectReturn: () -> Unit,
     onCamera: () -> Unit,
-    onVoice: (File, durationMs: Long) -> Unit,
-    onceChoice: Int,
-    onOnceChoice: (Int) -> Unit,
+    onVoice: (File, durationMs: Long, Once?) -> Unit,
+    onPickMedia: (Uri, Once?) -> Unit,
+    onPickFile: (Uri) -> Unit,
     answered: ChatMessage?,
     peerName: String,
     onCancelAnswer: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    // Whether the words or the voice about to leave are looked at once: asked by holding the
+    // arrow down, or beside it while a voice is recorded. Back to not, once they left.
+    var onceChoice by rememberSaveable { mutableIntStateOf(ONCE_OFF) }
     // What can be sent besides words, and how: behind one button.
     var attachOpen by remember { mutableStateOf(false) }
     // The voice message being recorded, if any: it takes the place of the field.
@@ -835,6 +1158,63 @@ private fun MessageInput(
     }
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) record() else Toast.makeText(context, R.string.voice_denied, Toast.LENGTH_LONG).show()
+    }
+
+    // A picture or a film among those the phone holds: the phone shows them, and hands over the one chosen.
+    // Shown again before it leaves, which is also where it is said whether it is looked at once.
+    var pendingMedia by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) pendingMedia = uri
+    }
+    pendingMedia?.let { uri ->
+        PickedMedia(
+            uri,
+            onSend = { once ->
+                pendingMedia = null
+                onPickMedia(uri, once)
+            },
+            onCancel = { pendingMedia = null },
+        )
+    }
+    // A file of any sort. It leaves as it is, which is said before it does.
+    var pendingFile by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pendingFile = uri
+    }
+    pendingFile?.let { uri ->
+        val described = remember(uri) { Imports.describe(context, uri) }
+        val name = described.name.ifEmpty { stringResource(R.string.media_file) }
+        val tooLarge = (described.size ?: 0) > Attachment.MAX_BYTES
+        val label = described.size?.let { "$name (${Formatter.formatShortFileSize(context, it)})" } ?: name
+        AlertDialog(
+            onDismissRequest = { pendingFile = null },
+            title = { Text(stringResource(if (tooLarge) R.string.file_too_large_title else R.string.file_send_title)) },
+            text = {
+                Text(
+                    if (tooLarge) {
+                        stringResource(R.string.file_too_large, label, Formatter.formatShortFileSize(context, Attachment.MAX_BYTES))
+                    } else {
+                        stringResource(R.string.file_send_body, label)
+                    }
+                )
+            },
+            confirmButton = {
+                if (!tooLarge) {
+                    TextButton(
+                        onClick = {
+                            pendingFile = null
+                            onPickFile(uri)
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(R.string.send)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingFile = null }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -851,6 +1231,7 @@ private fun MessageInput(
 
     Column {
     // What the next message answers, and whether it is looked at once: said above where it is written.
+    val onOnceChoice = { choice: Int -> onceChoice = choice }
     if (answered != null) {
         ComposeNote(
             title = stringResource(R.string.reply_to, if (answered.outgoing) stringResource(R.string.reply_self) else peerName),
@@ -865,11 +1246,11 @@ private fun MessageInput(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .padding(start = 12.dp, end = 12.dp, bottom = 28.dp),
             ) {
                 AttachTile(
                     stringResource(R.string.attach_camera),
+                    Modifier.weight(1f),
                     onClick = {
                         attachOpen = false
                         emojiOpen = false
@@ -877,7 +1258,34 @@ private fun MessageInput(
                     },
                 ) { Icon(MediaIcons.Camera, contentDescription = null, tint = it) }
                 AttachTile(
+                    stringResource(R.string.attach_gallery),
+                    Modifier.weight(1f),
+                    onClick = {
+                        attachOpen = false
+                        onExpectReturn()
+                        try {
+                            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) { Icon(MediaIcons.Image, contentDescription = null, tint = it) }
+                AttachTile(
+                    stringResource(R.string.attach_file),
+                    Modifier.weight(1f),
+                    onClick = {
+                        attachOpen = false
+                        onExpectReturn()
+                        try {
+                            pickFile.launch(arrayOf("*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) { Icon(MediaIcons.File, contentDescription = null, tint = it) }
+                AttachTile(
                     stringResource(R.string.attach_voice),
+                    Modifier.weight(1f),
                     onClick = {
                         attachOpen = false
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -888,15 +1296,6 @@ private fun MessageInput(
                         }
                     },
                 ) { Icon(MediaIcons.Mic, contentDescription = null, tint = it) }
-                // On or off; for how long it stays open is asked once it is on, above the field.
-                AttachTile(
-                    stringResource(R.string.once_chip),
-                    selected = onceChoice != ONCE_OFF,
-                    onClick = {
-                        attachOpen = false
-                        onOnceChoice(if (onceChoice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF)
-                    },
-                ) { OnceMark(it, Modifier.size(26.dp)) }
             }
         }
     }
@@ -908,16 +1307,20 @@ private fun MessageInput(
                 val durationMs = recording.stop()
                 recorder = null
                 if (durationMs > 0) {
-                    onVoice(recording.file, durationMs)
+                    onVoice(recording.file, durationMs, onceOf(onceChoice))
                 } else {
                     recording.cancel()
                     Toast.makeText(context, R.string.voice_empty, Toast.LENGTH_SHORT).show()
                 }
+                onceChoice = ONCE_OFF
             },
             onCancel = {
                 recording.cancel()
                 recorder = null
+                onceChoice = ONCE_OFF
             },
+            once = onceChoice != ONCE_OFF,
+            onToggleOnce = { onceChoice = if (onceChoice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF },
         )
     } else Row(
         Modifier
@@ -969,7 +1372,7 @@ private fun MessageInput(
                 }
             },
         )
-        // A picture, a film or a voice in place of words, and whether what leaves is looked at once.
+        // A picture, a film, a file or a voice in place of words.
         IconButton(
             onClick = {
                 keyboard?.hide()
@@ -980,17 +1383,33 @@ private fun MessageInput(
             Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.attach_open))
         }
         if (draft.text.isNotBlank()) {
-            FilledIconButton(
-                onClick = {
-                    onSend(draft.text)
-                    draft = TextFieldValue()
-                },
-                shapes = IconButtonDefaults.shapes(),
-                modifier = Modifier.size(44.dp),
+            // Touched, it sends. Held down, it makes what is written a message looked at once,
+            // or an ordinary one again: the arrow changes colour, and the choice shows above.
+            val armed = onceChoice != ONCE_OFF
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (armed) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                    .combinedClickable(
+                        role = Role.Button,
+                        onLongClickLabel = stringResource(if (armed) R.string.once_cancel else R.string.once_chip),
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onceChoice = if (armed) ONCE_OFF else ONCE_UNTIL_CLOSED
+                        },
+                        onClick = {
+                            onSend(draft.text, onceOf(onceChoice))
+                            draft = TextFieldValue()
+                            onceChoice = ONCE_OFF
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.Send,
                     contentDescription = stringResource(R.string.send),
+                    tint = if (armed) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1045,12 +1464,11 @@ private fun ComposeNote(title: String, text: AnnotatedString, closeLabel: String
 
 /** One of the things behind the button next to the field: a round mark, and its name under it. */
 @Composable
-private fun AttachTile(label: String, selected: Boolean = false, onClick: () -> Unit, mark: @Composable (Color) -> Unit) {
-    val container = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-    val content = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer
+private fun AttachTile(label: String, modifier: Modifier = Modifier, onClick: () -> Unit, mark: @Composable (Color) -> Unit) {
+    val container = MaterialTheme.colorScheme.secondaryContainer
+    val content = MaterialTheme.colorScheme.onSecondaryContainer
     Column(
-        Modifier
-            .width(104.dp)
+        modifier
             .clip(RoundedCornerShape(24.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 10.dp),

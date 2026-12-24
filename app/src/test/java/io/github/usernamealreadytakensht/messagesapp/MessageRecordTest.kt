@@ -49,6 +49,19 @@ class MessageRecordTest {
     }
 
     @Test
+    fun `what was put on a message is written down, and whether the peer knows`() {
+        val base = message("hello", true, ChatMessage.Status.RECEIVED, outgoing = false)
+        for (message in listOf(
+            base.copy(reaction = "\uD83D\uDC4D", reactionOwed = true),
+            base.copy(peerReaction = "\u2764\uFE0F"),
+            base.copy(reaction = "\uD83D\uDE02", peerReaction = "\uD83D\uDE02"),
+            base.copy(reactionOwed = true),
+        )) {
+            assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
+        }
+    }
+
+    @Test
     fun `that a screen was captured is written down`() {
         for (what in Capture.entries) {
             val message = message("", true, ChatMessage.Status.RECEIVED, outgoing = false).copy(capture = what)
@@ -62,7 +75,8 @@ class MessageRecordTest {
             Attachment.Kind.VIDEO, 1_234_567, "c2hhMjU2", durationMs = 12_000, width = 640, height = 480,
             file = "0123456789abcdef0123456789abcdef", key = "a2V5",
         )
-        for (carried in listOf(attachment, Attachment(Attachment.Kind.AUDIO, 1, "h", file = "f", key = "k"))) {
+        val file = Attachment(Attachment.Kind.FILE, 9, "h", file = "f", key = "k", name = "notes.pdf", imported = true)
+        for (carried in listOf(attachment, Attachment(Attachment.Kind.AUDIO, 1, "h", file = "f", key = "k"), file, attachment.copy(imported = true))) {
             val message = message("", true, ChatMessage.Status.RECEIVED, outgoing = false).copy(attachment = carried)
             assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }

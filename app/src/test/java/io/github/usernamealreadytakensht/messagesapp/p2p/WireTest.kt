@@ -1,6 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -31,8 +32,20 @@ class WireTest {
             Frame.Media("d", 7, null, Attachment.Kind.IMAGE, 10, "h", 0, 4, 3, Once(30_000), Reply("c", true)),
             Frame.Media("e", 7, null, Attachment.Kind.AUDIO, 10, "h", 900, 0, 0, null, Reply("c", false)),
             Frame.Opened("a"),
+            Frame.Media("f", 7, null, Attachment.Kind.FILE, 10, "h", name = "notes.pdf", imported = true),
+            Frame.Media("g", 7, null, Attachment.Kind.IMAGE, 10, "h", 0, 4, 3, imported = true),
+            Frame.React("a", true, "\uD83D\uDC4D"),
+            Frame.React("a", false, null),
+            Frame.Reacted("a", true, "\u2764\uFE0F"),
+            Frame.Reacted("a", false, null),
         )
         for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
+        // A name is only a name: no path in it, and nothing that makes its ending read as another.
+        val named = Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"file","size":3,"hash":"h","name":"../../x\u202Efdp.exe"}""".toByteArray())
+        assertEquals("_.._xfdp.exe", (named as Frame.Media).name)
+        assertFalse(named.imported)
+        // Words do not pass for an emoji: they count as none.
+        assertEquals(Frame.React("a", true, null), Wire.decode("""{"t":"react","id":"a","mine":true,"emoji":"hello"}""".toByteArray()))
         // Under a name of its own, so that a version from before leaves it alone.
         assertTrue(String(Wire.encode(frames[0])).contains("\"text_once\""))
         assertTrue(String(Wire.encode(frames[3])).contains("\"media_once\""))

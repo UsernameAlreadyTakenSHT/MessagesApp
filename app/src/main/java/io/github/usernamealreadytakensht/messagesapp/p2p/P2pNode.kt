@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
  * - discovery reports what it sees through [onPeerDiscovered] and [onPeerLost], with a [Route]
  *   to dial;
  * - a transport that receives a connection hands its stream to [accept];
- * - a transport that can try any peer by id, without seeing it first, sets [routeAnywhere].
+ * - Tor, which dials an address without seeing anyone first, sets [routeByOnion].
  *
  * The node itself only listens for plain TCP ([start]), which the local network uses.
  */
@@ -94,10 +94,6 @@ class P2pNode(
      */
     @Volatile
     var acceptsRequests: Boolean = true
-
-    /** A route of last resort to a peer that no discovery sees, or null if there is none. */
-    @Volatile
-    var routeAnywhere: ((peerId: String) -> Route?)? = null
 
     /**
      * Told what happens on the network side, in words: who was seen, each attempt to connect and
@@ -642,8 +638,70 @@ class P2pNode(
     }
 
     private fun hasUnsent(peerId: String) =
-        _messages.value[peerId].orEmpty().any { it.outgoing && it.status == ChatMessage.Status.FAILED } ||
+        _messages.value[peerId].orEmpty().any { (it.outgoing && it.status == ChatMessage.Status.FAILED) || owesReaction(it) } ||
             !_deletions.value[peerId].isNullOrEmpty()
+
+    /**
+     * Whether the peer can be told now what was put on [message] here: not while it has not
+     * confirmed the message itself, of which it may have nothing yet.
+     */
+    private fun owesReaction(message: ChatMessage) =
+        message.reactionOwed && (!message.outgoing || message.status == ChatMessage.Status.DELIVERED)
+
+    /**
+     * Puts [emoji] on a message of the conversation with [peerId], in place of the one put
+     * there from this device before; null takes it off. The peer is told as soon as it can be.
+     * [outgoing] says which of the two wrote the message.
+     */
+    fun react(peerId: String, msgId: String, outgoing: Boolean, emoji: String?) {
+        // Someone who only asked to be a contact is told nothing, this included.
+        if (_peers.value[peerId]?.isContact != true) return
+        val clean = Reaction.clean(emoji)
+        if (emoji != null && clean == null) return
+        var changed = false
+        _messages.update { all ->
+            changed = false
+            val conversation = all[peerId] ?: return@update all
+            val next = conversation.map { message ->
+                val asked = message.id == msgId && message.outgoing == outgoing && message.capture == null
+                if (!asked || message.reaction == clean) return@map message
+                changed = true
+                message.copy(reaction = clean, reactionOwed = true)
+            }
+            if (changed) all + (peerId to next) else all
+        }
+        if (changed) scope.launch { flush(peerId, connect = true) }
+    }
+
+    /** [peerId] put [emoji] on a message, or took off what it had put; false if nothing changed. */
+    private fun reacted(peerId: String, msgId: String, outgoing: Boolean, emoji: String?): Boolean {
+        if (_peers.value[peerId]?.isContact != true) return false
+        var changed = false
+        _messages.update { all ->
+            changed = false
+            val conversation = all[peerId] ?: return@update all
+            val next = conversation.map { message ->
+                val meant = message.id == msgId && message.outgoing == outgoing && message.capture == null
+                if (!meant || message.peerReaction == emoji) return@map message
+                changed = true
+                message.copy(peerReaction = emoji)
+            }
+            if (changed) all + (peerId to next) else all
+        }
+        return changed
+    }
+
+    /** [peerId] knows that [emoji] is what stands on a message from here: unless it changed since. */
+    private fun reactionTold(peerId: String, msgId: String, outgoing: Boolean, emoji: String?) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            val told = { message: ChatMessage ->
+                message.id == msgId && message.outgoing == outgoing && message.reactionOwed && message.reaction == emoji
+            }
+            if (conversation.none(told)) return@update all
+            all + (peerId to conversation.map { if (told(it)) it.copy(reactionOwed = false) else it })
+        }
+    }
 
     /** Calls the peer [id] by a name of the user's choosing; null or blank goes back to its own. */
     fun setNickname(id: String, nickname: String?) {
@@ -744,7 +802,7 @@ class P2pNode(
             // not known yet, or was changed while this device was away.
             val onions = listOfNotNull(peer.onion, peer.invite).distinct()
             val routes = peer.routes.values.sortedBy { it.transport } +
-                onions.mapNotNull { routeByOnion?.invoke(it) } + listOfNotNull(routeAnywhere?.invoke(peerId))
+                onions.mapNotNull { routeByOnion?.invoke(it) }
             if (routes.isEmpty()) {
                 val tor = when {
                     onions.isEmpty() -> "its Tor address is not known yet"
@@ -970,7 +1028,8 @@ class P2pNode(
      * Sends everything that waits for [peerId], in the order of the conversation: what was just
      * written and what could not leave before. With [connect], dials first if no link is up.
      * What cannot leave is marked as failed, and gets its next chance when a link opens.
-     * Deletions the peer has not confirmed follow, so that one never overtakes its message.
+     * Deletions the peer has not confirmed follow, so that one never overtakes its message,
+     * then what was put on messages here that it does not know of.
      */
     private suspend fun flush(peerId: String, connect: Boolean) {
         outboxes.computeIfAbsent(peerId) { Mutex() }.withLock {
@@ -979,7 +1038,8 @@ class P2pNode(
                     (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.FAILED)
             }
             val texts = _messages.value[peerId].orEmpty().any(waiting)
-            if (!texts && _deletions.value[peerId].isNullOrEmpty()) return
+            val reactions = _messages.value[peerId].orEmpty().any(::owesReaction)
+            if (!texts && !reactions && _deletions.value[peerId].isNullOrEmpty()) return
             val link = linkFor(peerId) ?: run {
                 if (connect) connectTo(peerId)
                 linkFor(peerId)
@@ -1006,7 +1066,7 @@ class P2pNode(
                             Frame.Media(
                                 message.id, message.timestamp, message.timer, attachment.kind, attachment.size,
                                 attachment.hash, attachment.durationMs, attachment.width, attachment.height,
-                                message.once, message.reply,
+                                message.once, message.reply, attachment.name, attachment.imported,
                             )
                         }
                     )
@@ -1026,6 +1086,13 @@ class P2pNode(
             for (deletion in _deletions.value[peerId].orEmpty()) {
                 try {
                     link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing))
+                } catch (_: IOException) {
+                    return
+                }
+            }
+            for (message in _messages.value[peerId].orEmpty().filter(::owesReaction)) {
+                try {
+                    link.send(Frame.React(message.id, message.outgoing, message.reaction))
                 } catch (_: IOException) {
                     return
                 }
@@ -1184,6 +1251,10 @@ class P2pNode(
                         if (!settle(peerId, Deletion(frame.msgId, outgoing = false, opened = true))) {
                             note("${label(peerId)} confirmed a message")
                             advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
+                            // What was put on it while it was on its way can follow now.
+                            if (_messages.value[peerId].orEmpty().any { it.outgoing && it.id == frame.msgId && it.reactionOwed }) {
+                                scope.launch { flush(peerId, connect = false) }
+                            }
                         }
                     }
 
@@ -1202,6 +1273,16 @@ class P2pNode(
                     }
 
                     is Frame.Deleted -> settle(peerId, Deletion(frame.msgId, frame.mine))
+
+                    is Frame.React -> {
+                        // What they wrote is what we received, and the other way round.
+                        if (reacted(peerId, frame.msgId, outgoing = !frame.mine, frame.emoji)) {
+                            note("${label(peerId)} ${if (frame.emoji == null) "took a reaction off" else "reacted to"} a message")
+                        }
+                        link.send(Frame.Reacted(frame.msgId, frame.mine, frame.emoji))
+                    }
+
+                    is Frame.Reacted -> reactionTold(peerId, frame.msgId, frame.mine, frame.emoji)
 
                     is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
                     is Frame.Timer -> adoptTimer(peerId, frame)
@@ -1421,7 +1502,7 @@ class P2pNode(
         }
         val attachment = Attachment(
             announced.kind, announced.size, hash, announced.durationMs, announced.width, announced.height,
-            whole.incoming.file, whole.incoming.key,
+            whole.incoming.file, whole.incoming.key, announced.name, announced.imported,
         )
         val kept = receive(
             peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment,

@@ -1,7 +1,5 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
-import io.github.usernamealreadytakensht.messagesapp.p2p.relay.RelayClient
-import io.github.usernamealreadytakensht.messagesapp.relay.RelayServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -35,7 +33,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
 
-/** Real nodes talking over loopback TCP, directly or through a real relay server. */
+/** Real nodes talking over loopback TCP. */
 class P2pNodeTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -43,13 +41,11 @@ class P2pNodeTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val alice = P2pNode(Keys.generate(), "Alice", scope)
     private val bob = P2pNode(Keys.generate(), "Bob", scope)
-    private val relay = RelayServer(0)
 
     @After
     fun tearDown(): Unit = runBlocking {
         alice.stop()
         bob.stop()
-        relay.stop()
         scope.cancel()
     }
 
@@ -71,21 +67,8 @@ class P2pNodeTest {
             messages.first { all -> all[peerId].orEmpty().any(predicate) }[peerId]!!.first(predicate)
         }
 
-    private fun P2pNode.online(relayPort: Int): RelayClient {
-        val client = RelayClient("127.0.0.1", relayPort, signerOf(this), scope) { accept(it, Transport.INTERNET) }
-        routeAnywhere = client::routeTo
-        client.start()
-        return client
-    }
-
-    private val signers = HashMap<String, Signer>()
-    private fun signerOf(node: P2pNode): Signer = signers.getValue(node.id)
-
-    /** A node whose signer the test keeps, to register it with the relay under the same key. */
-    private fun node(name: String): P2pNode {
-        val signer = Keys.generate()
-        return P2pNode(signer, name, scope).also { signers[it.id] = signer }
-    }
+    /** One more node, with a key of its own. */
+    private fun node(name: String) = P2pNode(Keys.generate(), name, scope)
 
     @Test
     fun `a dialed peer shows as connected on both sides, under its own name and key`(): Unit = runBlocking {
@@ -717,56 +700,6 @@ class P2pNodeTest {
     }
 
     private lateinit var bobKey: ByteArray
-
-    @Test
-    fun `two devices that cannot see each other talk through the relay`(): Unit = runBlocking {
-        val port = relay.start()
-        val ann = node("Ann")
-        val ben = node("Ben")
-        val annOnline = ann.online(port)
-        val benOnline = ben.online(port)
-        try {
-            withTimeout(5_000) { annOnline.online.first { it } }
-            withTimeout(5_000) { benOnline.online.first { it } }
-
-            // Ann only knows Ben's id, as typed in by hand.
-            ann.addContact(ben.id)
-            ann.sendText(ben.id, "par internet")
-
-            ben.awaitMessage(ann.id) { it.text == "par internet" }
-            assertEquals(Transport.INTERNET, ann.awaitState(ben.id, LinkState.CONNECTED).linkedVia)
-            assertEquals("Ben", ann.peers.value[ben.id]?.name)
-            ann.awaitMessage(ben.id) { it.status == ChatMessage.Status.DELIVERED }
-
-            ben.sendText(ann.id, "bien reçu")
-            ann.awaitMessage(ben.id) { it.text == "bien reçu" }
-        } finally {
-            annOnline.stop()
-            benOnline.stop()
-            ann.stop()
-            ben.stop()
-        }
-    }
-
-    @Test
-    fun `the relay refuses a peer that is not registered, and the message fails`(): Unit = runBlocking {
-        val port = relay.start()
-        val ann = node("Ann")
-        val annOnline = ann.online(port)
-        try {
-            withTimeout(5_000) { annOnline.online.first { it } }
-            val nobody = Keys.fingerprint(Keys.generate().publicKey)
-            ann.addContact(nobody)
-
-            ann.sendText(nobody, "il y a quelqu'un ?")
-
-            assertEquals(ChatMessage.Status.FAILED, ann.messages.value[nobody]!!.single().status)
-            assertEquals(LinkState.DISCONNECTED, ann.peers.value[nobody]?.state)
-        } finally {
-            annOnline.stop()
-            ann.stop()
-        }
-    }
 
     @Test
     fun `keys sign and verify, and ids are stable and distinct`() {
@@ -1536,6 +1469,75 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `an emoji put on a message shows on both sides, is replaced, and is taken off`(): Unit = runBlocking {
+        conversation()
+        val theirs = alice.messages.value[bob.id]!!.first { !it.outgoing }
+        val own = alice.messages.value[bob.id]!!.first { it.outgoing }
+
+        alice.react(bob.id, theirs.id, outgoing = false, "\u2764\uFE0F")
+        bob.awaitMessage(alice.id) { it.outgoing && it.id == theirs.id && it.peerReaction == "\u2764\uFE0F" }
+        alice.awaitMessage(bob.id) { it.id == theirs.id && it.reaction == "\u2764\uFE0F" && !it.reactionOwed }
+
+        // On one's own message too, and each side has its own on the same message.
+        alice.react(bob.id, own.id, outgoing = true, "\uD83D\uDC4D")
+        bob.react(alice.id, own.id, outgoing = false, "\uD83D\uDE02")
+        alice.awaitMessage(bob.id) { it.id == own.id && it.reaction == "\uD83D\uDC4D" && it.peerReaction == "\uD83D\uDE02" }
+        bob.awaitMessage(alice.id) { it.id == own.id && it.peerReaction == "\uD83D\uDC4D" && it.reaction == "\uD83D\uDE02" }
+
+        alice.react(bob.id, theirs.id, outgoing = false, "\uD83D\uDE2E")
+        bob.awaitMessage(alice.id) { it.id == theirs.id && it.peerReaction == "\uD83D\uDE2E" }
+        alice.react(bob.id, theirs.id, outgoing = false, null)
+        bob.awaitMessage(alice.id) { it.id == theirs.id && it.outgoing && it.peerReaction == null }
+        alice.awaitMessage(bob.id) { it.id == theirs.id && it.reaction == null && !it.reactionOwed }
+    }
+
+    @Test
+    fun `an emoji put on a message while the peer is away reaches it at the next link`(): Unit = runBlocking {
+        conversation()
+        bob.stop()
+        alice.awaitState(bob.id, LinkState.DISCONNECTED)
+        alice.onPeerLost(bob.id, Transport.LAN)
+        val theirs = alice.messages.value[bob.id]!!.first { !it.outgoing }
+
+        alice.react(bob.id, theirs.id, outgoing = false, "\uD83D\uDC4D")
+        alice.awaitMessage(bob.id) { it.id == theirs.id && it.reaction == "\uD83D\uDC4D" && it.reactionOwed }
+
+        alice.connect(routeTo(bob))
+        bob.awaitMessage(alice.id) { it.id == theirs.id && it.peerReaction == "\uD83D\uDC4D" }
+        alice.awaitMessage(bob.id) { it.id == theirs.id && !it.reactionOwed }
+    }
+
+    @Test
+    fun `words cannot be put on a message in place of an emoji, and a stranger puts nothing`(): Unit = runBlocking {
+        conversation()
+        val theirs = alice.messages.value[bob.id]!!.first { !it.outgoing }
+        alice.react(bob.id, theirs.id, outgoing = false, "you said it")
+        alice.react(bob.id, theirs.id, outgoing = false, "x".repeat(3))
+        assertNull(alice.messages.value[bob.id]!!.first { it.id == theirs.id }.reaction)
+        assertNull(Reaction.clean("a"))
+        assertNull(Reaction.clean(""))
+        assertNull(Reaction.clean("\uD83D\uDC4D".repeat(30)))
+        assertEquals("\uD83D\uDC4D", Reaction.clean("\uD83D\uDC4D"))
+
+        // Someone who only asked: nothing is told to them, nothing of theirs is put here.
+        val carol = node("Carol")
+        try {
+            carol.start()
+            carol.connect(routeTo(alice))
+            carol.sendText(alice.id, "hello?")
+            val asked = alice.awaitMessage(carol.id) { it.text == "hello?" }
+            alice.react(carol.id, asked.id, outgoing = false, "\uD83D\uDC4D")
+            carol.react(alice.id, asked.id, outgoing = true, "\uD83D\uDC4D")
+            delay(300)
+            val kept = alice.messages.value[carol.id]!!.single()
+            assertNull(kept.reaction)
+            assertNull(kept.peerReaction)
+        } finally {
+            carol.stop()
+        }
+    }
+
+    @Test
     fun `a contact is told that the screen was captured, and whoever captured cannot take it back`(): Unit = runBlocking {
         conversation()
         alice.postCapture(bob.id, Capture.SCREENSHOT)
@@ -1583,7 +1585,12 @@ class P2pNodeTest {
         // Several pieces and a last one that is shorter; then one that fits in a single piece.
         for (size in listOf(4 * Attachment.CHUNK_BYTES + 1_234, 500, Attachment.CHUNK_BYTES)) {
             val bytes = Random(size).nextBytes(size)
-            val sent = aliceFiles.seal(bytes.inputStream(), Attachment.Kind.VIDEO, durationMs = 3_000, width = 640, height = 480)
+            // What it is called and where it came from go with it, whatever it is.
+            val sent = aliceFiles.seal(
+                bytes.inputStream(), if (size == 500) Attachment.Kind.FILE else Attachment.Kind.VIDEO,
+                durationMs = 3_000, width = 640, height = 480, name = "notes $size.pdf", imported = size != 500,
+            )
+            assertEquals("notes $size.pdf", sent.name)
             alice.postMedia(bob.id, sent)
 
             val received = bob.awaitMessage(alice.id) { it.attachment?.hash == sent.hash }

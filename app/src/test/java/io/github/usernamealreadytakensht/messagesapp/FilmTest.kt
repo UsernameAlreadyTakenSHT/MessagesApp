@@ -44,11 +44,15 @@ class FilmTest {
     private val note = box("meta", "mdta com.android.version 16 com.android.model Phone".toByteArray())
     private val place = box("udta", box("\u00A9xyz", "+48.8566+002.3522/".toByteArray()))
 
-    private fun film() = box("ftyp", "mp42".toByteArray()) + box("mdat", sound) + box(
+    /** Where a phone puts notes of a kind of its own, as on a film that was not taken in the app. */
+    private val own = box("uuid", "xmp GPano Pixel9a 2026-12-24".toByteArray())
+
+    private fun film() = box("ftyp", "mp42".toByteArray()) + own + box("mdat", sound) + box(
         "moov",
         dated("mvhd", rest),
         note,
         place,
+        own,
         box("trak", dated("tkhd", rest), box("mdia", datedLong("mdhd", rest), box("hdlr", rest)), box("udta", "name".toByteArray())),
     )
 
@@ -66,7 +70,7 @@ class FilmTest {
         // Nothing moved, and what plays is untouched.
         assertEquals(before.size, after.size)
         assertTrue(find(after, sound) > 0)
-        for (text in listOf("com.android", "Phone", "+48.8566", "name", "meta", "udta")) {
+        for (text in listOf("com.android", "Phone", "+48.8566", "name", "meta", "udta", "uuid", "GPano", "Pixel9a")) {
             assertEquals(text, -1, find(after, text.toByteArray()))
         }
         // The dates are gone from the three headers, what follows them is not.
@@ -82,7 +86,8 @@ class FilmTest {
         assertArrayEquals(ByteArray(16), after.copyOfRange(long + 8, long + 24))
         assertArrayEquals(rest, after.copyOfRange(long + 24, long + 24 + rest.size))
         // Still the same boxes, the notes now free space: cleaning again changes nothing.
-        assertEquals(3, Regex("free").findAll(String(after, Charsets.ISO_8859_1)).count())
+        // The two notes and the name of the track, and the phone's own notes in both places.
+        assertEquals(5, Regex("free").findAll(String(after, Charsets.ISO_8859_1)).count())
         assertTrue(Film.clean(file))
         assertArrayEquals(after, file.readBytes())
     }

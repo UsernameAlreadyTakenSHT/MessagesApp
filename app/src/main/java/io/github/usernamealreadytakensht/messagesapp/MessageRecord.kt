@@ -5,6 +5,7 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Once
+import io.github.usernamealreadytakensht.messagesapp.p2p.Reaction
 import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import org.json.JSONException
 import org.json.JSONObject
@@ -30,11 +31,15 @@ internal object MessageRecord {
         message.capture?.let { json.put("c", it.name) }
         message.once?.let { json.put("v", JSONObject().put("s", it.visibleMs ?: 0).put("o", it.opened)) }
         message.reply?.let { json.put("q", JSONObject().put("i", it.msgId).put("o", it.outgoing)) }
+        message.reaction?.let { json.put("j", it) }
+        message.peerReaction?.let { json.put("k", it) }
+        if (message.reactionOwed) json.put("b", true)
         message.attachment?.let {
             json.put(
                 "m",
                 JSONObject().put("k", it.kind.name).put("z", it.size).put("h", it.hash).put("u", it.durationMs)
-                    .put("w", it.width).put("g", it.height).put("f", it.file).put("y", it.key),
+                    .put("w", it.width).put("g", it.height).put("f", it.file).put("y", it.key)
+                    .put("n", it.name).put("i", it.imported),
             )
         }
         return json.toString()
@@ -60,10 +65,14 @@ internal object MessageRecord {
             capture = if (json.has("c")) Capture.valueOf(json.getString("c")) else null,
             once = json.optJSONObject("v")?.let { Once.of(it.optLong("s")).copy(opened = it.optBoolean("o")) },
             reply = json.optJSONObject("q")?.let { Reply(it.getString("i"), it.getBoolean("o")) },
+            reaction = Reaction.clean(json.optString("j")),
+            peerReaction = Reaction.clean(json.optString("k")),
+            reactionOwed = json.optBoolean("b"),
             attachment = json.optJSONObject("m")?.let {
                 Attachment(
                     Attachment.Kind.valueOf(it.getString("k")), it.getLong("z"), it.getString("h"), it.optLong("u"),
                     it.optInt("w"), it.optInt("g"), it.getString("f"), it.getString("y"),
+                    Attachment.cleanName(it.optString("n")), it.optBoolean("i"),
                 )
             },
         )

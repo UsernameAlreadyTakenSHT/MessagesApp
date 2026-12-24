@@ -118,7 +118,6 @@ class MainActivity : ComponentActivity() {
                 val viewModel: AppViewModel = viewModel()
                 val peers by viewModel.peers.collectAsState()
                 val messages by viewModel.messages.collectAsState()
-                val relayOnline by viewModel.relayOnline.collectAsState()
                 val tor by viewModel.tor.collectAsState()
                 val openPeer = viewModel.openPeerId?.let { id -> peers.firstOrNull { it.id == id } }
 
@@ -127,7 +126,6 @@ class MainActivity : ComponentActivity() {
                     ChatScreen(
                         peer = openPeer,
                         torOn = tor == TorTransport.Status.ON,
-                        relayOnline = relayOnline,
                         messages = messages[openPeer.id].orEmpty(),
                         onSend = viewModel::send,
                         media = viewModel.media,
@@ -136,9 +134,13 @@ class MainActivity : ComponentActivity() {
                         onExpectReturn = viewModel::expectReturn,
                         onSendPicture = viewModel::sendPicture,
                         onSendRecording = viewModel::sendRecording,
+                        onSendFromPhone = viewModel::sendFromPhone,
+                        onSendFile = viewModel::sendFile,
+                        onSaveFile = viewModel::saveFile,
                         onOpenOnce = viewModel::openOnce,
                         onSpendOnce = viewModel::spendOnce,
                         onDelete = viewModel::deleteMessage,
+                        onReact = viewModel::react,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
                         onAccept = { viewModel.acceptRequest(openPeer.id) },

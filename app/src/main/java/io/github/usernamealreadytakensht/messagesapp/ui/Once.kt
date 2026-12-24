@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LocalContentColor
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,7 +68,40 @@ internal fun onceTitle(kind: Attachment.Kind?): Int = when (kind) {
     Attachment.Kind.IMAGE -> R.string.once_image
     Attachment.Kind.VIDEO -> R.string.once_video
     Attachment.Kind.AUDIO -> R.string.once_audio
+    Attachment.Kind.FILE -> R.string.once_file
     null -> R.string.once_text
+}
+
+/** "View once" and for how long it stays open, as the user picked it. */
+@Composable
+internal fun onceChoiceLabel(choice: Int, long: Boolean = false): String = when {
+    choice <= ONCE_UNTIL_CLOSED -> stringResource(if (long) R.string.once_chip else R.string.once_choice_closed)
+    else -> stringResource(if (long) R.string.once_chip_timed else R.string.once_choice_seconds, choice)
+}
+
+/**
+ * Asked about what was just taken or chosen, before it leaves: whether it is looked at once,
+ * and only then for how long it stays open.
+ */
+@Composable
+internal fun OnceChooser(choice: Int, onChoice: (Int) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = choice != ONCE_OFF,
+            onClick = { onChoice(if (choice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF) },
+            label = { Text(stringResource(R.string.once_chip)) },
+            leadingIcon = { OnceMark(LocalContentColor.current, Modifier.size(18.dp)) },
+        )
+        if (choice != ONCE_OFF) {
+            for (time in ONCE_TIMES) {
+                FilterChip(selected = time == choice, onClick = { onChoice(time) }, label = { Text(onceChoiceLabel(time)) })
+            }
+        }
+    }
 }
 
 /** The mark of what is looked at once: a one in a ring. */
@@ -144,6 +180,14 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
                     LaunchedEffect(Unit) { voice.toggle(attachment) }
                     VoiceRow(voice, attachment, Color.White)
                 }
+
+                // Not something the app sends this way, and nothing it can show: only what it is called.
+                Attachment.Kind.FILE -> Text(
+                    attachment.name.ifEmpty { stringResource(R.string.media_file) },
+                    Modifier.padding(horizontal = 24.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                )
             }
             Row(
                 Modifier

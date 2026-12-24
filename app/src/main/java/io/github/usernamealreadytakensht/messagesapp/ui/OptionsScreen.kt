@@ -60,7 +60,6 @@ private enum class OptionsPage(val title: Int, val parent: OptionsPage? = null) 
     LOCK(R.string.options_lock, PRIVACY),
     BLOCKED(R.string.options_blocked, PRIVACY),
     MESSAGES(R.string.options_history),
-    DEFAULT_TIMER(R.string.timer_title, MESSAGES),
     CONNECTION(R.string.options_connection),
     HELP(R.string.options_help),
     JOURNAL(R.string.options_journal, HELP),
@@ -190,7 +189,14 @@ fun OptionsScreen(
                         enabled = lockKind == LockKind.NONE,
                         onChange = onScreenSecurity,
                     )
-                    SettingsNote(stringResource(R.string.capture_note))
+                    // Shown so that it is known, not to be chosen: nothing typed here is for a keyboard's dictionary.
+                    SettingsSwitch(
+                        stringResource(R.string.incognito_keyboard_title),
+                        stringResource(R.string.incognito_keyboard_help),
+                        checked = true,
+                        enabled = false,
+                        onChange = {},
+                    )
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.options_contacts))
                     SettingsSwitch(
@@ -235,18 +241,15 @@ fun OptionsScreen(
                 OptionsPage.MESSAGES -> {
                     // What was just picked and would delete messages, until the user says yes or no.
                     var asked by remember { mutableStateOf<Retention?>(null) }
-                    SettingsHeader(stringResource(R.string.timer_title))
-                    SettingsRow(
-                        stringResource(R.string.timer_default_title),
-                        summary = timerSummary(defaultTimer),
-                    ) { page = OptionsPage.DEFAULT_TIMER }
+                    // For the conversations that start from now on, as the header says.
+                    SettingsHeader(stringResource(R.string.timer_default_title))
+                    TimerRows(defaultTimer, onDefaultTimer)
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.keep_title))
                     KeepRows(retention) { wanted ->
                         // A choice that deletes is asked twice: what it takes is gone for good.
                         if (wanted.isStricterThan(retention)) asked = wanted else onRetention(wanted)
                     }
-                    SettingsNote(stringResource(R.string.history_help))
                     asked?.let { wanted ->
                         KeepConfirmDialog(
                             wanted,
@@ -258,9 +261,6 @@ fun OptionsScreen(
                         )
                     }
                 }
-
-                OptionsPage.DEFAULT_TIMER ->
-                    TimerPage(defaultTimer, onDefaultTimer, stringResource(R.string.timer_default_help))
 
                 OptionsPage.CONNECTION -> {
                     // Only for someone who refused a permission: nothing to say otherwise.

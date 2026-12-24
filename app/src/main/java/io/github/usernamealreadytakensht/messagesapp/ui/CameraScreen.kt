@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableIntStateOf
+import io.github.usernamealreadytakensht.messagesapp.p2p.Once
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -115,8 +118,8 @@ private fun granted(context: Context, permission: String) =
 fun CameraScreen(
     newFile: () -> File,
     onAsk: () -> Unit,
-    onPicture: (jpeg: ByteArray, width: Int, height: Int) -> Unit,
-    onFilm: (File, durationMs: Long) -> Unit,
+    onPicture: (jpeg: ByteArray, width: Int, height: Int, Once?) -> Unit,
+    onFilm: (File, durationMs: Long, Once?) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -139,6 +142,8 @@ fun CameraScreen(
     var film by rememberSaveable { mutableStateOf(false) }
     var front by rememberSaveable { mutableStateOf(false) }
     var shot by remember { mutableStateOf<Shot?>(null) }
+    // Whether what was just taken leaves to be looked at once: asked while it is looked at again.
+    var onceChoice by remember { mutableIntStateOf(ONCE_OFF) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf<Recording?>(null) }
@@ -224,6 +229,7 @@ fun CameraScreen(
     fun discard() {
         (shot as? Shot.Film)?.file?.delete()
         shot = null
+        onceChoice = ONCE_OFF
     }
 
     fun takePicture() {
@@ -328,14 +334,19 @@ fun CameraScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
-                Row(
+                Column(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .safeDrawingPadding()
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    OnceChooser(onceChoice, { onceChoice = it }, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     OutlinedButton(
                         onClick = ::discard,
                         shapes = ButtonDefaults.shapes(),
@@ -345,16 +356,18 @@ fun CameraScreen(
                     Button(
                         onClick = {
                             when (taken) {
-                                is Shot.Still -> onPicture(taken.jpeg, taken.bitmap.width, taken.bitmap.height)
-                                is Shot.Film -> onFilm(taken.file, taken.durationMs)
+                                is Shot.Still -> onPicture(taken.jpeg, taken.bitmap.width, taken.bitmap.height, onceOf(onceChoice))
+                                is Shot.Film -> onFilm(taken.file, taken.durationMs, onceOf(onceChoice))
                             }
                             // It is in other hands from here: leaving does not take it away.
                             shot = null
+                            onceChoice = ONCE_OFF
                             onClose()
                         },
                         shapes = ButtonDefaults.shapes(),
                         modifier = Modifier.weight(1f),
                     ) { Text(stringResource(R.string.send)) }
+                }
                 }
             }
 

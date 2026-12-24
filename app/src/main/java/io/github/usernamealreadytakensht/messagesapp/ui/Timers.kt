@@ -85,12 +85,16 @@ internal fun timerBrief(timer: MessageTimer): String = listOfNotNull(
     timer.seenMs?.let { stringResource(R.string.timer_summary_seen, durationLabel(it)) },
 ).joinToString(", ")
 
-/**
- * The page where a timer is set: two clocks, each off or on a time of its own. [note] says whose
- * messages it is about.
- */
+/** The page where the timer of one conversation is set. [note] says whose messages it is about. */
 @Composable
 internal fun TimerPage(timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit, note: String) {
+    TimerRows(timer, onSetTimer)
+    SettingsNote(note)
+}
+
+/** Where a timer is set: two clocks, each off or on a time of its own. */
+@Composable
+internal fun TimerRows(timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit) {
     var picking by remember { mutableStateOf(0) }
     val off = stringResource(R.string.timer_off)
     SettingsRow(
@@ -103,8 +107,6 @@ internal fun TimerPage(timer: MessageTimer?, onSetTimer: (MessageTimer?) -> Unit
         summary = timer?.seenMs?.let { durationLabel(it) } ?: off,
         onClick = { picking = 2 },
     )
-    SettingsNote(stringResource(R.string.timer_help))
-    SettingsNote(note)
     if (picking != 0) {
         val sent = picking == 1
         val current = if (sent) timer?.sentMs else timer?.seenMs

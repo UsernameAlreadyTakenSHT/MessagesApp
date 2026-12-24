@@ -96,7 +96,6 @@ fun PeersScreen(
     // Read here so that the QR code is redrawn when the onion address arrives.
     val onion by viewModel.onion.collectAsState()
     val nearby by viewModel.nearby.collectAsState()
-    val relayOnline by viewModel.relayOnline.collectAsState()
     val unread by viewModel.unread.collectAsState()
 
     var dialog by rememberSaveable { mutableStateOf(Dialog.NONE) }
@@ -209,7 +208,7 @@ fun PeersScreen(
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
                     itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
-                        PeerRow(peer, peer.id in unread, index, peers.size, tor == TorTransport.Status.ON, relayOnline, onClick = { viewModel.openChat(peer.id) })
+                        PeerRow(peer, peer.id in unread, index, peers.size, tor == TorTransport.Status.ON, onClick = { viewModel.openChat(peer.id) })
                     }
                 }
             }
@@ -296,12 +295,12 @@ private fun Searching(modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PeerRow(peer: PeerInfo, unread: Boolean, index: Int, count: Int, torOn: Boolean, relayOnline: Boolean, onClick: () -> Unit) {
+private fun PeerRow(peer: PeerInfo, unread: Boolean, index: Int, count: Int, torOn: Boolean, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         leadingContent = { Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED) },
-        supportingContent = { Text(stateLabel(peer, torOn, relayOnline)) },
+        supportingContent = { Text(stateLabel(peer, torOn)) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (peer.state == LinkState.CONNECTING) LoadingIndicator(Modifier.size(32.dp))
@@ -394,12 +393,11 @@ internal fun transportLabel(transport: Transport): String = stringResource(
         Transport.LAN -> R.string.transport_lan
         Transport.BLUETOOTH -> R.string.transport_bluetooth
         Transport.TOR -> R.string.transport_tor
-        Transport.INTERNET -> R.string.transport_internet
     }
 )
 
 @Composable
-internal fun stateLabel(peer: PeerInfo, torOn: Boolean, relayOnline: Boolean): String {
+internal fun stateLabel(peer: PeerInfo, torOn: Boolean): String {
     val linkedVia = peer.linkedVia
     return when {
         peer.isRequest -> stringResource(R.string.state_request)
@@ -413,7 +411,6 @@ internal fun stateLabel(peer: PeerInfo, torOn: Boolean, relayOnline: Boolean): S
         }
 
         torOn && peer.onion != null -> stringResource(R.string.state_tor)
-        relayOnline -> stringResource(R.string.state_internet)
         else -> stringResource(R.string.state_offline)
     }
 }

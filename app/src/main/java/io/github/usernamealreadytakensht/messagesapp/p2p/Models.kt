@@ -8,7 +8,7 @@ data class Identity(val id: String, val name: String)
 
 /** The ways two devices can be linked, in order of preference. */
 enum class Transport {
-    LAN, BLUETOOTH, TOR, INTERNET;
+    LAN, BLUETOOTH, TOR;
 
     /** Whether this transport only reaches devices nearby, which discovery has to see first. */
     val isLocal: Boolean get() = this == LAN || this == BLUETOOTH
@@ -130,6 +130,22 @@ data class Once(val visibleMs: Long? = null, val opened: Boolean = false) {
  */
 data class Reply(val msgId: String, val outgoing: Boolean)
 
+/**
+ * What is put on a message to answer it without words: one emoji. Each of the two people of a
+ * conversation has one at most on a message, and putting another takes the place of the first.
+ */
+object Reaction {
+    /** More than the longest emoji takes: a family of four, each with a skin tone. */
+    const val MAX_LENGTH = 40
+
+    /**
+     * [emoji] if it can stand as a reaction, else null. Whatever the other side runs, words do
+     * not get written on someone's message this way: no letter, no space, nothing long.
+     */
+    fun clean(emoji: String?): String? =
+        emoji?.takeIf { it.isNotEmpty() && it.length <= MAX_LENGTH && it.none { c -> c.isLetter() || c.isWhitespace() || c.isISOControl() } }
+}
+
 data class ChatMessage(
     val id: String,
     val peerId: String,
@@ -160,6 +176,12 @@ data class ChatMessage(
     val once: Once? = null,
     /** The message of the same conversation this one answers, if any. */
     val reply: Reply? = null,
+    /** The emoji whoever uses this device put on it, if any, see [Reaction]. */
+    val reaction: String? = null,
+    /** The emoji the peer put on it, if any. */
+    val peerReaction: String? = null,
+    /** Whether the peer still has to be told what [reaction] became. */
+    val reactionOwed: Boolean = false,
 ) {
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED

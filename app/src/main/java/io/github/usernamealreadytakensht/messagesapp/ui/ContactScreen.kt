@@ -181,7 +181,7 @@ fun ContactScreen(
                 ContactPage.TIMER ->
                     TimerPage(peer.timer, onSetTimer, stringResource(R.string.timer_help_shared, peer.shownName))
 
-                ContactPage.KEEP -> KeepPage(peer.shownName, peer.retention, usualRetention, onSetRetention)
+                ContactPage.KEEP -> KeepPage(peer.retention, usualRetention, onSetRetention)
 
                 ContactPage.IDENTIFIER -> Column(
                     Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
@@ -298,7 +298,7 @@ fun ContactScreen(
  * of its own. Nobody else is told, and nobody else's copy is touched.
  */
 @Composable
-private fun KeepPage(peerName: String, retention: Retention?, usual: Retention, onSet: (Retention?) -> Unit) {
+private fun KeepPage(retention: Retention?, usual: Retention, onSet: (Retention?) -> Unit) {
     // What was just picked and would delete messages, until the user says yes or no; and whether
     // it was picked as this conversation's own rule, or by going back to that of the others.
     var asked by remember { mutableStateOf<Retention?>(null) }
@@ -322,7 +322,6 @@ private fun KeepPage(peerName: String, retention: Retention?, usual: Retention, 
         SettingsDivider()
         KeepRows(retention) { choose(it) }
     }
-    SettingsNote(stringResource(R.string.keep_note, peerName))
     asked?.let { wanted ->
         KeepConfirmDialog(
             wanted,

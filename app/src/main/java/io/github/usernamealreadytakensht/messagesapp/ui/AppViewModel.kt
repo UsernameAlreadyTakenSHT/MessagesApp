@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import io.github.usernamealreadytakensht.messagesapp.Film
+import io.github.usernamealreadytakensht.messagesapp.Imports
 import io.github.usernamealreadytakensht.messagesapp.MediaFiles
 import io.github.usernamealreadytakensht.messagesapp.MessageNotifications
 import io.github.usernamealreadytakensht.messagesapp.MessagesApplication
@@ -49,8 +51,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The onion address that goes in this profile's QR code, once Tor is ready and invitations are open. */
     val onion: StateFlow<String?> = app.onion
-    val relayAddress: StateFlow<String> = app.relayAddress
-    val relayOnline: StateFlow<Boolean> = app.relayOnline
 
     val peers: StateFlow<List<PeerInfo>> = node.peers
         // Who asks comes first: an answer is expected.
@@ -137,6 +137,92 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Sends a picture or a film chosen among what the phone holds. A picture goes as its
+     * pixels alone, a film cleaned of what [Film] knows how to take out: see [Imports].
+     */
+    fun sendFromPhone(uri: Uri, once: Once? = null, reply: Reply? = null) {
+        val peerId = openPeerId ?: return
+        app.scope.launch(Dispatchers.IO) {
+            if (!Imports.type(app, uri).startsWith("video/")) {
+                val still = Imports.picture(app, uri)
+                if (still == null) {
+                    tell(R.string.import_failed)
+                } else {
+                    keep(peerId, once, reply) {
+                        media.seal(still.jpeg.inputStream(), Attachment.Kind.IMAGE, width = still.width, height = still.height, imported = true)
+                    }
+                }
+                return@launch
+            }
+            val file = app.captureFile()
+            try {
+                if (!Imports.copy(app, uri, file, Attachment.MAX_BYTES)) {
+                    tell(R.string.import_too_large)
+                    return@launch
+                }
+                // Not a sort of film that can be gone through: it leaves as it is, and that is said.
+                if (!Film.clean(file)) tell(R.string.import_video_as_is)
+                keep(peerId, once, reply) {
+                    val (width, height) = frameSize(file)
+                    file.inputStream().use {
+                        media.seal(it, Attachment.Kind.VIDEO, Imports.durationMs(file), width, height, imported = true)
+                    }
+                }
+            } catch (e: IOException) {
+                app.note("Cannot read what was chosen: ${e.message}")
+                tell(R.string.import_failed)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    /** Sends a file of any sort as it is, under the name the phone has for it. */
+    fun sendFile(uri: Uri, reply: Reply? = null) {
+        val peerId = openPeerId ?: return
+        app.scope.launch(Dispatchers.IO) {
+            val name = Imports.describe(app, uri).name
+            keep(peerId, once = null, reply) {
+                val source = try {
+                    app.contentResolver.openInputStream(uri)
+                } catch (e: RuntimeException) {
+                    throw IOException("It cannot be opened", e)
+                } ?: throw IOException("It cannot be opened")
+                source.use { media.seal(it, Attachment.Kind.FILE, name = name, imported = true) }
+            }
+        }
+    }
+
+    /** Writes a file that came with a message where the user chose to keep it, at [to]. */
+    fun saveFile(attachment: Attachment, to: Uri) {
+        app.scope.launch(Dispatchers.IO) {
+            val saved = try {
+                val out = app.contentResolver.openOutputStream(to) ?: throw IOException("Nowhere to write it")
+                out.use { output ->
+                    media.open(attachment).use { reader ->
+                        var offset = 0L
+                        while (offset < reader.size) {
+                            val piece = reader.read(offset, minOf(Attachment.CHUNK_BYTES.toLong(), reader.size - offset).toInt())
+                            output.write(piece)
+                            offset += piece.size
+                        }
+                    }
+                }
+                true
+            } catch (e: IOException) {
+                app.note("Cannot save a file: ${e.message}")
+                false
+            } catch (e: RuntimeException) {
+                app.note("Cannot save a file: ${e.message}")
+                false
+            }
+            tell(if (saved) R.string.file_saved else R.string.file_save_failed)
+        }
+    }
+
+    private suspend fun tell(text: Int) = withContext(Dispatchers.Main) { Toast.makeText(app, text, Toast.LENGTH_LONG).show() }
+
     private suspend fun keep(peerId: String, once: Once?, reply: Reply?, seal: () -> Attachment) {
         try {
             node.postMedia(peerId, seal(), once, reply)
@@ -182,6 +268,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDefaultTimer(timer: MessageTimer?) = app.setDefaultTimer(timer)
 
+    /** Puts an emoji on a message, in place of the one put there before; null takes it off. */
+    fun react(message: ChatMessage, emoji: String?) = node.react(message.peerId, message.id, message.outgoing, emoji)
+
     /** Deletes a message of the open conversation, for both sides. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
 
@@ -191,8 +280,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Makes the link and QR code given out so far useless, and new ones to give instead. */
     fun newLink() = app.newAddress()
 
-    /** The addresses of the links made to be used once that nobody has used yet. */
-    val oneTimeLinks: StateFlow<List<String>> = app.oneTimeLinks
+    /** The links made to be used once that nobody has used yet. */
+    val oneTimeLinks: StateFlow<List<TorTransport.OneTimeLink>> = app.oneTimeLinks
 
     /** What to put in the QR code of the one-time link at [onion], or to send to someone. */
     fun oneTimeLink(onion: String): String = ContactLink(selfId, name.value, onion).toString()
@@ -261,8 +350,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeOptions() {
         optionsOpen = false
     }
-
-    fun setRelay(address: String) = app.setRelay(address)
 
     /** What to put in this profile's QR code, or to send to someone. */
     fun contactLink(): String = ContactLink(selfId, name.value, onion.value).toString()
