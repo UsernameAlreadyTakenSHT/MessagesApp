@@ -1723,7 +1723,8 @@ class P2pNodeTest {
             // The link goes, and comes back: what left without being confirmed is offered again.
             carol.stop()
             dave.awaitState(carol.id, LinkState.DISCONNECTED)
-            assertTrue(dave.transfers.value.isEmpty())
+            // What was coming in is let go of a moment after the link is said to be down.
+            withTimeout(5_000) { dave.transfers.first { it.isEmpty() } }
             carol.onPeerDiscovered(dave.id, "Dave", routeTo(dave))
             carol.connectTo(dave.id)
 
