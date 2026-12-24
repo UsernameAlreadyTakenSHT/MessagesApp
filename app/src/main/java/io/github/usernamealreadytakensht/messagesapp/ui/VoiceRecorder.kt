@@ -1,5 +1,10 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.media.MediaPlayer
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
@@ -123,9 +128,66 @@ internal class VoiceRecorder(context: Context, val file: File) {
     }
 }
 
+/** Plays what was just recorded in [file], for it to be listened to before it leaves. */
+private class Listening(private val file: File) {
+    private var player: MediaPlayer? = null
+    var playing by mutableStateOf(false)
+        private set
+
+    val positionMs: Long
+        get() = try {
+            player?.currentPosition?.toLong() ?: 0L
+        } catch (_: IllegalStateException) {
+            0L
+        }
+
+    fun toggle() {
+        val current = player
+        try {
+            when {
+                current == null -> {
+                    val made = MediaPlayer()
+                    player = made
+                    made.setDataSource(file.path)
+                    made.setOnCompletionListener {
+                        playing = false
+                        try {
+                            it.seekTo(0)
+                        } catch (_: IllegalStateException) {
+                        }
+                    }
+                    made.prepare()
+                    made.start()
+                    playing = true
+                }
+                playing -> {
+                    current.pause()
+                    playing = false
+                }
+                else -> {
+                    current.start()
+                    playing = true
+                }
+            }
+        } catch (_: IOException) {
+            release()
+        } catch (_: RuntimeException) {
+            release()
+        }
+    }
+
+    fun release() {
+        player?.release()
+        player = null
+        playing = false
+    }
+}
+
 /**
- * What stands in place of the message field while a voice message is recorded: how long it is
- * so far, and whether to send it or to give it up.
+ * What stands in place of the message field while a voice message is recorded, then once it
+ * is: how long it is, the button that ends it, then the one that plays it and the one that
+ * sends it. Nothing leaves before it could be listened to. [onEmpty] when it ended with nothing
+ * in it.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -133,16 +195,26 @@ internal fun RecordingBar(
     recorder: VoiceRecorder,
     onSend: () -> Unit,
     onCancel: () -> Unit,
+    onEmpty: () -> Unit,
     once: Boolean,
     onToggleOnce: () -> Unit,
 ) {
     var elapsed by remember(recorder) { mutableLongStateOf(0L) }
+    var over by remember(recorder) { mutableStateOf(recorder.stopped) }
+    val listening = remember(recorder) { Listening(recorder.file) }
+    DisposableEffect(listening) { onDispose { listening.release() } }
     val used = LocalUsed.current
+    val empty by rememberUpdatedState(onEmpty)
     LaunchedEffect(recorder) {
         while (true) {
-            elapsed = recorder.elapsedMs
             if (!recorder.stopped) used()
-            if (!recorder.stopped && elapsed >= VoiceRecorder.MAX_MS) recorder.stop()
+            if (!recorder.stopped && recorder.elapsedMs >= VoiceRecorder.MAX_MS) recorder.stop()
+            if (recorder.stopped && !over) {
+                // Ended by itself: at its longest, or with the app out of sight.
+                if (recorder.elapsedMs == 0L) empty() else over = true
+            }
+            if (listening.playing) used()
+            elapsed = if (listening.playing) listening.positionMs else recorder.elapsedMs
             delay(200)
         }
     }
@@ -164,19 +236,33 @@ internal fun RecordingBar(
                 tint = MaterialTheme.colorScheme.error,
             )
         }
-        Box(
-            Modifier
-                .size(10.dp)
-                // Blinks for as long as it records.
-                .alpha(if (recorder.stopped || elapsed / 600 % 2 == 0L) 1f else 0.25f)
-                .background(MaterialTheme.colorScheme.error, CircleShape)
-        )
-        Text(clock(elapsed), style = MaterialTheme.typography.bodyLarge)
-        Text(
-            stringResource(if (recorder.stopped) R.string.voice_recorded else R.string.voice_recording),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (over) {
+            IconButton(onClick = { listening.toggle() }, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    if (listening.playing) MediaIcons.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(if (listening.playing) R.string.voice_pause else R.string.voice_listen),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                if (listening.playing) "${clock(elapsed)} / ${clock(recorder.elapsedMs)}" else clock(recorder.elapsedMs),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        } else {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    // Blinks for as long as it records.
+                    .alpha(if (elapsed / 600 % 2 == 0L) 1f else 0.25f)
+                    .background(MaterialTheme.colorScheme.error, CircleShape)
+            )
+            Text(clock(elapsed), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.voice_recording),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.weight(1f))
         // Whether what is said leaves to be listened to once: for how long shows above, once it is on.
         IconToggleButton(
@@ -190,12 +276,29 @@ internal fun RecordingBar(
         ) {
             Box(Modifier.semantics { contentDescription = label }) { OnceMark(LocalContentColor.current, Modifier.size(24.dp)) }
         }
-        FilledIconButton(onClick = onSend, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(44.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.Send,
-                contentDescription = stringResource(R.string.send),
-                modifier = Modifier.size(20.dp),
-            )
+        if (over) {
+            FilledIconButton(
+                onClick = {
+                    listening.release()
+                    onSend()
+                },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = stringResource(R.string.send),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            FilledIconButton(
+                onClick = { if (recorder.stop() == 0L) onEmpty() else over = true },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(MediaIcons.Stop, contentDescription = stringResource(R.string.voice_stop), modifier = Modifier.size(22.dp))
+            }
         }
     }
 }

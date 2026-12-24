@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.Scrub
 import android.app.Application
 import android.media.MediaMetadataRetriever
 import android.widget.Toast
@@ -178,11 +179,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Sends a file of any sort as it is, under the name the phone has for it. */
-    fun sendFile(uri: Uri, reply: Reply? = null) {
+    /**
+     * Sends a file of any sort. With [anonymize], under a name that says nothing and cleaned of
+     * what it says about who made it, as far as [Scrub] can; without, as it is and under the
+     * name the phone has for it.
+     */
+    fun sendFile(uri: Uri, reply: Reply? = null, anonymize: Boolean = true) {
         val peerId = openPeerId ?: return
         app.scope.launch(Dispatchers.IO) {
             val name = Imports.describe(app, uri).name
+            if (anonymize) {
+                val file = app.captureFile()
+                try {
+                    if (!Imports.copy(app, uri, file, Attachment.MAX_BYTES)) {
+                        tell(R.string.import_too_large)
+                        return@launch
+                    }
+                    if (!Scrub.clean(file)) tell(R.string.file_only_renamed)
+                    keep(peerId, once = null, reply) {
+                        file.inputStream().use {
+                            media.seal(it, Attachment.Kind.FILE, name = Scrub.anonymousName(name), imported = true)
+                        }
+                    }
+                } catch (e: IOException) {
+                    app.note("Cannot read what was chosen: ${e.message}")
+                    tell(R.string.import_failed)
+                } finally {
+                    file.delete()
+                }
+                return@launch
+            }
             keep(peerId, once = null, reply) {
                 val source = try {
                     app.contentResolver.openInputStream(uri)
@@ -280,6 +306,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Deletes a message of the open conversation, for both sides. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
+
+    /** Deletes every message of the conversation with [peerId], for both sides. */
+    fun clearChat(peerId: String) = node.clearConversation(peerId)
 
     /** The app is about to show another screen of its own: coming back does not ask to unlock. */
     fun expectReturn() = app.lock.expectReturn()

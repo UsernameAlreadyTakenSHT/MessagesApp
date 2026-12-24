@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.material.icons.filled.Clear
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +81,7 @@ fun ContactScreen(
     onSetRetention: (Retention?) -> Unit,
     onVerifyByCode: (scanned: String) -> Boolean?,
     onExpectReturn: () -> Unit,
+    onClear: () -> Unit,
     onBack: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(ContactPage.MAIN) }
@@ -98,6 +100,7 @@ fun ContactScreen(
     var renaming by rememberSaveable { mutableStateOf(false) }
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     var confirmingBlock by rememberSaveable { mutableStateOf(false) }
+    var confirmingClear by rememberSaveable { mutableStateOf(false) }
     val back = { if (page == ContactPage.MAIN) onBack() else page = ContactPage.MAIN }
     BackHandler(onBack = back)
 
@@ -166,6 +169,11 @@ fun ContactScreen(
                         icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
                     ) { page = ContactPage.IDENTIFIER }
                     SettingsDivider()
+                    SettingsRow(
+                        stringResource(R.string.chat_clear),
+                        danger = true,
+                        icon = { Icon(Icons.Filled.Clear, contentDescription = null) },
+                    ) { confirmingClear = true }
                     SettingsRow(
                         stringResource(R.string.contact_block),
                         danger = true,
@@ -272,6 +280,27 @@ fun ContactScreen(
     }
     if (confirmingBlock) {
         BlockDialog(peer.shownName, onBlock, onDismiss = { confirmingBlock = false })
+    }
+    if (confirmingClear) {
+        AlertDialog(
+            onDismissRequest = { confirmingClear = false },
+            title = { Text(stringResource(R.string.chat_clear_title)) },
+            text = { Text(stringResource(R.string.chat_clear_body, peer.shownName)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingClear = false
+                        onClear()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(R.string.chat_clear_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingClear = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
     if (confirmingRemoval) {
         AlertDialog(

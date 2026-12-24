@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.semantics.semantics
@@ -163,7 +165,7 @@ fun ChatScreen(
     onSendPicture: (jpeg: ByteArray, width: Int, height: Int, Once?, Reply?) -> Unit,
     onSendRecording: (File, Attachment.Kind, durationMs: Long, Once?, Reply?) -> Unit,
     onSendFromPhone: (Uri, Once?, Reply?) -> Unit,
-    onSendFile: (Uri, Reply?) -> Unit,
+    onSendFile: (Uri, Reply?, anonymize: Boolean) -> Unit,
     onSaveFile: (Attachment, to: Uri) -> Unit,
     liveText: String?,
     liveShown: Boolean,
@@ -174,6 +176,7 @@ fun ChatScreen(
     onReact: (ChatMessage, emoji: String?) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
+    onClear: () -> Unit,
     onAccept: () -> Unit,
     onBlock: () -> Unit,
     onRename: (String) -> Unit,
@@ -201,6 +204,7 @@ fun ChatScreen(
             usualRetention, onSetRetention,
             onVerifyByCode = onVerifyByCode,
             onExpectReturn = onExpectReturn,
+            onClear = onClear,
             onBack = { contactOpen = false },
         )
     } else if (cameraOpen) {
@@ -235,8 +239,8 @@ fun ChatScreen(
                     onSendFromPhone(uri, once, reply)
                     sent()
                 },
-                onPickFile = { uri ->
-                    onSendFile(uri, reply)
+                onPickFile = { uri, anonymize ->
+                    onSendFile(uri, reply, anonymize)
                     sent()
                 },
                 onSaveFile = onSaveFile,
@@ -274,7 +278,7 @@ private fun Conversation(
     onCamera: () -> Unit,
     onVoice: (File, durationMs: Long, Once?) -> Unit,
     onPickMedia: (Uri, Once?) -> Unit,
-    onPickFile: (Uri) -> Unit,
+    onPickFile: (Uri, anonymize: Boolean) -> Unit,
     onSaveFile: (Attachment, to: Uri) -> Unit,
     liveText: String?,
     liveShown: Boolean,
@@ -574,14 +578,6 @@ private fun CaptureLine(message: ChatMessage, capture: Capture, peerName: String
 
 /** How much of an attachment has left or arrived, out of a hundred. */
 private fun percent(transfer: Transfer): Int = (transfer.done * 100 / transfer.size.coerceAtLeast(1)).toInt().coerceIn(0, 100)
-
-/**
- * Puts [text] on the clipboard as any app would: the system shows what was copied and the
- * keyboard offers to paste it. Marking it as private hid both, which read as nothing copied.
- */
-private fun copy(context: Context, text: String) {
-    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("message", text))
-}
 
 /** What stands in place of the message field for someone who is not a contact yet. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -947,7 +943,7 @@ private fun Bubble(
                         text = { Text(stringResource(R.string.message_copy)) },
                         onClick = {
                             menuOpen = false
-                            copy(context, message.text)
+                            Clip.copy(context, message.text)
                         },
                     )
                 }
@@ -1110,6 +1106,80 @@ private fun PickedMedia(uri: Uri, onSend: (Once?) -> Unit, onCancel: () -> Unit)
 }
 
 /**
+ * The file that was chosen, shown once more before it leaves: what it looks like when that can
+ * be shown, its name and size, and whether it leaves cleaned and under a name that says nothing.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PickedFile(uri: Uri, onSend: (anonymize: Boolean) -> Unit, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    val described = remember(uri) { Imports.describe(context, uri) }
+    val name = described.name.ifEmpty { stringResource(R.string.media_file) }
+    val tooLarge = (described.size ?: 0) > Attachment.MAX_BYTES
+    val preview by produceState<Bitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) {
+            if (!tooLarge && Imports.hasPreview(Imports.type(context, uri))) Imports.preview(context, uri) else null
+        }
+    }
+    var anonymize by rememberSaveable(uri) { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(if (tooLarge) R.string.file_too_large_title else R.string.file_send_title)) },
+        text = {
+            if (tooLarge) {
+                val label = described.size?.let { "$name (${Formatter.formatShortFileSize(context, it)})" } ?: name
+                Text(stringResource(R.string.file_too_large, label, Formatter.formatShortFileSize(context, Attachment.MAX_BYTES)))
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    preview?.let {
+                        Image(
+                            it.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(MediaIcons.File, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+                            described.size?.let {
+                                Text(Formatter.formatShortFileSize(context, it), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(anonymize, role = Role.Checkbox) { anonymize = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Checkbox(checked = anonymize, onCheckedChange = null, modifier = Modifier.padding(start = 2.dp))
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(stringResource(R.string.file_anonymize), color = MaterialTheme.colorScheme.onSurface)
+                            Text(stringResource(R.string.file_anonymize_help), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!tooLarge) {
+                TextButton(onClick = { onSend(anonymize) }, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.send)) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+/**
  * What the other side is writing right now and shows without sending: on this screen only, in
  * no conversation and kept nowhere. The end of it is what shows when it is long.
  */
@@ -1207,7 +1277,7 @@ private fun MessageInput(
     liveShown: Boolean,
     onLive: (String) -> Unit,
     onPickMedia: (Uri, Once?) -> Unit,
-    onPickFile: (Uri) -> Unit,
+    onPickFile: (Uri, anonymize: Boolean) -> Unit,
     answered: ChatMessage?,
     peerName: String,
     onCancelAnswer: () -> Unit,
@@ -1229,12 +1299,11 @@ private fun MessageInput(
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) record() else Toast.makeText(context, R.string.voice_denied, Toast.LENGTH_LONG).show()
     }
-    // Held down, the microphone records for as long as it is held: let go, what was said
-    // leaves; slid to the left first, nothing does. Only touched, it goes on recording by
-    // itself, with the bar that sends it or not.
+    // Held down, the microphone records for as long as it is held: let go, what was said can
+    // be listened to, then sent or not; slid to the left first, nothing is left of it. Only
+    // touched, it goes on recording by itself, with the bar that ends it.
     var held by remember { mutableStateOf(false) }
     var givingUp by remember { mutableStateOf(false) }
-    val sendVoice by rememberUpdatedState(onVoice)
     val press by rememberUpdatedState<() -> Boolean>({
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             onExpectReturn()
@@ -1256,15 +1325,13 @@ private fun MessageInput(
         givingUp = false
         // Taken away rather than let go, or only touched: it goes on, for the bar to decide.
         if (made != null && lifted && (away || !touched)) {
-            recorder = null
-            val durationMs = if (away) 0L else made.stop()
-            if (durationMs > 0) {
-                sendVoice(made.file, durationMs, null)
-            } else {
+            // Stopped, it stays for the bar to play it and to send it or not.
+            if (away || made.stop() == 0L) {
+                recorder = null
                 made.cancel()
                 if (!away) Toast.makeText(context, R.string.voice_empty, Toast.LENGTH_SHORT).show()
+                onceChoice = ONCE_OFF
             }
-            onceChoice = ONCE_OFF
         }
     })
     val used = LocalUsed.current
@@ -1285,44 +1352,19 @@ private fun MessageInput(
             onCancel = { pendingMedia = null },
         )
     }
-    // A file of any sort. It leaves as it is, which is said before it does.
+    // A file of any sort: shown once more before it leaves, cleaned unless told not to.
     var pendingFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingFile = uri
     }
     pendingFile?.let { uri ->
-        val described = remember(uri) { Imports.describe(context, uri) }
-        val name = described.name.ifEmpty { stringResource(R.string.media_file) }
-        val tooLarge = (described.size ?: 0) > Attachment.MAX_BYTES
-        val label = described.size?.let { "$name (${Formatter.formatShortFileSize(context, it)})" } ?: name
-        AlertDialog(
-            onDismissRequest = { pendingFile = null },
-            title = { Text(stringResource(if (tooLarge) R.string.file_too_large_title else R.string.file_send_title)) },
-            text = {
-                Text(
-                    if (tooLarge) {
-                        stringResource(R.string.file_too_large, label, Formatter.formatShortFileSize(context, Attachment.MAX_BYTES))
-                    } else {
-                        stringResource(R.string.file_send_body, label)
-                    }
-                )
+        PickedFile(
+            uri,
+            onSend = { anonymize ->
+                pendingFile = null
+                onPickFile(uri, anonymize)
             },
-            confirmButton = {
-                if (!tooLarge) {
-                    TextButton(
-                        onClick = {
-                            pendingFile = null
-                            onPickFile(uri)
-                        },
-                        shapes = ButtonDefaults.shapes(),
-                    ) { Text(stringResource(R.string.send)) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingFile = null }, shapes = ButtonDefaults.shapes()) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            onCancel = { pendingFile = null },
         )
     }
 
@@ -1476,6 +1518,12 @@ private fun MessageInput(
                 recording.cancel()
                 recorder = null
                 onceChoice = ONCE_OFF
+            },
+            onEmpty = {
+                recording.cancel()
+                recorder = null
+                onceChoice = ONCE_OFF
+                Toast.makeText(context, R.string.voice_empty, Toast.LENGTH_SHORT).show()
             },
             once = onceChoice != ONCE_OFF,
             onToggleOnce = { onceChoice = if (onceChoice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF },

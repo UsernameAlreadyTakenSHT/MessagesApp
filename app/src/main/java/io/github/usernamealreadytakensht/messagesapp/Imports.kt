@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.graphics.pdf.PdfRenderer
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -86,9 +87,35 @@ internal object Imports {
         null
     }
 
-    /** What was chosen, small, to show it once more before it leaves: the picture, or the start of the film. */
+    /** The first page of a PDF, on white. */
+    private fun firstPage(context: Context, uri: Uri): Bitmap? =
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            PdfRenderer(descriptor).use { pdf ->
+                if (pdf.pageCount == 0) return null
+                pdf.openPage(0).use { page ->
+                    val scale = PREVIEW_SIDE.toFloat() / maxOf(page.width, page.height, 1)
+                    val bitmap = createBitmap(
+                        (page.width * scale).roundToInt().coerceAtLeast(1),
+                        (page.height * scale).roundToInt().coerceAtLeast(1),
+                    )
+                    bitmap.eraseColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                }
+            }
+        }
+
+    /** Whether [preview] has something to show for what is of this [type]. */
+    fun hasPreview(type: String): Boolean = type.startsWith("image/") || type.startsWith("video/") || type == "application/pdf"
+
+    /**
+     * What was chosen, small, to show it once more before it leaves: the picture, the start of
+     * the film, or the first page.
+     */
     fun preview(context: Context, uri: Uri): Bitmap? = try {
-        if (type(context, uri).startsWith("video/")) {
+        if (type(context, uri) == "application/pdf") {
+            firstPage(context, uri)
+        } else if (type(context, uri).startsWith("video/")) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)

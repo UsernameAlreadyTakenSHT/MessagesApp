@@ -938,6 +938,21 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `a conversation that is cleared is empty on both sides, whoever wrote what`(): Unit = runBlocking {
+        conversation()
+        bob.sendText(alice.id, "quatre")
+        alice.awaitTexts(bob.id, listOf("un", "deux", "trois", "quatre"))
+        alice.clearConversation(bob.id)
+
+        assertTrue(alice.messages.value[bob.id].orEmpty().isEmpty())
+        bob.awaitTexts(alice.id, emptyList())
+        alice.awaitNoDeletion()
+        // What is written next is where it starts again.
+        alice.sendText(bob.id, "cinq")
+        bob.awaitTexts(alice.id, listOf("cinq"))
+    }
+
+    @Test
     fun `a message deleted by its author disappears on both sides`(): Unit = runBlocking {
         conversation()
         val message = alice.messages.value[bob.id]!!.first { it.text == "un" }

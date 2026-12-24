@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.Unopened
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
@@ -99,6 +100,8 @@ fun OptionsScreen(
     lockKind: LockKind,
     systemLockAvailable: Boolean,
     onLock: (LockKind, String) -> Unit,
+    eraseUnopenedMs: Long,
+    onEraseUnopened: (Long) -> Unit,
     autoLockMs: Long,
     onAutoLock: (Long) -> Unit,
     eraseAfter: Int,
@@ -203,6 +206,22 @@ fun OptionsScreen(
                         enabled = false,
                         onChange = {},
                     )
+                    var pickingUnopened by remember { mutableStateOf(false) }
+                    val never = stringResource(R.string.timer_off)
+                    SettingsRow(
+                        stringResource(R.string.erase_unopened_title),
+                        summary = if (eraseUnopenedMs == 0L) never else durationLabel(eraseUnopenedMs),
+                    ) { pickingUnopened = true }
+                    if (pickingUnopened) {
+                        ChoiceDialog(
+                            title = stringResource(R.string.erase_unopened_title),
+                            options = (Unopened.CHOICES + eraseUnopenedMs).distinct().sorted()
+                                .map { it to if (it == 0L) never else durationLabel(it) },
+                            selected = eraseUnopenedMs,
+                            onSelect = onEraseUnopened,
+                            onDismiss = { pickingUnopened = false },
+                        )
+                    }
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.options_contacts))
                     SettingsSwitch(
@@ -328,8 +347,7 @@ fun OptionsScreen(
                         val context = LocalContext.current
                         FilledTonalButton(
                             onClick = {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("journal", journal.joinToString("\n")))
+                                Clip.copy(context, journal.joinToString("\n"))
                             },
                             enabled = journal.isNotEmpty(),
                         ) {

@@ -96,7 +96,7 @@
     <string name="emoji_tones">Skin tones</string>
     <string name="credits_emoji">Emojis by OpenMoji, the open-source emoji and icon project. License: CC BY-SA 4.0.</string>
     <string name="share_text">Add me on MessagesApp: %1$s</string>
-    <string name="copied">Identifier copied</string>
+    <string name="copied">Copied</string>
 
     <string name="welcome_title">Welcome</string>
     <string name="welcome_body">Choose the name your contacts will see. A key is created on this phone: it is your identity, with no account, no number and no password.</string>
@@ -169,7 +169,9 @@
     <string name="source_app">From app</string>
     <string name="source_phone">From phone</string>
     <string name="file_send_title">Send this file?</string>
-    <string name="file_send_body">%1$s is sent as it is: whatever it says about you or your phone goes with it. A photo or a video picked from the gallery is cleaned of that first.</string>
+    <string name="file_anonymize">Anonymize</string>
+    <string name="file_anonymize_help">Random name, metadata removed</string>
+    <string name="file_only_renamed">This kind of file cannot be cleaned: only its name was changed</string>
     <string name="file_too_large_title">File too large</string>
     <string name="file_too_large">%1$s cannot be sent: %2$s at most.</string>
     <string name="file_kept">%1$s · Kept in the app</string>
@@ -286,7 +288,6 @@
     <string name="camera_allow">Allow the camera</string>
     <string name="voice_cancel">Discard the recording</string>
     <string name="voice_recording">Recording</string>
-    <string name="voice_recorded">Recorded</string>
     <string name="voice_empty">Nothing was recorded</string>
     <string name="voice_failed">The microphone is not available</string>
     <string name="voice_denied">Allow the microphone in the phone\'s settings to record a voice message</string>
@@ -330,6 +331,11 @@
     <string name="lock_wrong_password">Wrong password</string>
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
+    <string name="erase_unopened_title">Erase everything if unopened for</string>
+    <string name="chat_clear">Clear chat</string>
+    <string name="chat_clear_title">Clear this chat?</string>
+    <string name="chat_clear_body">Every message is deleted here and on %1$s\'s device.</string>
+    <string name="chat_clear_confirm">Clear</string>
     <string name="auto_lock_title">Auto-lock</string>
     <string name="auto_lock_leaving">On leaving the app</string>
     <string name="auto_lock_after">After %1$s</string>
@@ -341,7 +347,10 @@
     <string name="duress_same">Must differ from the one that unlocks</string>
     <string name="duress_remove">Remove</string>
     <string name="voice_hold">Voice message: hold to record</string>
-    <string name="voice_release">Release to send · slide left to cancel</string>
+    <string name="voice_release">Release to listen · slide left to cancel</string>
+    <string name="voice_stop">Stop recording</string>
+    <string name="voice_listen">Listen</string>
+    <string name="voice_pause">Pause</string>
     <string name="voice_release_cancel">Release to cancel</string>
     <string name="voice_speed">Playback speed %1$s</string>
     <string name="battery_restricted">Android may put the app to sleep when the screen is off, and messages then arrive late. Allowing it to run without restriction avoids that, for a little more battery use.</string>

@@ -1018,6 +1018,21 @@ class P2pNode(
         if (remove(peerId, msgId, outgoing)) owe(peerId, listOf(Deletion(msgId, outgoing)))
     }
 
+    /**
+     * Deletes all of the conversation with [peerId], here at once and on the peer's device as
+     * soon as it can be told, message by message as [deleteMessage] does. What says that this
+     * side captured a screen stays, as it does there.
+     */
+    fun clearConversation(peerId: String) {
+        var gone = emptyList<ChatMessage>()
+        _messages.update { all ->
+            val (kept, removed) = all[peerId].orEmpty().partition { it.outgoing && it.capture != null }
+            gone = removed
+            if (removed.isEmpty()) all else all + (peerId to kept)
+        }
+        if (gone.isNotEmpty()) owe(peerId, gone.map { Deletion(it.id, it.outgoing) })
+    }
+
     /** Has [peerId] told, as soon as it can be, that [deletions] were made here. */
     private fun owe(peerId: String, deletions: List<Deletion>) {
         // Someone who only asked to be a contact is told nothing, this included.
@@ -1703,7 +1718,7 @@ class P2pNode(
         const val MAX_RECEPTIONS = 2
 
         /** How many deletions can wait for a peer that stays out of reach; the oldest go first. */
-        const val MAX_PENDING_DELETIONS = 500
+        const val MAX_PENDING_DELETIONS = 5000
 
         /** A peer's word on when a timer was chosen is taken up to here: room is left to choose after it. */
         private const val MAX_TIMER_SET_AT = Long.MAX_VALUE / 2

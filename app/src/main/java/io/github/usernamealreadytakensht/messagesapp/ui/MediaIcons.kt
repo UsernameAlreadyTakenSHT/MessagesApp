@@ -54,4 +54,6 @@ internal object MediaIcons {
     }
 
     val Pause: ImageVector by lazy { icon("Pause", "M6,19h4V5H6v14zM14,5v14h4V5h-4z") }
+
+    val Stop: ImageVector by lazy { icon("Stop", "M7,7h10v10H7z") }
 }

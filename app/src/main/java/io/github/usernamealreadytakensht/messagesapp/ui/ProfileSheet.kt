@@ -239,8 +239,7 @@ fun ProfileSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
                             onClick = {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("id", id))
+                                Clip.copy(context, id)
                             },
                             shapes = ButtonDefaults.shapes(),
                         ) {

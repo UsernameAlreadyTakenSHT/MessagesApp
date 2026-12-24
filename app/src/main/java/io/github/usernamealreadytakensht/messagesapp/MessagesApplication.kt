@@ -326,6 +326,41 @@ class MessagesApplication : Application() {
         )
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        // Before anything is shown or started: left unopened for too long, nothing is left.
+        if (eraseIfUnopened()) return
+        scope.launch {
+            while (true) {
+                delay(UNOPENED_CHECK_MS)
+                // Left open on screen, it is being opened all along.
+                if (isVisible && !lock.locked.value) opened()
+                eraseIfUnopened()
+            }
+        }
+    }
+
+    private val _eraseUnopenedMs by lazy { MutableStateFlow(appPrefs.getLong(KEY_ERASE_UNOPENED, 0L)) }
+
+    /** How long the app may go unopened before all it holds is erased, see [Unopened]; 0 for never. */
+    val eraseUnopenedMs: StateFlow<Long> get() = _eraseUnopenedMs.asStateFlow()
+
+    fun setEraseUnopened(ms: Long) {
+        appPrefs.edit().putLong(KEY_ERASE_UNOPENED, ms).putLong(KEY_OPENED_AT, System.currentTimeMillis()).commit()
+        _eraseUnopenedMs.value = ms
+    }
+
+    /** The user is in the app: on screen, and past its lock if it has one. */
+    fun opened() {
+        if (_eraseUnopenedMs.value > 0) appPrefs.edit().putLong(KEY_OPENED_AT, System.currentTimeMillis()).apply()
+    }
+
+    private fun eraseIfUnopened(): Boolean {
+        val due = Unopened.isDue(System.currentTimeMillis(), appPrefs.getLong(KEY_OPENED_AT, 0L), _eraseUnopenedMs.value)
+        if (due) eraseEverything()
+        return due
+    }
+
     /**
      * Erases all the app holds, for every profile, and stops it: what the duress code and one
      * wrong attempt too many ask for. The keys go first: without them nothing left in the
@@ -917,6 +952,9 @@ class MessagesApplication : Application() {
         const val KEY_NEARBY = "nearby"
         const val KEY_START_AT_BOOT = "start_at_boot"
         const val KEY_SCREEN_SECURITY = "screen_security"
+        const val KEY_ERASE_UNOPENED = "erase_unopened_ms"
+        const val KEY_OPENED_AT = "opened_at"
+        const val UNOPENED_CHECK_MS = 3_600_000L
 
         /** The profile of an install that never had another: its storage keeps the old names. */
         const val FIRST_PROFILE = "default"

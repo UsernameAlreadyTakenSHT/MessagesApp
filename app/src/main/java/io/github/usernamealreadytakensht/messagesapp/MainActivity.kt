@@ -109,7 +109,10 @@ class MainActivity : ComponentActivity() {
                             withContext(Dispatchers.Default) { app.lock.open(secret) }
                                 .also {
                                     when (it) {
-                                        AppLock.Attempt.Opened -> app.onUnlocked()
+                                        AppLock.Attempt.Opened -> {
+                                            app.onUnlocked()
+                                            app.opened()
+                                        }
                                         AppLock.Attempt.Erase -> app.eraseEverything()
                                         else -> Unit
                                     }
@@ -119,6 +122,7 @@ class MainActivity : ComponentActivity() {
                             askSystem {
                                 app.lock.openedBySystem()
                                 app.onUnlocked()
+                                app.opened()
                             }
                         },
                     )
@@ -165,6 +169,7 @@ class MainActivity : ComponentActivity() {
                         onReact = viewModel::react,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
+                        onClear = { viewModel.clearChat(openPeer.id) },
                         onAccept = { viewModel.acceptRequest(openPeer.id) },
                         onBlock = { viewModel.block(openPeer.id) },
                         onRename = { viewModel.setNickname(openPeer.id, it) },
@@ -207,6 +212,8 @@ class MainActivity : ComponentActivity() {
                         lockKind = lockKind,
                         systemLockAvailable = systemLockAvailable,
                         onLock = ::chooseLock,
+                        eraseUnopenedMs = app.eraseUnopenedMs.collectAsState().value,
+                        onEraseUnopened = app::setEraseUnopened,
                         autoLockMs = app.lock.autoLockMs.collectAsState().value,
                         onAutoLock = app.lock::setAutoLock,
                         eraseAfter = app.lock.eraseAfter.collectAsState().value,
@@ -323,6 +330,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         watchCaptures(true)
         app.lock.onReturn()
+        if (!app.lock.locked.value) app.opened()
         systemLockAvailable = getSystemService(KeyguardManager::class.java).isDeviceSecure
         permissionMissing = app.missingPermissions().isNotEmpty()
         app.onForeground()
