@@ -155,7 +155,7 @@
     <string name="reply_gone">Message not available</string>
     <string name="reply_show">Show the message</string>
     <string name="reply_cancel">Cancel the reply</string>
-    <string name="attach_open">Camera, gallery, file, voice message</string>
+    <string name="attach_open">Camera, voice message, gallery, file</string>
     <string name="attach_camera">Camera</string>
     <string name="attach_gallery">Gallery</string>
     <string name="attach_file">File</string>

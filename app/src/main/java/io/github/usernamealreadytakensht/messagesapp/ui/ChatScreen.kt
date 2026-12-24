@@ -1258,6 +1258,19 @@ private fun MessageInput(
                     },
                 ) { Icon(MediaIcons.Camera, contentDescription = null, tint = it) }
                 AttachTile(
+                    stringResource(R.string.attach_voice),
+                    Modifier.weight(1f),
+                    onClick = {
+                        attachOpen = false
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            record()
+                        } else {
+                            onExpectReturn()
+                            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                ) { Icon(MediaIcons.Mic, contentDescription = null, tint = it) }
+                AttachTile(
                     stringResource(R.string.attach_gallery),
                     Modifier.weight(1f),
                     onClick = {
@@ -1283,19 +1296,6 @@ private fun MessageInput(
                         }
                     },
                 ) { Icon(MediaIcons.File, contentDescription = null, tint = it) }
-                AttachTile(
-                    stringResource(R.string.attach_voice),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            record()
-                        } else {
-                            onExpectReturn()
-                            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
-                ) { Icon(MediaIcons.Mic, contentDescription = null, tint = it) }
             }
         }
     }
