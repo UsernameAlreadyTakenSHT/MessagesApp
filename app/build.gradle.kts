@@ -8,11 +8,12 @@ plugins {
 
 // Release signing, kept out of the repository: the properties file named by
 // MESSAGESAPP_KEYSTORE_PROPERTIES, else ~/.messagesapp/keystore.properties. Its storeFile is
-// relative to that file. Without one, the release build stays unsigned.
-val keystorePropsFile = listOfNotNull(
-    System.getenv("MESSAGESAPP_KEYSTORE_PROPERTIES")?.let(::File),
-    File(System.getProperty("user.home"), ".messagesapp/keystore.properties"),
-).firstOrNull { it.isFile }
+// relative to that file. Without one, the release build stays unsigned, which is also what
+// naming a file that does not exist is for.
+val keystorePropsFile = (
+    System.getenv("MESSAGESAPP_KEYSTORE_PROPERTIES")?.let(::File)
+        ?: File(System.getProperty("user.home"), ".messagesapp/keystore.properties")
+    ).takeIf { it.isFile }
 val keystoreProps = Properties().apply {
     keystorePropsFile?.inputStream()?.use { load(it) }
 }
@@ -66,8 +67,14 @@ android {
     }
     packaging {
         resources.excludes += "DebugProbesKt.bin"
+        // The same revision is to give the same APK to whoever builds it, signature aside:
+        // tools/same_apk.py compares. So the native libraries go in as their makers built
+        // them: left to itself the build strips them with whatever NDK the computer has, or
+        // not at all if it has none. Which JDK compiles makes no difference, 21 and 25 tried.
+        jniLibs.keepDebugSymbols += "**/*.so"
     }
 }
+
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
