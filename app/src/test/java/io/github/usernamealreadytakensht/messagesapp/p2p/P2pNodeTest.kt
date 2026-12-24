@@ -938,6 +938,32 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `seen one by one, each message starts counting when it is its turn`(): Unit = runBlocking {
+        conversation()
+        val all = bob.messages.value[alice.id].orEmpty()
+        val first = all.first { !it.outgoing }
+        assertTrue(all.filterNot { it.outgoing }.none { it.seen })
+
+        bob.markSeen(alice.id) { it.id == first.id && !it.outgoing }
+
+        val after = bob.messages.value[alice.id].orEmpty()
+        assertEquals(listOf(first.id), after.filter { !it.outgoing && it.seen }.map { it.id })
+        // The rest once the whole conversation is seen.
+        bob.markSeen(alice.id)
+        assertTrue(bob.messages.value[alice.id].orEmpty().all { it.seen })
+    }
+
+    @Test
+    fun `hiding what a contact writes is this device's own business, and can be left to the usual`() {
+        alice.addContact(bob.id)
+        assertEquals(null, alice.peers.value[bob.id]?.veil)
+        alice.setVeil(bob.id, true)
+        assertEquals(true, alice.peers.value[bob.id]?.veil)
+        alice.setVeil(bob.id, null)
+        assertEquals(null, alice.peers.value[bob.id]?.veil)
+    }
+
+    @Test
     fun `a conversation that is cleared is empty on both sides, whoever wrote what`(): Unit = runBlocking {
         conversation()
         bob.sendText(alice.id, "quatre")

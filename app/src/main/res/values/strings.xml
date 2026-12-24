@@ -332,6 +332,10 @@
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
     <string name="erase_unopened_title">Erase everything if unopened for</string>
+    <string name="veil_title">Tap to reveal</string>
+    <string name="veil_help">Received messages stay hidden until tapped.</string>
+    <string name="veil_on">On</string>
+    <string name="veil_hidden">Hidden message: tap to show</string>
     <string name="chat_clear">Clear chat</string>
     <string name="chat_clear_title">Clear this chat?</string>
     <string name="chat_clear_body">Every message is deleted here and on %1$s\'s device.</string>

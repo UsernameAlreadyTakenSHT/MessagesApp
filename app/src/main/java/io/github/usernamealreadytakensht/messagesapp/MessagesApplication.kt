@@ -267,7 +267,7 @@ class MessagesApplication : Application() {
                             .map {
                                 SavedContact(
                                     it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname, it.invite,
-                                    it.timer, it.timerSetAt, it.retention,
+                                    it.timer, it.timerSetAt, it.retention, it.veil,
                                 )
                             }
                     }
@@ -473,6 +473,29 @@ class MessagesApplication : Application() {
         )
     }
 
+    private val _veil by lazy { MutableStateFlow(prefs.getBoolean(KEY_VEIL, false)) }
+
+    /**
+     * Whether what is received stays hidden until it is touched, in the conversations that
+     * have no choice of their own, see [PeerInfo.veil]. Seen is then one message at a time.
+     */
+    val veil: StateFlow<Boolean> get() = _veil.asStateFlow()
+
+    fun setVeil(on: Boolean) {
+        prefs.edit().putBoolean(KEY_VEIL, on).apply()
+        _veil.value = on
+        markRead()
+    }
+
+    /** The same for the conversation with [peerId] alone; null for what the others do. */
+    fun setVeil(peerId: String, veil: Boolean?) {
+        node.setVeil(peerId, veil)
+        markRead()
+    }
+
+    /** The user touched the message [msgId] of [peerId] to see it. */
+    fun unveil(peerId: String, msgId: String) = node.markSeen(peerId) { !it.outgoing && it.id == msgId }
+
     /** How long messages stay in the conversations that start from now on, see [P2pNode.defaultTimer]. */
     val defaultTimer: StateFlow<MessageTimer?> get() = _defaultTimer.asStateFlow()
 
@@ -506,7 +529,8 @@ class MessagesApplication : Application() {
         val peerId = reading ?: return
         // Behind the lock nothing is on screen, whatever conversation was open before.
         if (!isVisible || lock.locked.value) return
-        node.markSeen(peerId)
+        // Hidden until touched, a message is seen when it is touched and not before.
+        if (node.peers.value[peerId]?.veil ?: _veil.value) node.markSeen(peerId) { !it.hides } else node.markSeen(peerId)
     }
 
     /**
@@ -851,6 +875,7 @@ class MessagesApplication : Application() {
                         val age = contact.optLong("keep_age").takeIf { it > 0 }
                         node.setRetention(id, Retention(age, contact.optInt("keep_count").takeIf { it > 0 }))
                     }
+                    if (contact.has("veil")) node.setVeil(id, contact.optBoolean("veil"))
                 }
             }
         } catch (e: JSONException) {
@@ -869,7 +894,7 @@ class MessagesApplication : Application() {
         val json = JSONArray()
         for (contact in contacts) {
             json.put(
-                JSONObject().put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
+                JSONObject().apply { contact.veil?.let { put("veil", it) } }.put("id", contact.id).put("name", contact.name).put("verified", contact.verified)
                     .put("onion", contact.onion.orEmpty()).put("request", contact.request)
                     .put("nickname", contact.nickname.orEmpty()).put("invite", contact.invite.orEmpty())
                     .put("ttl", contact.timer?.sentMs ?: 0).put("ttl_seen_ms", contact.timer?.seenMs ?: 0)
@@ -942,6 +967,7 @@ class MessagesApplication : Application() {
         val timer: MessageTimer?,
         val timerSetAt: Long,
         val retention: Retention?,
+        val veil: Boolean?,
     )
 
     private companion object {
@@ -952,6 +978,7 @@ class MessagesApplication : Application() {
         const val KEY_NEARBY = "nearby"
         const val KEY_START_AT_BOOT = "start_at_boot"
         const val KEY_SCREEN_SECURITY = "screen_security"
+        const val KEY_VEIL = "veil"
         const val KEY_ERASE_UNOPENED = "erase_unopened_ms"
         const val KEY_OPENED_AT = "opened_at"
         const val UNOPENED_CHECK_MS = 3_600_000L

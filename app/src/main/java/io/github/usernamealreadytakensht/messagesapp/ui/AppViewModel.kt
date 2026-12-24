@@ -307,6 +307,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Deletes a message of the open conversation, for both sides. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
 
+    /** Whether what is received stays hidden until touched, see [MessagesApplication.veil]. */
+    val veil: StateFlow<Boolean> = app.veil
+
+    fun setVeil(on: Boolean) = app.setVeil(on)
+
+    fun setVeil(peerId: String, veil: Boolean?) = app.setVeil(peerId, veil)
+
+    fun unveil(message: ChatMessage) {
+        openPeerId?.let { app.unveil(it, message.id) }
+    }
+
     /** Deletes every message of the conversation with [peerId], for both sides. */
     fun clearChat(peerId: String) = node.clearConversation(peerId)
 

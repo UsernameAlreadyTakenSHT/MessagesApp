@@ -39,6 +39,9 @@ enum class LinkState { DISCONNECTED, CONNECTING, CONNECTED }
  *   wins. Zero while nobody ever changed it.
  * @property retention what this device keeps of the conversation with it, when that differs from
  *   what it keeps of the others; null to keep what the others keep. Never told to anyone.
+ * @property veil whether what it writes stays hidden on this device until it is touched, when
+ *   that differs from what is done for the others; null to do as for the others. Never told to
+ *   anyone.
  */
 data class PeerInfo(
     val id: String,
@@ -55,6 +58,7 @@ data class PeerInfo(
     val timer: MessageTimer? = null,
     val timerSetAt: Long = 0,
     val retention: Retention? = null,
+    val veil: Boolean? = null,
 ) {
     /** The name to show: the user's own for this peer if there is one, else the peer's. */
     val shownName: String get() = nickname ?: name
@@ -191,6 +195,12 @@ data class ChatMessage(
 ) {
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED
+
+    /**
+     * Whether it is of those that can stay hidden until touched: what the peer wrote, other
+     * than what is looked at once, which hides by itself, and what only says a screen was captured.
+     */
+    val hides: Boolean get() = !outgoing && once == null && capture == null
 
     /**
      * Whether what a message to be looked at once says has no reason to be here any more: its

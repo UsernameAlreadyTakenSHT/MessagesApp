@@ -91,6 +91,8 @@ fun OptionsScreen(
     onRetention: (Retention) -> Unit,
     defaultTimer: MessageTimer?,
     onDefaultTimer: (MessageTimer?) -> Unit,
+    veil: Boolean,
+    onVeil: (Boolean) -> Unit,
     startAtBoot: Boolean,
     onStartAtBoot: (Boolean) -> Unit,
     batteryUnrestricted: Boolean,
@@ -278,6 +280,13 @@ fun OptionsScreen(
                         // A choice that deletes is asked twice: what it takes is gone for good.
                         if (wanted.isStricterThan(retention)) asked = wanted else onRetention(wanted)
                     }
+                    SettingsDivider()
+                    SettingsSwitch(
+                        stringResource(R.string.veil_title),
+                        summary = stringResource(R.string.veil_help),
+                        checked = veil,
+                        onChange = onVeil,
+                    )
                     asked?.let { wanted ->
                         KeepConfirmDialog(
                             wanted,

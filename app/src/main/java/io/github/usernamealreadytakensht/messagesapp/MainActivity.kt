@@ -176,6 +176,9 @@ class MainActivity : ComponentActivity() {
                         onSetTimer = { viewModel.setTimer(openPeer.id, it) },
                         usualRetention = viewModel.retention.collectAsState().value,
                         onSetRetention = { viewModel.setRetention(openPeer.id, it) },
+                        usualVeil = viewModel.veil.collectAsState().value,
+                        onSetVeil = { viewModel.setVeil(openPeer.id, it) },
+                        onUnveil = viewModel::unveil,
                         onVerifyByCode = { viewModel.verifyByCode(openPeer.id, it) },
                         onBack = viewModel::closeChat,
                     )
@@ -203,6 +206,8 @@ class MainActivity : ComponentActivity() {
                         onRetention = viewModel::setRetention,
                         defaultTimer = viewModel.defaultTimer.collectAsState().value,
                         onDefaultTimer = viewModel::setDefaultTimer,
+                        veil = viewModel.veil.collectAsState().value,
+                        onVeil = viewModel::setVeil,
                         startAtBoot = viewModel.startAtBoot.collectAsState().value,
                         onStartAtBoot = viewModel::setStartAtBoot,
                         batteryUnrestricted = batteryUnrestricted,

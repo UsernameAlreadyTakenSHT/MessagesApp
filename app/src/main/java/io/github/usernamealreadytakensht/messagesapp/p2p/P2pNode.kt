@@ -326,17 +326,26 @@ class P2pNode(
         if (adopted) note("${label(peerId)} chose: messages ${describe(frame.timer)}")
     }
 
+    /** Whether what [peerId] writes stays hidden here until touched; null to do as for the others. */
+    fun setVeil(peerId: String, veil: Boolean?) {
+        _peers.update { peers ->
+            val known = peers[peerId] ?: return@update peers
+            if (known.veil == veil) peers else peers + (peerId to known.copy(veil = veil))
+        }
+    }
+
     /**
      * The user saw the conversation with [peerId]: nothing in it is waiting to be seen any more,
-     * and the messages that go some time after being seen start counting.
+     * and the messages that go some time after being seen start counting. With [only], just
+     * the messages it picks: the others go on waiting, and their time has not started.
      */
-    fun markSeen(peerId: String) {
+    fun markSeen(peerId: String, only: ((ChatMessage) -> Boolean)? = null) {
         _messages.update { all ->
             val conversation = all[peerId] ?: return@update all
-            if (conversation.all { it.seen }) return@update all
+            if (conversation.none { !it.seen && (only == null || only(it)) }) return@update all
             val time = now()
             all + (peerId to conversation.map { message ->
-                if (message.seen) return@map message
+                if (message.seen || (only != null && !only(message))) return@map message
                 // With a time from arriving as well, whichever runs out first.
                 val counted = message.timer?.seenMs?.let { time + it }
                 message.copy(seen = true, expiresAt = listOfNotNull(message.expiresAt, counted).minOrNull())

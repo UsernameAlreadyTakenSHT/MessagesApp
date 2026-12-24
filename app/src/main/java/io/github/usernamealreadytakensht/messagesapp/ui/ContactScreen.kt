@@ -79,6 +79,8 @@ fun ContactScreen(
     onSetTimer: (MessageTimer?) -> Unit,
     usualRetention: Retention,
     onSetRetention: (Retention?) -> Unit,
+    usualVeil: Boolean,
+    onSetVeil: (Boolean?) -> Unit,
     onVerifyByCode: (scanned: String) -> Boolean?,
     onExpectReturn: () -> Unit,
     onClear: () -> Unit,
@@ -101,6 +103,7 @@ fun ContactScreen(
     var confirmingRemoval by rememberSaveable { mutableStateOf(false) }
     var confirmingBlock by rememberSaveable { mutableStateOf(false) }
     var confirmingClear by rememberSaveable { mutableStateOf(false) }
+    var pickingVeil by rememberSaveable { mutableStateOf(false) }
     val back = { if (page == ContactPage.MAIN) onBack() else page = ContactPage.MAIN }
     BackHandler(onBack = back)
 
@@ -157,6 +160,14 @@ fun ContactScreen(
                                 ?: stringResource(R.string.keep_usual),
                             icon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
                         ) { page = ContactPage.KEEP }
+                        SettingsRow(
+                            stringResource(R.string.veil_title),
+                            summary = when (peer.veil) {
+                                null -> stringResource(R.string.keep_usual)
+                                else -> stringResource(if (peer.veil) R.string.veil_on else R.string.timer_off)
+                            },
+                            icon = { Icon(MediaIcons.Eye, contentDescription = null) },
+                        ) { pickingVeil = true }
                     }
                     SettingsRow(
                         stringResource(R.string.contact_nickname),
@@ -280,6 +291,32 @@ fun ContactScreen(
     }
     if (confirmingBlock) {
         BlockDialog(peer.shownName, onBlock, onDismiss = { confirmingBlock = false })
+    }
+    if (pickingVeil) {
+        val usual = stringResource(if (usualVeil) R.string.veil_on else R.string.timer_off)
+        ChoiceDialog(
+            title = stringResource(R.string.veil_title),
+            options = listOf(
+                0 to "${stringResource(R.string.keep_usual)} (${usual.lowercase()})",
+                1 to stringResource(R.string.veil_on),
+                2 to stringResource(R.string.timer_off),
+            ),
+            selected = when (peer.veil) {
+                null -> 0
+                true -> 1
+                false -> 2
+            },
+            onSelect = {
+                onSetVeil(
+                    when (it) {
+                        1 -> true
+                        2 -> false
+                        else -> null
+                    }
+                )
+            },
+            onDismiss = { pickingVeil = false },
+        )
     }
     if (confirmingClear) {
         AlertDialog(

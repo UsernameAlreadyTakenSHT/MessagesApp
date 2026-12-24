@@ -1,5 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.os.Build
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -183,6 +187,9 @@ fun ChatScreen(
     onSetTimer: (MessageTimer?) -> Unit,
     usualRetention: Retention,
     onSetRetention: (Retention?) -> Unit,
+    usualVeil: Boolean,
+    onSetVeil: (Boolean?) -> Unit,
+    onUnveil: (ChatMessage) -> Unit,
     onVerifyByCode: (scanned: String) -> Boolean?,
     onBack: () -> Unit,
 ) {
@@ -201,7 +208,7 @@ fun ChatScreen(
     if (contactOpen) {
         ContactScreen(
             peer, stateLabel(peer, torOn), onSetVerified, onRemove, onBlock, onRename, onSetTimer,
-            usualRetention, onSetRetention,
+            usualRetention, onSetRetention, usualVeil, onSetVeil,
             onVerifyByCode = onVerifyByCode,
             onExpectReturn = onExpectReturn,
             onClear = onClear,
@@ -244,6 +251,8 @@ fun ChatScreen(
                     sent()
                 },
                 onSaveFile = onSaveFile,
+                veil = peer.veil ?: usualVeil,
+                onUnveil = onUnveil,
                 liveText = liveText,
                 liveShown = liveShown,
                 onLive = onLive,
@@ -280,6 +289,8 @@ private fun Conversation(
     onPickMedia: (Uri, Once?) -> Unit,
     onPickFile: (Uri, anonymize: Boolean) -> Unit,
     onSaveFile: (Attachment, to: Uri) -> Unit,
+    veil: Boolean,
+    onUnveil: (ChatMessage) -> Unit,
     liveText: String?,
     liveShown: Boolean,
     onLive: (String) -> Unit,
@@ -465,8 +476,11 @@ private fun Conversation(
                             val answered = message.reply?.let { asked ->
                                 messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing }
                             }
+                            // Hidden until touched: nothing can be done with it before that.
+                            val veiled = veil && message.hides && !message.seen
                             Bubble(
                                 message, peer.shownName, media, voice,
+                                onUnveil = if (veiled) ({ onUnveil(message) }) else null,
                                 transfer = if (message.outgoing) transfers[Transfer.key(peer.id, message.id, true)] else null,
                                 quoted = answered,
                                 onJump = {
@@ -486,9 +500,9 @@ private fun Conversation(
                                 } else {
                                     null
                                 },
-                                onReply = if (peer.isRequest) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
+                                onReply = if (peer.isRequest || veiled) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
                                 onDelete = if (peer.isRequest) null else ({ onDelete(message) }),
-                                onReact = if (peer.isRequest) null else ({ emoji -> onReact(message, emoji) }),
+                                onReact = if (peer.isRequest || veiled) null else ({ emoji -> onReact(message, emoji) }),
                             )
                         }
                     }
@@ -703,6 +717,7 @@ private fun Bubble(
     peerName: String,
     media: MediaFiles,
     voice: VoicePlayer,
+    onUnveil: (() -> Unit)?,
     transfer: Transfer?,
     quoted: ChatMessage?,
     onJump: () -> Unit,
@@ -871,9 +886,11 @@ private fun Bubble(
                 .background(container)
                 .combinedClickable(
                     onLongClickLabel = stringResource(R.string.message_actions),
-                    onLongClick = { menuOpen = true },
+                    onLongClick = { if (onUnveil == null) menuOpen = true },
                     onClick = {
-                        if (once != null) {
+                        if (onUnveil != null) {
+                            onUnveil()
+                        } else if (once != null) {
                             onReveal?.invoke()
                         } else if (attachment != null && (visual || attachment.kind == Attachment.Kind.FILE)) {
                             onOpen(attachment)
@@ -957,7 +974,17 @@ private fun Bubble(
                     )
                 }
             }
-            Column {
+            // Hidden until touched: blurred where the phone can blur, not drawn at all where it
+            // cannot, and in both cases said to nothing that reads the screen.
+            Column(
+                if (onUnveil == null) {
+                    Modifier
+                } else {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(VEIL_BLUR) else Modifier.alpha(0f))
+                }
+            ) {
                 val answers = message.reply != null
                 if (answers) {
                     Quote(
@@ -1011,6 +1038,27 @@ private fun Bubble(
                                 .padding(top = 2.dp),
                         )
                     }
+                }
+            }
+            if (onUnveil != null) {
+                // Over all of it: what is underneath, a voice to play or a file to open, is out of reach.
+                val label = stringResource(R.string.veil_hidden)
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clickable(onClickLabel = label, role = Role.Button, onClick = onUnveil)
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        MediaIcons.Eye,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(container.copy(alpha = 0.85f), CircleShape)
+                            .padding(4.dp),
+                        tint = content,
+                    )
                 }
             }
         }
@@ -1261,6 +1309,9 @@ private const val HOLD_MS = 400L
 
 /** How far to the left the finger slides, from where it came down, to give a recording up. */
 private val GIVE_UP_PULL = 72.dp
+
+/** How much what is hidden until touched is blurred: nothing of it reads, picture or words. */
+private val VEIL_BLUR = 24.dp
 
 /** The emojis offered at hand when a message is held down: heart, thumbs up and down, joy, surprise, tears. */
 private val QUICK_REACTIONS = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22")
