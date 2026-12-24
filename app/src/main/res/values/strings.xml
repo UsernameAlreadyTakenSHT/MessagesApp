@@ -139,7 +139,7 @@
     <string name="close">Close</string>
     <string name="scan_qr">Scan a QR code</string>
     <string name="scan_prompt">Point at the QR code of your contact\'s profile</string>
-    <string name="scan_invalid">This QR code is not a MessagesApp profile.</string>
+    <string name="scan_invalid">This QR code is not a profile.</string>
     <string name="add_self">This is your own identifier.</string>
     <string name="add_by_id">Add by link or identifier</string>
     <string name="add_by_id_field">Contact\'s identifier or link</string>
@@ -329,7 +329,7 @@
     <string name="lock_wrong_pin">Wrong PIN</string>
     <string name="lock_wrong_password">Wrong password</string>
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
-    <string name="lock_system_prompt">Unlock MessagesApp</string>
+    <string name="lock_system_prompt">Unlock %1$s</string>
     <string name="erase_unopened_title">Erase everything if unopened for</string>
     <string name="bridges_title">Bridges</string>
     <string name="bridges_help">For networks that block Tor. Changing restarts the app.</string>

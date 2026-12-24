@@ -309,7 +309,9 @@ class AppActivity : ComponentActivity() {
      * pattern or password otherwise, and calls [onSuccess] if it vouches for them.
      */
     private fun askSystem(onSuccess: () -> Unit) {
-        val prompt = BiometricPrompt.Builder(this).setTitle(getString(R.string.lock_system_prompt))
+        // Under the name the app goes by on this phone, see Disguise.
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle(getString(R.string.lock_system_prompt, getString(app.disguise.value.label)))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             prompt.setAllowedAuthenticators(
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
