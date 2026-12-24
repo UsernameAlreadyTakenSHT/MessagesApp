@@ -1,0 +1,4 @@
+# The same bytes for whoever checks this out, whatever their Git does with line endings:
+# some of these files go into the APK as they are.
+* text=auto eol=lf
+*.bat text eol=crlf
