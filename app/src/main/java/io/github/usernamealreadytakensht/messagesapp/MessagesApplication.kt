@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.app.ActivityManager
+import android.os.Process
+import android.os.SystemClock
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
@@ -318,7 +321,34 @@ class MessagesApplication : Application() {
             bind = { data -> StorageKey.bind(LOCK_KEY_ALIAS, data) },
             protect = { data -> StorageKey.wrap(MASTER_KEY_ALIAS, data) },
             reveal = { data -> StorageKey.unwrap(MASTER_KEY_ALIAS, data) },
+            // Goes on while the phone sleeps, and is not the user's to set.
+            uptime = SystemClock::elapsedRealtime,
         )
+    }
+
+    /**
+     * Erases all the app holds, for every profile, and stops it: what the duress code and one
+     * wrong attempt too many ask for. The keys go first: without them nothing left in the
+     * files can be read, wherever the erasing stops.
+     */
+    fun eraseEverything() {
+        try {
+            val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            for (alias in store.aliases().toList()) store.deleteEntry(alias)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot delete the keys", e)
+        }
+        // Android erases the app's data and stops it, as "Clear storage" does in its settings.
+        val asked = try {
+            getSystemService(ActivityManager::class.java).clearApplicationUserData()
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot have the data erased", e)
+            false
+        }
+        if (!asked) {
+            dataDir.listFiles()?.forEach { it.deleteRecursively() }
+            Process.killProcess(Process.myPid())
+        }
     }
 
     /** Encrypts what this profile keeps on the device: its conversations and what follows. */

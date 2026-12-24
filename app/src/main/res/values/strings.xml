@@ -330,6 +330,20 @@
     <string name="lock_wrong_password">Wrong password</string>
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
+    <string name="auto_lock_title">Auto-lock</string>
+    <string name="auto_lock_leaving">On leaving the app</string>
+    <string name="auto_lock_after">After %1$s</string>
+    <string name="erase_after_title">Erase everything after</string>
+    <string name="duress_pin">Duress PIN</string>
+    <string name="duress_password">Duress password</string>
+    <string name="duress_on">On</string>
+    <string name="duress_help">Typed in place of yours, it erases everything in the app.</string>
+    <string name="duress_same">Must differ from the one that unlocks</string>
+    <string name="duress_remove">Remove</string>
+    <string name="voice_hold">Voice message: hold to record</string>
+    <string name="voice_release">Release to send · slide left to cancel</string>
+    <string name="voice_release_cancel">Release to cancel</string>
+    <string name="voice_speed">Playback speed %1$s</string>
     <string name="battery_restricted">Android may put the app to sleep when the screen is off, and messages then arrive late. Allowing it to run without restriction avoids that, for a little more battery use.</string>
     <string name="battery_allowed">The app is allowed to run in the background without restriction.</string>
     <string name="timer_summary_sent">%1$s after sending</string>
@@ -341,6 +355,14 @@
     <string name="options_security">App security</string>
     <string name="options_contacts">Contacts</string>
     <string name="notifications_title">Notify of new messages</string>
+    <plurals name="lock_tries_left">
+        <item quantity="one">%d try left before everything is erased</item>
+        <item quantity="other">%d tries left before everything is erased</item>
+    </plurals>
+    <plurals name="erase_after_tries">
+        <item quantity="one">%d wrong try</item>
+        <item quantity="other">%d wrong tries</item>
+    </plurals>
     <plurals name="blocked_count">
         <item quantity="one">%1$d person</item>
         <item quantity="other">%1$d people</item>

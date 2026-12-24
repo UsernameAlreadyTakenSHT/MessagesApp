@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +52,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
+ * Tells the lock that the app is in use, where no touch on the screen does: while writing with
+ * the keyboard, listening, watching or recording.
+ */
+internal val LocalUsed = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
  * What stands in place of the whole app while it is locked. [onSubmit] tries a PIN or
  * password and takes its time; [onSystemUnlock] has the phone ask in its own way.
  */
@@ -56,6 +66,7 @@ import kotlinx.coroutines.launch
 fun LockScreen(
     kind: LockKind,
     waitMs: () -> Long,
+    triesLeft: () -> Int?,
     onSubmit: suspend (String) -> AppLock.Attempt,
     onSystemUnlock: () -> Unit,
 ) {
@@ -92,21 +103,26 @@ fun LockScreen(
             var wrong by remember { mutableStateOf(false) }
             var checking by remember { mutableStateOf(false) }
             var wait by remember { mutableLongStateOf(waitMs()) }
+            var left by remember { mutableStateOf(triesLeft()) }
             LaunchedEffect(wait > 0) {
                 while (wait > 0) {
                     delay(1_000)
                     wait = waitMs()
                 }
             }
+            // Not held back while attempts must wait: a duress code is taken at any time.
             val submit = {
-                if (secret.isNotEmpty() && !checking && wait == 0L) {
+                if (secret.isNotEmpty() && !checking) {
                     checking = true
                     scope.launch {
                         when (val attempt = onSubmit(secret)) {
                             AppLock.Attempt.Opened -> Unit
+                            // The app erases what it holds and stops: nothing more to show.
+                            AppLock.Attempt.Erase -> Unit
                             is AppLock.Attempt.Wrong -> {
                                 wrong = true
                                 wait = attempt.waitMs
+                                left = attempt.left
                             }
                             is AppLock.Attempt.TooSoon -> wait = attempt.waitMs
                         }
@@ -131,9 +147,12 @@ fun LockScreen(
                 enabled = !checking,
                 isError = wrong,
                 supportingText = {
-                    when {
-                        wait > 0 -> Text(stringResource(R.string.lock_wait, formatWait(wait)))
-                        wrong -> Text(stringResource(if (kind == LockKind.PIN) R.string.lock_wrong_pin else R.string.lock_wrong_password))
+                    Column {
+                        when {
+                            wait > 0 -> Text(stringResource(R.string.lock_wait, formatWait(wait)))
+                            wrong -> Text(stringResource(if (kind == LockKind.PIN) R.string.lock_wrong_pin else R.string.lock_wrong_password))
+                        }
+                        left?.let { Text(pluralStringResource(R.plurals.lock_tries_left, it, it)) }
                     }
                 },
                 visualTransformation = PasswordVisualTransformation(),
@@ -149,7 +168,7 @@ fun LockScreen(
             )
             Button(
                 onClick = { submit() },
-                enabled = secret.isNotEmpty() && !checking && wait == 0L,
+                enabled = secret.isNotEmpty() && !checking,
                 shapes = ButtonDefaults.shapes(),
             ) {
                 Text(stringResource(R.string.lock_unlock))
@@ -268,4 +287,155 @@ fun LockSection(current: LockKind, systemAvailable: Boolean, onChoose: (LockKind
             }
         }
     }
+}
+
+@Composable
+private fun autoLockLabel(ms: Long): String =
+    if (ms == 0L) stringResource(R.string.auto_lock_leaving) else stringResource(R.string.auto_lock_after, durationLabel(ms))
+
+@Composable
+private fun eraseLabel(tries: Int): String =
+    if (tries == 0) stringResource(R.string.timer_off) else pluralStringResource(R.plurals.erase_after_tries, tries, tries)
+
+/**
+ * What goes with a lock, under the choice of one: when the app locks by itself and, with a PIN
+ * or password, what erases everything: wrong attempts, and a second secret, the duress code.
+ * [onDuress] sets that code, or removes it given null, and says whether it was taken.
+ */
+@Composable
+fun LockExtras(
+    kind: LockKind,
+    autoLockMs: Long,
+    onAutoLock: (Long) -> Unit,
+    eraseAfter: Int,
+    onEraseAfter: (Int) -> Unit,
+    duress: Boolean,
+    onDuress: suspend (String?) -> Boolean,
+) {
+    if (kind == LockKind.NONE) return
+    var picking by remember { mutableIntStateOf(0) }
+    SettingsDivider()
+    SettingsRow(stringResource(R.string.auto_lock_title), summary = autoLockLabel(autoLockMs), onClick = { picking = 1 })
+    if (picking == 1) {
+        ChoiceDialog(
+            title = stringResource(R.string.auto_lock_title),
+            options = (AppLock.AUTO_LOCK_CHOICES + autoLockMs).distinct().sorted().map { it to autoLockLabel(it) },
+            selected = autoLockMs,
+            onSelect = onAutoLock,
+            onDismiss = { picking = 0 },
+        )
+    }
+    // The phone's own lock counts its own attempts.
+    if (kind != LockKind.PIN && kind != LockKind.PASSWORD) return
+    val pin = kind == LockKind.PIN
+    SettingsRow(stringResource(R.string.erase_after_title), summary = eraseLabel(eraseAfter), onClick = { picking = 2 })
+    if (picking == 2) {
+        ChoiceDialog(
+            title = stringResource(R.string.erase_after_title),
+            options = (AppLock.ERASE_CHOICES + eraseAfter).distinct().sorted().map { it to eraseLabel(it) },
+            selected = eraseAfter,
+            onSelect = onEraseAfter,
+            onDismiss = { picking = 0 },
+        )
+    }
+    SettingsRow(
+        stringResource(if (pin) R.string.duress_pin else R.string.duress_password),
+        summary = stringResource(if (duress) R.string.duress_on else R.string.timer_off),
+        onClick = { picking = 3 },
+    )
+    if (picking == 3) DuressDialog(pin, duress, onDuress, onDismiss = { picking = 0 })
+}
+
+/** Where the duress code is typed, twice, or removed. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DuressDialog(pin: Boolean, set: Boolean, onDuress: suspend (String?) -> Boolean, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val kind = if (pin) LockKind.PIN else LockKind.PASSWORD
+    var secret by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    /** It was the very one that unlocks. */
+    var refused by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val keyboard = KeyboardOptions(keyboardType = if (pin) KeyboardType.NumberPassword else KeyboardType.Password)
+    val clean = { typed: String ->
+        (if (pin) typed.filter { it in '0'..'9' } else typed).take(AppLock.MAX_SECRET_LENGTH)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(if (pin) R.string.duress_pin else R.string.duress_password)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.duress_help), Modifier.padding(bottom = 8.dp))
+                OutlinedTextField(
+                    value = secret,
+                    onValueChange = {
+                        secret = clean(it)
+                        refused = false
+                    },
+                    label = { Text(stringResource(if (pin) R.string.duress_pin else R.string.duress_password)) },
+                    isError = refused,
+                    supportingText = {
+                        Text(
+                            if (refused) {
+                                stringResource(R.string.duress_same)
+                            } else {
+                                stringResource(
+                                    if (pin) R.string.lock_pin_rule else R.string.lock_password_rule,
+                                    if (pin) AppLock.MIN_PIN_LENGTH else AppLock.MIN_PASSWORD_LENGTH,
+                                )
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = keyboard.copy(imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = again,
+                    onValueChange = { again = clean(it) },
+                    label = { Text(stringResource(R.string.lock_again)) },
+                    isError = again.isNotEmpty() && again != secret,
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = keyboard.copy(imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    saving = true
+                    scope.launch {
+                        if (onDuress(secret)) {
+                            onDismiss()
+                        } else {
+                            refused = true
+                            saving = false
+                        }
+                    }
+                },
+                enabled = !saving && AppLock.isAcceptable(kind, secret) && secret == again,
+                shapes = ButtonDefaults.shapes(),
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            Row {
+                if (set) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                onDuress(null)
+                                onDismiss()
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(R.string.duress_remove)) }
+                }
+                TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
+            }
+        },
+    )
 }

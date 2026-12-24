@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.delay
+import io.github.usernamealreadytakensht.messagesapp.ui.LocalUsed
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -82,7 +85,16 @@ class MainActivity : ComponentActivity() {
         protectScreen(app.lock.kind.value, app.screenSecurity.value)
 
         setContent {
+            // Whatever is done in the app tells the lock that it is in use.
+            CompositionLocalProvider(LocalUsed provides app.lock::used) {
             AppTheme {
+                // Left unused for longer than the user allows, the app locks by itself.
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        delay(5_000)
+                        app.lock.checkIdle()
+                    }
+                }
                 val lockKind by app.lock.kind.collectAsState()
                 val locked by app.lock.locked.collectAsState()
                 val screenSecurity by app.screenSecurity.collectAsState()
@@ -91,10 +103,17 @@ class MainActivity : ComponentActivity() {
                     LockScreen(
                         kind = lockKind,
                         waitMs = app.lock::waitMs,
+                        triesLeft = app.lock::triesLeft,
                         onSubmit = { secret ->
                             // Made slow on purpose: off the thread that draws.
                             withContext(Dispatchers.Default) { app.lock.open(secret) }
-                                .also { if (it == AppLock.Attempt.Opened) app.onUnlocked() }
+                                .also {
+                                    when (it) {
+                                        AppLock.Attempt.Opened -> app.onUnlocked()
+                                        AppLock.Attempt.Erase -> app.eraseEverything()
+                                        else -> Unit
+                                    }
+                                }
                         },
                         onSystemUnlock = {
                             askSystem {
@@ -188,6 +207,17 @@ class MainActivity : ComponentActivity() {
                         lockKind = lockKind,
                         systemLockAvailable = systemLockAvailable,
                         onLock = ::chooseLock,
+                        autoLockMs = app.lock.autoLockMs.collectAsState().value,
+                        onAutoLock = app.lock::setAutoLock,
+                        eraseAfter = app.lock.eraseAfter.collectAsState().value,
+                        onEraseAfter = app.lock::setEraseAfter,
+                        duress = app.lock.duress.collectAsState().value,
+                        onDuress = { secret ->
+                            // Stretching it takes a moment: off the thread that draws.
+                            withContext(Dispatchers.Default) {
+                                if (secret == null) true.also { app.lock.clearDuress() } else app.lock.setDuress(secret)
+                            }
+                        },
                         onBack = viewModel::closeOptions,
                     )
                 } else {
@@ -197,7 +227,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+            }
         }
+    }
+
+    /** A touch or a key anywhere in the app: it is in use. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        app.lock.used()
     }
 
     /**

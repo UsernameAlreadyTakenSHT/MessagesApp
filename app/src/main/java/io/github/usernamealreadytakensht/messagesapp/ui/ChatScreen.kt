@@ -1,5 +1,11 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -348,8 +354,10 @@ private fun Conversation(
     val scope = rememberCoroutineScope()
     val voice = remember(media) { VoicePlayer(media) }
     DisposableEffect(voice) { onDispose { voice.stop() } }
+    val used = LocalUsed.current
     LaunchedEffect(voice.running) {
         while (voice.running) {
+            used()
             voice.tick()
             delay(100)
         }
@@ -1178,6 +1186,12 @@ private fun FileRow(attachment: Attachment, content: Color) {
 /** How far a message is pulled to the right before letting go answers it. */
 private val REPLY_PULL = 64.dp
 
+/** Held down for less than this, the microphone was only touched. */
+private const val HOLD_MS = 400L
+
+/** How far to the left the finger slides, from where it came down, to give a recording up. */
+private val GIVE_UP_PULL = 72.dp
+
 /** The emojis offered at hand when a message is held down: heart, thumbs up and down, joy, surprise, tears. */
 private val QUICK_REACTIONS = listOf("\u2764\uFE0F", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22")
 
@@ -1215,6 +1229,45 @@ private fun MessageInput(
     val askMicrophone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) record() else Toast.makeText(context, R.string.voice_denied, Toast.LENGTH_LONG).show()
     }
+    // Held down, the microphone records for as long as it is held: let go, what was said
+    // leaves; slid to the left first, nothing does. Only touched, it goes on recording by
+    // itself, with the bar that sends it or not.
+    var held by remember { mutableStateOf(false) }
+    var givingUp by remember { mutableStateOf(false) }
+    val sendVoice by rememberUpdatedState(onVoice)
+    val press by rememberUpdatedState<() -> Boolean>({
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onExpectReturn()
+            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+            false
+        } else {
+            record()
+            (recorder != null).also { started ->
+                if (started) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    held = true
+                }
+            }
+        }
+    })
+    val letGo by rememberUpdatedState<(Boolean, Boolean, Boolean) -> Unit>({ lifted, away, touched ->
+        val made = recorder
+        held = false
+        givingUp = false
+        // Taken away rather than let go, or only touched: it goes on, for the bar to decide.
+        if (made != null && lifted && (away || !touched)) {
+            recorder = null
+            val durationMs = if (away) 0L else made.stop()
+            if (durationMs > 0) {
+                sendVoice(made.file, durationMs, null)
+            } else {
+                made.cancel()
+                if (!away) Toast.makeText(context, R.string.voice_empty, Toast.LENGTH_SHORT).show()
+            }
+            onceChoice = ONCE_OFF
+        }
+    })
+    val used = LocalUsed.current
 
     // A picture or a film among those the phone holds: the phone shows them, and hands over the one chosen.
     // Shown again before it leaves, which is also where it is said whether it is looked at once.
@@ -1294,6 +1347,8 @@ private fun MessageInput(
     DisposableEffect(Unit) { onDispose { showLive("") } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { showLive("") }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { returns++ }
+    // Writing with the keyboard touches nothing of the app: said here, for the lock.
+    LaunchedEffect(draft.text) { used() }
     fun stopLive() {
         live = false
         draft = TextFieldValue()
@@ -1403,7 +1458,7 @@ private fun MessageInput(
         }
     }
     val recording = recorder
-    if (recording != null) {
+    if (recording != null && !held) {
         RecordingBar(
             recording,
             onSend = {
@@ -1425,7 +1480,9 @@ private fun MessageInput(
             once = onceChoice != ONCE_OFF,
             onToggleOnce = { onceChoice = if (onceChoice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF },
         )
-    } else Row(
+    } else {
+    if (recording != null) HeldLine(recording, givingUp, onEnd = { held = false })
+    Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
@@ -1517,9 +1574,61 @@ private fun MessageInput(
                     modifier = Modifier.size(20.dp),
                 )
             }
+        } else if (!live) {
+            // Nothing written: in place of the arrow, the microphone.
+            val label = stringResource(R.string.voice_hold)
+            val reach = with(LocalDensity.current) { GIVE_UP_PULL.toPx() }
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (held) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .semantics {
+                        contentDescription = label
+                        role = Role.Button
+                        // For who cannot hold it down: as if only touched.
+                        onClick {
+                            if (press()) letGo(false, false, true)
+                            true
+                        }
+                    }
+                    .pointerInput(reach) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            if (!press()) return@awaitEachGesture
+                            var lifted = false
+                            var away = false
+                            var heldMs = 0L
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    away = down.position.x - change.position.x > reach
+                                    givingUp = away
+                                    heldMs = change.uptimeMillis - down.uptimeMillis
+                                    if (!change.pressed) {
+                                        lifted = true
+                                        break
+                                    }
+                                    change.consume()
+                                }
+                            } finally {
+                                letGo(lifted, away, heldMs < HOLD_MS)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    MediaIcons.Mic,
+                    contentDescription = null,
+                    tint = if (held) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
-    if (emojiOpen && recording == null) {
+    }
+    // The emojis stay where they are while the microphone is held: nothing moves under the finger.
+    if (emojiOpen && (recording == null || held)) {
         EmojiPanel(
             onPick = { emoji ->
                 // In place of what is selected, or where the cursor is; the cursor ends after it.

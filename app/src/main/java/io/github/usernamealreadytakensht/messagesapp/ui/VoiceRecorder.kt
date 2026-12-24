@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.semantics.semantics
@@ -136,9 +137,11 @@ internal fun RecordingBar(
     onToggleOnce: () -> Unit,
 ) {
     var elapsed by remember(recorder) { mutableLongStateOf(0L) }
+    val used = LocalUsed.current
     LaunchedEffect(recorder) {
         while (true) {
             elapsed = recorder.elapsedMs
+            if (!recorder.stopped) used()
             if (!recorder.stopped && elapsed >= VoiceRecorder.MAX_MS) recorder.stop()
             delay(200)
         }
@@ -194,5 +197,54 @@ internal fun RecordingBar(
                 modifier = Modifier.size(20.dp),
             )
         }
+    }
+}
+
+/**
+ * What shows above the field while a voice message is recorded with the microphone held down:
+ * how long it is so far, and what letting go does. [onEnd] when it stopped by itself, at the
+ * length a voice message may have or with the app out of sight: it is then to be sent or not.
+ */
+@Composable
+internal fun HeldLine(recorder: VoiceRecorder, givingUp: Boolean, onEnd: () -> Unit) {
+    var elapsed by remember(recorder) { mutableLongStateOf(0L) }
+    val used = LocalUsed.current
+    LaunchedEffect(recorder) {
+        while (true) {
+            elapsed = recorder.elapsedMs
+            used()
+            if (elapsed >= VoiceRecorder.MAX_MS) {
+                recorder.stop()
+                onEnd()
+                break
+            }
+            delay(200)
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        recorder.stop()
+        onEnd()
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 16.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .alpha(if (elapsed / 600 % 2 == 0L) 1f else 0.25f)
+                .background(MaterialTheme.colorScheme.error, CircleShape)
+        )
+        Text(clock(elapsed), style = MaterialTheme.typography.bodyLarge)
+        Text(
+            stringResource(if (givingUp) R.string.voice_release_cancel else R.string.voice_release),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (givingUp) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

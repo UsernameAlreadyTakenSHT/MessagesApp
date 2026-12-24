@@ -99,6 +99,12 @@ fun OptionsScreen(
     lockKind: LockKind,
     systemLockAvailable: Boolean,
     onLock: (LockKind, String) -> Unit,
+    autoLockMs: Long,
+    onAutoLock: (Long) -> Unit,
+    eraseAfter: Int,
+    onEraseAfter: (Int) -> Unit,
+    duress: Boolean,
+    onDuress: suspend (String?) -> Boolean,
     onBack: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf<OptionsPage?>(null) }
@@ -212,7 +218,10 @@ fun OptionsScreen(
                     ) { page = OptionsPage.BLOCKED }
                 }
 
-                OptionsPage.LOCK -> LockSection(lockKind, systemLockAvailable, onLock)
+                OptionsPage.LOCK -> {
+                    LockSection(lockKind, systemLockAvailable, onLock)
+                    LockExtras(lockKind, autoLockMs, onAutoLock, eraseAfter, onEraseAfter, duress, onDuress)
+                }
 
                 OptionsPage.BLOCKED -> {
                     if (blocked.isEmpty()) SettingsNote(stringResource(R.string.blocked_none))

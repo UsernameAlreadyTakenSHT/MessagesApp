@@ -1,5 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.widthIn
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
@@ -230,8 +234,32 @@ internal class VoicePlayer(private val media: MediaFiles) {
     var failed by mutableStateOf<String?>(null)
         private set
 
+    /** How fast voices play: 1, 1.5 or 2 times. Kept from one voice to the next. */
+    var speed by mutableFloatStateOf(1f)
+        private set
+
     private var player: MediaPlayer? = null
     private var source: SealedSource? = null
+
+    /** On to the next speed, at once for a voice that is playing. */
+    fun nextSpeed() {
+        speed = when (speed) {
+            1f -> 1.5f
+            1.5f -> 2f
+            else -> 1f
+        }
+        if (running) applySpeed()
+    }
+
+    /** Only for a voice that plays: given a speed, one that is paused would start. */
+    private fun applySpeed() {
+        try {
+            player?.let { it.playbackParams = it.playbackParams.setSpeed(speed) }
+        } catch (_: IllegalStateException) {
+        } catch (_: IllegalArgumentException) {
+            // A phone that cannot play faster: at its own pace then.
+        }
+    }
 
     fun toggle(attachment: Attachment) {
         val current = player
@@ -239,6 +267,7 @@ internal class VoicePlayer(private val media: MediaFiles) {
             try {
                 if (running) current.pause() else current.start()
                 running = !running
+                if (running) applySpeed()
             } catch (_: IllegalStateException) {
                 stop()
             }
@@ -257,6 +286,7 @@ internal class VoicePlayer(private val media: MediaFiles) {
                 if (player === it) {
                     it.start()
                     running = true
+                    applySpeed()
                 }
             }
             made.setOnCompletionListener { if (player === it) stop() }
@@ -338,6 +368,24 @@ internal fun VoiceRow(player: VoicePlayer, attachment: Attachment, content: Colo
             style = MaterialTheme.typography.labelMedium,
             color = content,
         )
+        // How fast, on the voice that is being listened to: touched, on to the next speed.
+        if (mine) {
+            val speed = if (player.speed == 1.5f) "1.5×" else "${player.speed.toInt()}×"
+            val described = stringResource(R.string.voice_speed, speed)
+            Text(
+                speed,
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(content.copy(alpha = 0.16f))
+                    .clickable(onClickLabel = described, role = Role.Button) { player.nextSpeed() }
+                    .widthIn(min = 38.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = content,
+            )
+        }
     }
 }
 
@@ -455,8 +503,10 @@ internal fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
             source?.close()
         }
     }
+    val used = LocalUsed.current
     LaunchedEffect(running) {
         while (running) {
+            used()
             try {
                 positionMs = player.currentPosition
             } catch (_: IllegalStateException) {

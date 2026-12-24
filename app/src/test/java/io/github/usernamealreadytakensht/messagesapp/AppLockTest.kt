@@ -23,7 +23,7 @@ class AppLockTest {
     }
 
     /** The lock as a new run of the app finds it. Little memory, to keep the tests quick. */
-    private fun lock(phone: String = "this phone") = AppLock(settings, bound(phone), now = { time }, memoryKib = 64)
+    private fun lock(phone: String = "this phone") = AppLock(settings, bound(phone), now = { time }, uptime = { time }, memoryKib = 64)
 
     @Test
     fun `without a lock the app is open, and stays so`() {
@@ -285,5 +285,162 @@ class AppLockTest {
         assertTrue(later.unsealed.value)
         assertEquals(32, later.masterKey()!!.size)
         assertFalse(key == hex(later.masterKey()))
+    }
+
+    @Test
+    fun `the duress code erases what the lock holds, and what was stored can never be read again`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PIN, "4821")
+        val key = hex(lock.masterKey())
+        // Not the one that opens, nor something that is not a PIN.
+        assertFalse(lock.setDuress("4821"))
+        assertFalse(lock.setDuress("12"))
+        assertFalse(lock.duress.value)
+        assertTrue(lock.setDuress("9999"))
+        assertTrue(lock.duress.value)
+        // The real one still opens, and the duress code is still there at the next run.
+        lock.lock()
+        assertEquals(AppLock.Attempt.Opened, lock.open("4821"))
+
+        val later = lock()
+        assertTrue(later.duress.value)
+        assertEquals(AppLock.Attempt.Erase, later.open("9999"))
+        assertTrue(saved.isEmpty())
+        assertEquals(null, later.masterKey())
+
+        // What comes next starts from nothing: no lock, and another master key.
+        val after = lock()
+        assertEquals(LockKind.NONE, after.kind.value)
+        assertFalse(after.duress.value)
+        assertFalse(key == hex(after.masterKey()))
+    }
+
+    @Test
+    fun `the duress code works even while attempts must wait, and with the app already open`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PASSWORD, "correct horse")
+        assertTrue(lock.setDuress("battery staple"))
+        lock.lock()
+        repeat(AppLock.FREE_ATTEMPTS) { lock.open("nope nope") }
+        assertEquals(AppLock.Attempt.TooSoon(30_000), lock.open("correct horse"))
+        assertEquals(AppLock.Attempt.Erase, lock.open("battery staple"))
+        assertTrue(saved.isEmpty())
+        assertEquals(null, lock.masterKey())
+    }
+
+    @Test
+    fun `a new PIN or another lock leaves no duress code behind`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PIN, "4821")
+        lock.setDuress("9999")
+        lock.setEraseAfter(10)
+        lock.setSecret(LockKind.PIN, "1357")
+        assertFalse(lock.duress.value)
+        assertEquals(10, lock.eraseAfter.value)
+        lock.lock()
+        assertEquals(AppLock.Attempt.Wrong(0, 9), lock.open("9999"))
+        assertEquals(AppLock.Attempt.Opened, lock.open("1357"))
+
+        lock.setDuress("9999")
+        lock.clearDuress()
+        assertFalse(lock().duress.value)
+        lock.setDuress("9999")
+        lock.clear()
+        assertFalse(lock.duress.value)
+        assertEquals(0, lock.eraseAfter.value)
+        assertFalse(lock().duress.value)
+        assertEquals(0, lock().eraseAfter.value)
+        // Without a PIN or password there is nothing to count.
+        lock.setEraseAfter(5)
+        assertEquals(0, lock.eraseAfter.value)
+        assertFalse(lock.setDuress("9999"))
+    }
+
+    @Test
+    fun `one wrong attempt too many erases, if asked, and the count is told on the way`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PIN, "4821")
+        val key = hex(lock.masterKey())
+        lock.setEraseAfter(7)
+        assertEquals(null, lock.triesLeft())
+        lock.lock()
+        assertEquals(AppLock.Attempt.Wrong(0, 6), lock.open("0000"))
+        assertEquals(6, lock().triesLeft())
+        // The right one wipes the slate.
+        assertEquals(AppLock.Attempt.Opened, lock.open("4821"))
+        assertEquals(null, lock.triesLeft())
+        lock.lock()
+        repeat(4) { lock.open("0000") }
+        assertEquals(AppLock.Attempt.Wrong(30_000, 2), lock.open("0000"))
+        // What is tried too early is not tried, and does not count.
+        assertEquals(AppLock.Attempt.TooSoon(30_000), lock.open("0000"))
+        time += 30_000
+        assertEquals(AppLock.Attempt.Wrong(60_000, 1), lock.open("0000"))
+        time += 60_000
+        assertEquals(key, hex(lock.masterKey()))
+        assertEquals(AppLock.Attempt.Erase, lock().open("0000"))
+        assertTrue(saved.isEmpty())
+        assertFalse(key == hex(lock().masterKey()))
+    }
+
+    @Test
+    fun `without being asked, wrong attempts never erase`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PIN, "4821")
+        lock.lock()
+        repeat(30) {
+            assertTrue(lock.open("0000") is AppLock.Attempt.Wrong)
+            time += AppLock.MAX_WAIT_MS
+        }
+        assertEquals(AppLock.Attempt.Opened, lock.open("4821"))
+    }
+
+    @Test
+    fun `with a time allowed unused, the app locks after that long and not on leaving`() {
+        val lock = lock()
+        lock.setSecret(LockKind.PIN, "4821")
+        lock.setAutoLock(60_000)
+        assertEquals(60_000L, lock().autoLockMs.value)
+
+        // Left and back within the time: still open.
+        lock.onLeave()
+        assertFalse(lock.locked.value)
+        time += 59_000
+        lock.onReturn()
+        assertFalse(lock.locked.value)
+        // Still unused a moment later: closed, on screen or not.
+        time += 1_000
+        lock.checkIdle()
+        assertTrue(lock.locked.value)
+
+        // Using it starts the count again.
+        lock.open("4821")
+        time += 50_000
+        lock.used()
+        time += 50_000
+        lock.checkIdle()
+        assertFalse(lock.locked.value)
+        // Gone for longer: closed on the way back.
+        lock.onLeave()
+        time += 60_000
+        lock.onReturn()
+        assertTrue(lock.locked.value)
+
+        // A visit to a screen of the app's own counts as using it.
+        lock.open("4821")
+        time += 50_000
+        lock.expectReturn()
+        lock.onLeave()
+        time += 50_000
+        lock.onReturn()
+        assertFalse(lock.locked.value)
+
+        // Back to locking on leaving.
+        lock.setAutoLock(0)
+        time += 3_600_000
+        lock.checkIdle()
+        assertFalse(lock.locked.value)
+        lock.onLeave()
+        assertTrue(lock.locked.value)
     }
 }

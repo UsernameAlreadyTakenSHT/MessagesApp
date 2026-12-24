@@ -170,8 +170,10 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
                 Attachment.Kind.AUDIO -> {
                     val voice = remember { VoicePlayer(media) }
                     DisposableEffect(voice) { onDispose { voice.stop() } }
+                    val used = LocalUsed.current
                     LaunchedEffect(voice.running) {
                         while (voice.running) {
+                            used()
                             voice.tick()
                             delay(100)
                         }
