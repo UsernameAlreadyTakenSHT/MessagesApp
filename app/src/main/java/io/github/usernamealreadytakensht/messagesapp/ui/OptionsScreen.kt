@@ -1,5 +1,16 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.runtime.mutableIntStateOf
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import io.github.usernamealreadytakensht.messagesapp.Disguise
 import io.github.usernamealreadytakensht.messagesapp.Unopened
 import android.content.ClipData
@@ -84,6 +95,12 @@ fun OptionsScreen(
     journal: List<String>,
     nearby: Boolean,
     onNearby: (Boolean) -> Unit,
+    bridges: Bridges.Mode,
+    customBridges: () -> String,
+    bridgesFailed: Boolean,
+    onBridges: (Bridges.Mode, String?) -> Boolean,
+    torReady: Boolean,
+    onNewTorIdentity: () -> Unit,
     screenSecurity: Boolean,
     onScreenSecurity: (Boolean) -> Unit,
     invitations: Boolean,
@@ -342,6 +359,41 @@ fun OptionsScreen(
                     SettingsDivider()
                     SettingsHeader(stringResource(R.string.options_nearby))
                     SettingsSwitch(stringResource(R.string.nearby_title), stringResource(R.string.nearby_help), nearby, onChange = onNearby)
+                    SettingsDivider()
+                    SettingsHeader(stringResource(R.string.transport_tor))
+                    // 1: which bridges, 2: the user's own.
+                    var asking by rememberSaveable { mutableIntStateOf(0) }
+                    val names = listOf(
+                        Bridges.Mode.OFF to stringResource(R.string.timer_off),
+                        Bridges.Mode.OBFS4 to stringResource(R.string.bridges_obfs4),
+                        Bridges.Mode.SNOWFLAKE to stringResource(R.string.bridges_snowflake),
+                        Bridges.Mode.CUSTOM to stringResource(R.string.bridges_custom),
+                    )
+                    SettingsRow(
+                        stringResource(R.string.bridges_title),
+                        summary = if (bridgesFailed) stringResource(R.string.bridges_failed) else names.first { it.first == bridges }.second,
+                        warn = bridgesFailed,
+                    ) { asking = 1 }
+                    SettingsRow(
+                        stringResource(R.string.tor_new_identity),
+                        summary = stringResource(R.string.tor_new_identity_help),
+                        enabled = torReady,
+                        onClick = onNewTorIdentity,
+                    )
+                    if (asking == 1) {
+                        BridgesDialog(
+                            names, bridges, again = bridgesFailed,
+                            onSelect = { if (it == Bridges.Mode.CUSTOM) asking = 2 else onBridges(it, null) },
+                            onDismiss = { if (asking == 1) asking = 0 },
+                        )
+                    }
+                    if (asking == 2) {
+                        CustomBridgesDialog(
+                            remember { customBridges() },
+                            onSave = { onBridges(Bridges.Mode.CUSTOM, it) },
+                            onDismiss = { asking = 0 },
+                        )
+                    }
                 }
 
                 OptionsPage.HELP -> {
@@ -421,4 +473,75 @@ private fun ProfileRow(name: String, id: String, onOpen: () -> Unit) {
             )
         }
     }
+}
+
+/**
+ * Which bridges Tor goes through. Unlike other choices, the one in use can be picked again:
+ * to change its lines, or to try [again] what did not start.
+ */
+@Composable
+private fun BridgesDialog(
+    names: List<Pair<Bridges.Mode, String>>,
+    selected: Bridges.Mode,
+    again: Boolean,
+    onSelect: (Bridges.Mode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.bridges_title)) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                Text(stringResource(R.string.bridges_help), Modifier.padding(bottom = 8.dp))
+                for ((mode, name) in names) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(selected = mode == selected, role = Role.RadioButton) {
+                                if (again || mode != selected || mode == Bridges.Mode.CUSTOM) onSelect(mode)
+                                onDismiss()
+                            }
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = mode == selected, onClick = null)
+                        Text(name, Modifier.padding(start = 16.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/** Where the user's own bridges are pasted, one per line. */
+@Composable
+private fun CustomBridgesDialog(saved: String, onSave: (String) -> Boolean, onDismiss: () -> Unit) {
+    var lines by rememberSaveable { mutableStateOf(saved) }
+    val right = remember(lines) { Bridges.parse(lines) != null }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.bridges_custom)) },
+        text = {
+            OutlinedTextField(
+                value = lines,
+                onValueChange = { lines = it.take(Bridges.MAX_LINES * Bridges.MAX_LINE_LENGTH) },
+                label = { Text(stringResource(R.string.bridges_custom_label)) },
+                isError = lines.isNotBlank() && !right,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                ),
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (onSave(lines)) onDismiss() }, enabled = right) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }

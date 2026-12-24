@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
 import android.app.ActivityManager
 import android.os.Process
 import android.os.SystemClock
@@ -190,8 +191,6 @@ class MessagesApplication : Application() {
     /** Changes to the profile [id], which restarts the app. */
     fun switchProfile(id: String) {
         if (id == activeProfile || id !in profileIds()) return
-        // Still open after starting again, for who was in.
-        if (!lock.locked.value) handOver(lock.handOver())
         appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds()).toString()).putString(KEY_ACTIVE, id)
             // Where the usual code leads back to from a hidden profile.
             .apply { if (activeProfile !in hiddenProfiles) putString(KEY_SHOWN, activeProfile) }
@@ -219,8 +218,54 @@ class MessagesApplication : Application() {
         _otherProfiles.value = readOtherProfiles()
     }
 
+    private val _bridges by lazy {
+        MutableStateFlow(
+            try {
+                Bridges.Mode.valueOf(appPrefs.getString(KEY_BRIDGES, null) ?: Bridges.Mode.OFF.name)
+            } catch (_: IllegalArgumentException) {
+                Bridges.Mode.OFF
+            }
+        )
+    }
+
+    /** How Tor is reached: by itself, or through bridges where it is blocked or should not show. */
+    val bridges: StateFlow<Bridges.Mode> get() = _bridges.asStateFlow()
+
+    /**
+     * The app stopped twice in a row while the bridges were starting: Tor is left alone until
+     * the user chooses again, rather than going on without them or stopping the app each time.
+     */
+    val bridgesFailed: Boolean by lazy { appPrefs.getInt(KEY_BRIDGES_TRYING, 0) >= 2 }
+
+    /** Said once, not at every return to the app. */
+    private var toldBridges = false
+
+    /** The bridges the user wrote, for [Bridges.Mode.CUSTOM]. */
+    val customBridges: String get() = appPrefs.getString(KEY_BRIDGE_LINES, null).orEmpty()
+
+    /**
+     * Changes how Tor is reached, which restarts the app: Tor reads it when it starts.
+     * [custom] is what to use for [Bridges.Mode.CUSTOM]; false if it is not bridges.
+     */
+    fun setBridges(mode: Bridges.Mode, custom: String? = null): Boolean {
+        val lines = if (mode == Bridges.Mode.CUSTOM) Bridges.parse(custom ?: customBridges) ?: return false else null
+        if (mode == _bridges.value && lines == null && !bridgesFailed) return true
+        appPrefs.edit().putString(KEY_BRIDGES, mode.name).remove(KEY_BRIDGES_TRYING)
+            .apply { if (lines != null) putString(KEY_BRIDGE_LINES, lines.joinToString("\n")) }
+            .commit()
+        restart()
+        return true
+    }
+
+    /** Asks Tor for new routes; [onDone] is told whether it took them. */
+    fun newTorIdentity(onDone: (Boolean) -> Unit) {
+        scope.launch { onDone(tor.newIdentity()) }
+    }
+
     /** Starts the app again from scratch, on whatever the settings now say. */
     private fun restart() {
+        // Still open after starting again, for who was in.
+        if (!lock.locked.value) handOver(lock.handOver())
         stopService(Intent(this, NodeService::class.java))
         startActivity(Intent.makeRestartActivityTask(_disguise.value.component(this)))
         Runtime.getRuntime().exit(0)
@@ -698,7 +743,14 @@ class MessagesApplication : Application() {
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
     private val tor: TorTransport by lazy {
         val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
-        TorTransport(this, node, scope, TorKeys(torPrefs), _invitations.value, ::note)
+        TorTransport(
+            this, node, scope, TorKeys(torPrefs), _invitations.value, Bridges.lines(_bridges.value, customBridges),
+            plugging = { starting ->
+                val tries = if (starting) appPrefs.getInt(KEY_BRIDGES_TRYING, 0) + 1 else 0
+                appPrefs.edit().putInt(KEY_BRIDGES_TRYING, tries).commit()
+            },
+            onEvent = ::note,
+        )
     }
 
     /**
@@ -916,8 +968,13 @@ class MessagesApplication : Application() {
                     }
                 }
                 if (_nearby.value) bluetooth.start()
-                tor.start()
-                tor.onForeground()
+                if (bridgesFailed) {
+                    if (!toldBridges) note("Tor is not started: the bridges stopped the app twice")
+                    toldBridges = true
+                } else {
+                    tor.start()
+                    tor.onForeground()
+                }
             }
             node.checkLinks()
             node.dialContacts()
@@ -1109,6 +1166,9 @@ class MessagesApplication : Application() {
         const val KEY_SCREEN_SECURITY = "screen_security"
         const val KEY_VEIL = "veil"
         const val KEY_DISGUISE = "disguise"
+        const val KEY_BRIDGES = "bridges"
+        const val KEY_BRIDGE_LINES = "bridge_lines"
+        const val KEY_BRIDGES_TRYING = "bridges_trying"
         const val KEY_SHOWN = "shown_profile"
         const val KEY_HANDOVER = "handover"
         const val KEY_HANDOVER_UNTIL = "handover_until"

@@ -83,6 +83,8 @@ dependencies {
     implementation(libs.tor.android)
     // X25519 and ChaCha20-Poly1305, for the encryption of links (Noise).
     implementation(libs.bouncycastle)
+    // obfs4, Snowflake and the like: what carries Tor where Tor itself is blocked.
+    implementation(libs.iptproxy)
     // The camera in the conversation: a picture or a film is taken in the app, and stays in it.
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

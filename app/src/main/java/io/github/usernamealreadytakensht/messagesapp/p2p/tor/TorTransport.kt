@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p.tor
 
+import java.io.File
+import IPtProxy.Controller
+import IPtProxy.OnTransportEvents
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -67,6 +70,10 @@ class TorTransport(
     private val keys: KeyStore,
     /** Whether the address for invitations is published at all, see [setInvitations]. */
     @Volatile private var invitations: Boolean = true,
+    /** The bridges Tor goes through, as [Bridges] writes them; none, and it connects by itself. */
+    private val bridges: List<String> = emptyList(),
+    /** Told when the programs of the bridges are about to start, and when they have: see [configure]. */
+    private val plugging: (Boolean) -> Unit = {},
     private val onEvent: (String) -> Unit = {},
 ) {
     enum class Status { OFF, STARTING, ON }
@@ -265,7 +272,86 @@ class TorTransport(
 
     private fun expired(name: String) = System.currentTimeMillis() >= madeAt(name) + ONE_TIME_LINK_LIFE_MS
 
+    /** The programs bridges speak through; there can only ever be one of these. */
+    private var plugs: Controller? = null
+
+    /**
+     * Writes what Tor reads when it starts: the bridges, each transport's program started
+     * first, or nothing at all. Tor only reads it once, so it is for the first start alone.
+     *
+     * Those programs are not Kotlin: if one takes the app down with it there is nothing to
+     * catch, so who made this is told before and after, and can tell on the next run.
+     */
+    private fun configure() {
+        if (service != null) return
+        val torrc = TorService.getTorrc(context)
+        if (bridges.isEmpty()) {
+            torrc.delete()
+            return
+        }
+        plugging(true)
+        try {
+            plug(torrc)
+        } catch (e: LinkageError) {
+            // Without its bridges Tor is not started at all: it would show on the network.
+            throw IOException("Bridges cannot run on this device", e)
+        } finally {
+            plugging(false)
+        }
+    }
+
+    private fun plug(torrc: File) {
+        val plugs = plugs ?: Controller(
+            context.getDir("transports", Context.MODE_PRIVATE).absolutePath, false, false, "ERROR",
+            object : OnTransportEvents {
+                override fun connected(name: String?) = Unit
+
+                override fun error(name: String?, error: Exception?) = onEvent("Bridge transport $name failed: ${error?.message}")
+
+                // Also what a bridge that cannot be reached ends as, while the others carry on.
+                override fun stopped(name: String?, error: Exception?) {
+                    if (error != null) onEvent("A $name bridge gave up: ${error.message}")
+                }
+            },
+        ).also { this.plugs = it }
+        // Snowflake finds its way through a broker, which the bridge's line names.
+        bridges.firstOrNull { Bridges.transport(it) == Bridges.SNOWFLAKE }?.let { line ->
+            Bridges.argument(line, "url")?.let { plugs.snowflakeBrokerUrl = it }
+            Bridges.argument(line, "fronts")?.let { plugs.snowflakeFrontDomains = it }
+            Bridges.argument(line, "ice")?.let { plugs.snowflakeIceServers = it }
+        }
+        val ports = HashMap<String, Int>()
+        for (transport in bridges.mapNotNull(Bridges::transport).distinct()) {
+            try {
+                plugs.start(transport, "")
+                ports[transport] = plugs.port(transport).toInt()
+            } catch (e: Exception) {
+                onEvent("Bridge transport $transport did not start: ${e.message}")
+            }
+        }
+        torrc.parentFile?.mkdirs()
+        torrc.writeText(Bridges.torrc(bridges, ports))
+        onEvent("Tor goes through ${bridges.size} bridge${if (bridges.size == 1) "" else "s"}")
+    }
+
+    /**
+     * Asks Tor for new routes: what is dialed from now on goes another way. The addresses of
+     * this device stay what they are, and so do the links that are up.
+     */
+    suspend fun newIdentity(): Boolean = withContext(Dispatchers.IO) {
+        val control = synchronized(publishing) { control } ?: return@withContext false
+        try {
+            control.signal(TorControlCommands.SIGNAL_NEWNYM)
+            onEvent("New Tor identity: new routes from now on")
+            true
+        } catch (e: IOException) {
+            onEvent("Tor did not take a new identity: ${e.message}")
+            false
+        }
+    }
+
     private suspend fun run() {
+        configure()
         val service = bind()
         val control = awaitControl(service)
         awaitBootstrap(control)
@@ -486,7 +572,8 @@ class TorTransport(
 
     /** Waits until Tor has built a circuit, which is when it can be used. */
     private suspend fun awaitBootstrap(control: TorControlConnection) {
-        withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
+        // Through a bridge the first steps take longer, Snowflake's most of all.
+        withTimeoutOrNull(if (bridges.isEmpty()) BOOTSTRAP_TIMEOUT_MS else BRIDGED_BOOTSTRAP_TIMEOUT_MS) {
             while (true) {
                 val phase = try {
                     control.getInfo("status/bootstrap-phase").orEmpty()
@@ -548,6 +635,7 @@ class TorTransport(
         private const val BIND_TIMEOUT_MS = 10_000L
         private const val CONTROL_TIMEOUT_MS = 30_000L
         private const val BOOTSTRAP_TIMEOUT_MS = 180_000L
+        private const val BRIDGED_BOOTSTRAP_TIMEOUT_MS = 420_000L
         private const val RETRY_INTERVAL_MS = 60_000L
     }
 }

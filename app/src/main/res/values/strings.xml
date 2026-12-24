@@ -331,6 +331,17 @@
     <string name="lock_wait">Too many wrong tries. Try again in %1$s.</string>
     <string name="lock_system_prompt">Unlock MessagesApp</string>
     <string name="erase_unopened_title">Erase everything if unopened for</string>
+    <string name="bridges_title">Bridges</string>
+    <string name="bridges_help">For networks that block Tor. Changing restarts the app.</string>
+    <string name="bridges_failed">Could not start: choose again</string>
+    <string name="bridges_obfs4">obfs4</string>
+    <string name="bridges_snowflake">Snowflake</string>
+    <string name="bridges_custom">My own bridges</string>
+    <string name="bridges_custom_label">One bridge per line</string>
+    <string name="tor_new_identity">New Tor identity</string>
+    <string name="tor_new_identity_help">New routes for the next connections.</string>
+    <string name="tor_new_identity_done">New Tor identity</string>
+    <string name="tor_new_identity_failed">Tor is not ready</string>
     <string name="profile_hidden">Hidden profile</string>
     <string name="profile_hidden_help">In no list: typed on the lock screen, this code opens it.</string>
     <string name="profile_hidden_needs_lock">Needs a PIN or password lock</string>

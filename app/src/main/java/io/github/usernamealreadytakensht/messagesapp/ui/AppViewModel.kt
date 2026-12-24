@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
 import io.github.usernamealreadytakensht.messagesapp.LockKind
 import io.github.usernamealreadytakensht.messagesapp.Scrub
 import android.app.Application
@@ -391,6 +392,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val nearby: StateFlow<Boolean> = app.nearby
 
     fun setNearby(on: Boolean) = app.setNearby(on)
+
+    val bridges: StateFlow<Bridges.Mode> = app.bridges
+
+    val customBridges: String get() = app.customBridges
+
+    val bridgesFailed: Boolean get() = app.bridgesFailed
+
+    fun setBridges(mode: Bridges.Mode, custom: String? = null) = app.setBridges(mode, custom)
+
+    fun newTorIdentity() = app.newTorIdentity { done ->
+        viewModelScope.launch { tell(if (done) R.string.tor_new_identity_done else R.string.tor_new_identity_failed) }
+    }
 
     val startAtBoot: StateFlow<Boolean> = app.startAtBoot
 

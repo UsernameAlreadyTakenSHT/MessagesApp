@@ -9,6 +9,7 @@ junit = "4.13.2"
 orgJson = "20260814"
 zxingEmbedded = "4.3.0"
 torAndroid = "0.4.9.18.1"
+iptproxy = "5.10.0"
 bouncycastle = "1.87"
 camerax = "1.7.0"
 
@@ -24,6 +25,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 zxing-embedded = { group = "com.journeyapps", name = "zxing-android-embedded", version.ref = "zxingEmbedded" }
 tor-android = { group = "info.guardianproject", name = "tor-android", version.ref = "torAndroid" }
+iptproxy = { group = "com.netzarchitekten", name = "IPtProxy", version.ref = "iptproxy" }
 bouncycastle = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
 androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
