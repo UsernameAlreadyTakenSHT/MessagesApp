@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
 import androidx.core.content.edit
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
 import android.app.ActivityManager
@@ -384,6 +385,7 @@ class MessagesApplication : Application() {
             node.defaultTimer = _defaultTimer.value
             restoreBlocked(node)
             restoreDeletions(node)
+            node.restoreGroups(Groups.decode(readSealed(KEY_GROUPS) ?: "[]"))
             // Before the conversations are back: what is no longer kept never shows.
             node.setRetention(_retention.value)
             val store = MessageStore(this, databaseName(activeProfile), storage)
@@ -395,6 +397,8 @@ class MessagesApplication : Application() {
             scope.launch { node.messages.collect { markRead() } }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
+            // At once: a group left must stay so even if the app is killed right after.
+            scope.launch { node.groups.drop(1).collect { writeSealed(KEY_GROUPS, Groups.encode(it.values), now = true) } }
             // A state flow hands over the latest state: a burst of changes is written once.
             scope.launch(Dispatchers.IO) { node.messages.collect(store::save) }
             scope.launch {
@@ -670,7 +674,8 @@ class MessagesApplication : Application() {
         // Behind the lock nothing is on screen, whatever conversation was open before.
         if (!isVisible || lock.locked.value) return
         // Hidden until touched, a message is seen when it is touched and not before.
-        if (node.peers.value[peerId]?.veil ?: _veil.value) node.markSeen(peerId) { !it.hides } else node.markSeen(peerId)
+        val veiled = !Groups.isId(peerId) && (node.peers.value[peerId]?.veil ?: _veil.value)
+        if (veiled) node.markSeen(peerId) { !it.hides } else node.markSeen(peerId)
     }
 
     /**
@@ -1086,7 +1091,12 @@ class MessagesApplication : Application() {
             for (peerId in saved.keys()) {
                 val entries = saved.getJSONArray(peerId)
                 deletions[peerId] = List(entries.length()) { i ->
-                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out"), it.optBoolean("op"), it.optBoolean("q")) }
+                    entries.getJSONObject(i).let {
+                        Deletion(
+                            it.getString("id"), it.getBoolean("out"), it.optBoolean("op"), it.optBoolean("q"),
+                            it.optString("g").takeIf(Groups::isId),
+                        )
+                    }
                 }
             }
             node.restoreDeletions(deletions)
@@ -1100,7 +1110,10 @@ class MessagesApplication : Application() {
         for ((peerId, pending) in deletions) {
             json.put(peerId, JSONArray().also { entries ->
                 for (deletion in pending) {
-                    entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing).put("op", deletion.opened).put("q", deletion.quiet))
+                    entries.put(
+                        JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing).put("op", deletion.opened)
+                            .put("q", deletion.quiet).put("g", deletion.group.orEmpty())
+                    )
                 }
             })
         }
@@ -1164,6 +1177,7 @@ class MessagesApplication : Application() {
         const val KEY_DEFAULT_TIMER_SEEN = "default_timer_seen_ms"
         const val KEY_DEFAULT_TIMER_WAS_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
+        const val KEY_GROUPS = "groups"
         const val KEY_STORAGE_KEY = "storage_key"
         const val KEY_TOR_KEYS = "keys"
         const val KEY_INVITATIONS = "invitations"

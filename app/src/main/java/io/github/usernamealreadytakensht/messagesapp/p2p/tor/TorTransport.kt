@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p.tor
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Group
 import java.io.File
 import IPtProxy.Controller
 import IPtProxy.OnTransportEvents
@@ -376,6 +377,7 @@ class TorTransport(
         node.routeByOnion = { address -> SocksRoute(socksPort, "$address.onion", Onion.PORT) }
         node.announceOnion(now.first, now.second)
         give(contacts())
+        giveGroups(liveGroups(node.groups.value))
         _status.value = Status.ON
         Log.i(TAG, "Reachable through Tor")
         val asked = now.second?.let { "invitations at ${it.take(8)}…" } ?: "invitations closed"
@@ -383,6 +385,9 @@ class TorTransport(
 
         watching?.cancel()
         watching = scope.launch {
+            launch {
+                node.groups.map(::liveGroups).distinctUntilChanged().collect { giveGroups(it) }
+            }
             node.peers.map { peers -> peers.values.filter(PeerInfo::isContact).map(PeerInfo::id).toSet() }
                 .distinctUntilChanged()
                 .collect { give(it) }
@@ -415,6 +420,33 @@ class TorTransport(
             }
         }
         for ((id, onion) in made) node.setOwnAddress(id, onion)
+    }
+
+    private fun liveGroups(groups: Map<String, Group>): Set<String> = groups.values.filter { it.isLive }.map { it.id }.toSet()
+
+    /**
+     * Publishes an address for each of the groups this device is in, [live], where the others
+     * of that group and nobody else reach it; the address of a group it is in no more leads
+     * nowhere from then on.
+     */
+    private suspend fun giveGroups(live: Set<String>) = withContext(Dispatchers.IO) {
+        val made = synchronized(publishing) {
+            val control = control ?: return@synchronized emptyList()
+            for (name in keys.names().filter { it.startsWith(GROUP) && it.removePrefix(GROUP) !in live }) {
+                close(name, forget = true)
+            }
+            live.filter { GROUP + it !in services }.mapNotNull { id ->
+                // Looked up again: it may have been left since the list was made.
+                if (node.groups.value[id]?.isLive != true) return@mapNotNull null
+                try {
+                    id to open(control, GROUP + id) { node.accept(it, Transport.TOR, member = true) }.onion
+                } catch (e: IOException) {
+                    onEvent("Cannot make a Tor address for a group: ${e.message}")
+                    null
+                }
+            }
+        }
+        for ((id, onion) in made) node.setGroupAddress(id, onion)
     }
 
     /**
@@ -620,6 +652,9 @@ class TorTransport(
 
         /** Followed by a contact's id: the key of the address that contact was given. */
         private const val PEER = "peer_"
+
+        /** Followed by a group's id: the key of the address the others of that group were given. */
+        private const val GROUP = "group_"
 
         /** Followed by a contact's id: it was told its own address, and needs the shared one no more. */
         private const val TOLD = "told_"

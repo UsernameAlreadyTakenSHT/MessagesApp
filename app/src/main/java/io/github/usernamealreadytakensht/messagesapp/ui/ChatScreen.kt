@@ -625,7 +625,7 @@ private fun TimerLine(message: ChatMessage, peerName: String) {
 
 /** What a line says and when, with the mark of what goes in time if it does. */
 @Composable
-private fun Line(what: String, message: ChatMessage, onHold: (() -> Unit)? = null) {
+internal fun Line(what: String, message: ChatMessage, onHold: (() -> Unit)? = null) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     Row(
         Modifier

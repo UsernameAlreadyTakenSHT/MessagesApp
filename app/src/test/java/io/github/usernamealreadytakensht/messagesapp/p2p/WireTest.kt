@@ -43,6 +43,15 @@ class WireTest {
             Frame.LiveShown,
             Frame.Delete("a", true, quiet = true),
             Frame.Delete("a", false),
+            Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "Trio", 3, listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), true), GroupMember("c".repeat(32), "Carol"))),
+            Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "", 0, emptyList(), closed = true),
+            Frame.GroupSeen("g:3f0c2a1e-0000-4000-8000-000000000001", 3),
+            Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", true, "b".repeat(56)),
+            Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", false, null),
+            Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "hello all", 1_766_500_000_123),
+            Frame.GroupAck("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
+            Frame.GroupDelete("g:3f0c2a1e-0000-4000-8000-000000000001", "a", quiet = true),
+            Frame.GroupDeleted("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.Edit("a", "hello again"),
             Frame.Edited("a", "hello again", true),
             Frame.Edited("a", "hello again", false),
@@ -54,6 +63,13 @@ class WireTest {
         val named = Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"file","size":3,"hash":"h","name":"../../x\u202Efdp.exe"}""".toByteArray())
         assertEquals("_.._xfdp.exe", (named as Frame.Media).name)
         assertFalse(named.imported)
+        // A group that is not one, or with more people than a group holds, is left alone.
+        assertEquals(Frame.Unknown("gtext"), Wire.decode("""{"t":"gtext","g":"nope","id":"a","text":"x","ts":1}""".toByteArray()))
+        val crowd = (1..9).joinToString(",") { """{"id":"${"%032x".format(it)}","name":"n"}""" }
+        assertEquals(
+            Frame.Unknown("group"),
+            Wire.decode("""{"t":"group","g":"g:3f0c2a1e-0000-4000-8000-000000000001","name":"x","rev":1,"m":[$crowd]}""".toByteArray()),
+        )
         // Nothing is only so much of it, whatever is asked.
         assertEquals(Frame.Pad(true, Wire.MAX_FILL), Wire.decode(Wire.encode(Frame.Pad(true, 1_000_000))))
         // Words do not pass for an emoji: they count as none.

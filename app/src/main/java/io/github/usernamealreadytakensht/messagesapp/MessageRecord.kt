@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import org.json.JSONArray
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
@@ -36,6 +37,8 @@ internal object MessageRecord {
         if (message.reactionOwed) json.put("b", true)
         if (message.timerNote) json.put("tn", true)
         if (message.deleted) json.put("dl", true)
+        message.author?.let { json.put("au", it) }
+        if (message.waiting.isNotEmpty()) json.put("wt", JSONArray(message.waiting))
         if (message.edited) json.put("ed", true)
         message.unedited?.let { json.put("ue", it) }
         message.attachment?.let {
@@ -74,6 +77,8 @@ internal object MessageRecord {
             reactionOwed = json.optBoolean("b"),
             timerNote = json.optBoolean("tn"),
             deleted = json.optBoolean("dl"),
+            author = json.optString("au").ifEmpty { null },
+            waiting = json.optJSONArray("wt")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
             edited = json.optBoolean("ed"),
             unedited = if (json.has("ue")) json.getString("ue") else null,
             attachment = json.optJSONObject("m")?.let {

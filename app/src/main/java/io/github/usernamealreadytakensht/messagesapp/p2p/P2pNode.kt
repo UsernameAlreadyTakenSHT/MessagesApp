@@ -177,7 +177,7 @@ class P2pNode(
     fun restoreMessages(conversations: Map<String, List<ChatMessage>>) {
         _messages.value = conversations.mapValues { (_, messages) ->
             messages.map { message ->
-                val unconfirmed = message.outgoing &&
+                val unconfirmed = message.outgoing && !Groups.isId(message.peerId) &&
                     (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.SENT)
                 val restored = if (unconfirmed) message.copy(status = ChatMessage.Status.FAILED) else message
                 // One that was open when the app stopped was looked at: there is no second look.
@@ -392,6 +392,7 @@ class P2pNode(
      * started for good.
      */
     fun expire() {
+        settleWaiting()
         // Messages that went here once seen, whose writer still holds a copy with no clock on it.
         val owed = HashMap<String, List<Deletion>>()
         _messages.update { all ->
@@ -670,6 +671,16 @@ class P2pNode(
             if (onlyWithUnsent && !hasUnsent(peer.id)) continue
             scope.launch { connectTo(peer.id) }
         }
+        // Those of a group who are owed something, contacts or not.
+        val members = HashSet<String>()
+        for (group in _groups.value.values) {
+            group.members.mapTo(members) { it.id }
+            members += group.gone
+            members += group.admin
+        }
+        for (peerId in members - id) {
+            if (groupFrames(peerId).isNotEmpty()) scope.launch { flushGroups(peerId, connect = true) }
+        }
     }
 
     /**
@@ -695,7 +706,7 @@ class P2pNode(
 
     private fun hasUnsent(peerId: String) =
         _messages.value[peerId].orEmpty().any { (it.outgoing && it.status == ChatMessage.Status.FAILED) || owesReaction(it) || owesEdit(it) } ||
-            !_deletions.value[peerId].isNullOrEmpty()
+            !_deletions.value[peerId].isNullOrEmpty() || groupFrames(peerId).isNotEmpty()
 
     /**
      * Whether the peer can be told now what was put on [message] here: not while it has not
@@ -884,7 +895,7 @@ class P2pNode(
 
     /** Dials [route] and returns the id of the peer that answered and proved its identity. */
     @Throws(IOException::class)
-    suspend fun connect(route: Route, expected: String? = null): String {
+    suspend fun connect(route: Route, expected: String? = null, member: Boolean = false): String {
         val duplex = try {
             route.dial()
         } catch (e: CancellationException) {
@@ -898,7 +909,7 @@ class P2pNode(
             duplex.close()
             throw e
         }
-        adopt(link, route)
+        adopt(link, route, member = member)
         return link.remote.id
     }
 
@@ -910,16 +921,19 @@ class P2pNode(
      *   anyone else is turned away.
      * @param invited the stream came by a way that was handed out on purpose: a stranger at
      *   the other end may ask to be a contact even while [acceptsRequests] says no.
+     * @param member the stream came by the way given to the members of a group: a stranger at
+     *   the other end is let in if it is one of them, for the group and nothing else.
      */
     suspend fun accept(
         duplex: Duplex,
         transport: Transport,
         expected: String? = null,
         invited: Boolean = false,
+        member: Boolean = false,
     ): String? {
         try {
             val link = handshake(duplex, transport, initiatedByUs = false, expected)
-            return if (adopt(link, null, invited)) link.remote.id else null
+            return if (adopt(link, null, invited, member)) link.remote.id else null
         } catch (e: IOException) {
             note("Incoming $transport connection dropped: ${e.message}")
             duplex.close()
@@ -1181,6 +1195,10 @@ class P2pNode(
 
     /** Has [peerId] told, as soon as it can be, that [deletions] were made here. */
     private fun owe(peerId: String, deletions: List<Deletion>) {
+        if (Groups.isId(peerId)) {
+            oweGroup(peerId, deletions)
+            return
+        }
         // Someone who only asked to be a contact is told nothing, this included.
         if (_peers.value[peerId]?.isContact != true) return
         _deletions.update { all ->
@@ -1228,7 +1246,7 @@ class P2pNode(
             }
             val texts = _messages.value[peerId].orEmpty().any(waiting)
             val reactions = _messages.value[peerId].orEmpty().any { owesReaction(it) || owesEdit(it) }
-            if (!texts && !reactions && _deletions.value[peerId].isNullOrEmpty()) return
+            if (!texts && !reactions && _deletions.value[peerId].orEmpty().none { it.group == null }) return
             val link = linkFor(peerId) ?: run {
                 if (connect) connectTo(peerId)
                 linkFor(peerId)
@@ -1272,7 +1290,7 @@ class P2pNode(
                 return
             }
             if (broken) return
-            for (deletion in _deletions.value[peerId].orEmpty()) {
+            for (deletion in _deletions.value[peerId].orEmpty().filter { it.group == null }) {
                 try {
                     link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing, deletion.quiet))
                 } catch (_: IOException) {
@@ -1346,7 +1364,7 @@ class P2pNode(
      * then keep the one dialed by the device with the smaller id, so they agree without talking.
      * Outside that race a new link always replaces the old one, which is presumed dead.
      */
-    private suspend fun adopt(link: PeerLink, dialed: Route?, invited: Boolean = false): Boolean {
+    private suspend fun adopt(link: PeerLink, dialed: Route?, invited: Boolean = false, member: Boolean = false): Boolean {
         val peerId = link.remote.id
         var replaced: PeerLink? = null
         // Whether this link is what made a contact of the peer: someone dialed without being added first.
@@ -1357,7 +1375,14 @@ class P2pNode(
                 return@withLock false
             }
             val before = _peers.value[peerId]
-            val stranger = before?.isContact != true && before?.isRequest != true && !link.initiatedByUs
+            val unknown = before?.isContact != true && before?.isRequest != true
+            // Someone met in a group, here for the group: neither a contact nor someone who asks.
+            val comember = member && unknown
+            if (comember && !sharesGroup(peerId)) {
+                note("Refused ${link.remote.name} (${peerId.take(6)}): in no group with this device")
+                return@withLock false
+            }
+            val stranger = unknown && !link.initiatedByUs && !comember
             if (stranger && !acceptsRequests && !invited) {
                 note("Refused ${link.remote.name} (${peerId.take(6)}): not taking new contacts")
                 return@withLock false
@@ -1384,7 +1409,7 @@ class P2pNode(
                 }
                 // A contact is someone this device reached out to, or said yes to. Anyone can
                 // dial in and prove an identity: that alone only makes a request.
-                val contact = known?.isContact == true || (link.initiatedByUs && known?.isRequest != true)
+                val contact = known?.isContact == true || (link.initiatedByUs && known?.isRequest != true && !comember)
                 fresh = contact && known?.isContact != true
                 peers + (peerId to (known ?: PeerInfo(peerId, link.remote.name)).copy(
                     name = link.remote.name,
@@ -1392,7 +1417,7 @@ class P2pNode(
                     routes = routes,
                     linkedVia = link.transport,
                     isContact = contact,
-                    isRequest = !contact,
+                    isRequest = !contact && !comember,
                 ))
             }
             true
@@ -1409,13 +1434,19 @@ class P2pNode(
         if (_peers.value[peerId]?.isRequest == true) {
             // Told nothing until the user answers, not even where this device can be dialed.
             note("${label(peerId)} asks to be a contact")
+            scope.launch { flushGroups(peerId, connect = false) }
             return true
         }
         if (fresh) startTimer(peerId)
+        // Where this device is dialed and how long messages stay are between contacts.
+        val contact = _peers.value[peerId]?.isContact == true
         scope.launch {
-            sendAddress(link)
-            sendTimer(link)
-            resendFailed(link)
+            if (contact) {
+                sendAddress(link)
+                sendTimer(link)
+                resendFailed(link)
+            }
+            flushGroups(peerId, connect = false)
         }
         return true
     }
@@ -1424,7 +1455,27 @@ class P2pNode(
         val peerId = link.remote.id
         try {
             while (true) {
-                when (val frame = link.read()) {
+                val frame = link.read()
+                val known = _peers.value[peerId]
+                if (known?.isContact != true && known?.isRequest != true && !frame.isOfGroups && frame != Frame.Ping) {
+                    // Someone met in a group is listened to about the group. Writing outside
+                    // of it is asking to be a contact, where that is taken.
+                    if (frame !is Frame.Text || !asks(peerId)) continue
+                }
+                when (frame) {
+                    is Frame.Group -> if (rostered(peerId, frame)) link.send(Frame.GroupSeen(frame.id, frame.rev))
+                    is Frame.GroupSeen -> rosterSeen(peerId, frame.id, frame.rev)
+                    is Frame.GroupJoin -> joined(link, frame)
+                    is Frame.GroupText -> if (receiveGroup(peerId, frame)) link.send(Frame.GroupAck(frame.group, frame.msgId))
+                    is Frame.GroupAck -> groupDelivered(peerId, frame.group, frame.msgId)
+                    is Frame.GroupDelete -> {
+                        val theirs = { message: ChatMessage -> message.author == peerId && !message.isLine }
+                        if (frame.quiet) remove(frame.group, frame.msgId, outgoing = false, theirs)
+                        else entomb(frame.group, frame.msgId, outgoing = false, theirs)
+                        link.send(Frame.GroupDeleted(frame.group, frame.msgId))
+                    }
+                    is Frame.GroupDeleted -> settle(peerId, Deletion(frame.msgId, outgoing = true, group = frame.group))
+
                     is Frame.Text -> {
                         // What is not kept is not confirmed: its sender will offer it again.
                         if (receive(peerId, frame.msgId, frame.text, frame.timestamp, frame.timer, once = frame.once, reply = frame.reply)) {
@@ -1526,8 +1577,13 @@ class P2pNode(
                         links.remove(peerId)
                         _peers.update { peers ->
                             val known = peers[peerId] ?: return@update peers
-                            peers + (peerId to known.copy(state = LinkState.DISCONNECTED, linkedVia = null))
+                            val left = known.copy(state = LinkState.DISCONNECTED, linkedVia = null)
+                            // Someone met in a group and nowhere else is known by the group alone.
+                            val forgettable = !left.isContact && !left.isRequest && left.routes.isEmpty() &&
+                                _messages.value[peerId].isNullOrEmpty()
+                            if (forgettable) peers - peerId else peers + (peerId to left)
                         }
+                        groupHanded.keys.removeIf { it.startsWith("$peerId/") }
                         // What was written live was only ever on a screen: it goes with the link.
                         _liveFrom.update { it - peerId }
                         _liveShownTo.update { it - peerId }
@@ -1538,7 +1594,10 @@ class P2pNode(
                 _transfers.update { all -> all.filterValues { it.peerId != peerId } }
                 // What left over this link without being confirmed may never have arrived.
                 unconfirm(peerId)
-                linkFor(peerId)?.let { resendFailed(it) }
+                linkFor(peerId)?.let {
+                    resendFailed(it)
+                    flushGroups(peerId, connect = false)
+                }
             }
         }
     }
@@ -1818,6 +1877,498 @@ class P2pNode(
         }
     }
 
+    private val _groups = MutableStateFlow<Map<String, Group>>(emptyMap())
+
+    /**
+     * The groups of this device, by id: those it is in, those it was invited to, and those it
+     * left or deleted and still has someone to tell, see [Group.isShown]. What is written in
+     * one is in [messages] under the id of the group.
+     */
+    val groups: StateFlow<Map<String, Group>> = _groups.asStateFlow()
+
+    /** Puts back the groups of a previous run. */
+    fun restoreGroups(groups: Collection<Group>) {
+        _groups.value = groups.filter { Groups.isId(it.id) }.associateBy { it.id }
+    }
+
+    /** Where the others of each group reach this device, see [setGroupAddress]. */
+    private val groupAddresses = ConcurrentHashMap<String, String>()
+
+    /** When a message of a group was last handed to the link to a peer, by "peer/message". */
+    private val groupHanded = ConcurrentHashMap<String, Long>()
+    private val groupOutboxes = ConcurrentHashMap<String, Mutex>()
+    private val memberDialing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val memberDialedAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Makes a group called [name] with the contacts [memberIds], and returns its id; null if
+     * it cannot be: no name, nobody, or too many. Each of them is asked, and is in it once
+     * they said yes.
+     */
+    fun createGroup(name: String, memberIds: Collection<String>): String? {
+        val called = Groups.cleanName(name) ?: return null
+        val peers = _peers.value
+        val invited = memberIds.distinct().mapNotNull { peers[it] }.filter { it.isContact }
+        if (invited.isEmpty() || invited.size >= Groups.MAX_MEMBERS) return null
+        if (_groups.value.size >= Groups.MAX_GROUPS) return null
+        val groupId = Groups.newId()
+        val own = GroupMember(id, this.name, joined = true)
+        val group = Group(groupId, called, admin = id, members = listOf(own) + invited.map { GroupMember(it.id, it.name) }, joined = true)
+        _groups.update { it + (groupId to group) }
+        note("Made a group of ${group.members.size}")
+        tellGroup(groupId)
+        return groupId
+    }
+
+    /** Asks more contacts into a group made here; false if they do not fit, or it is not one. */
+    fun inviteToGroup(groupId: String, memberIds: Collection<String>): Boolean {
+        val peers = _peers.value
+        var done = false
+        _groups.update { all ->
+            done = false
+            val group = all[groupId]?.takeIf { it.admin == id && it.isLive } ?: return@update all
+            val added = memberIds.distinct().mapNotNull { peers[it] }.filter { it.isContact && group.member(it.id) == null }
+            if (added.isEmpty() || group.members.size + added.size > Groups.MAX_MEMBERS) return@update all
+            done = true
+            val next = group.changed(group.members + added.map { GroupMember(it.id, it.name) })
+            all + (groupId to next.copy(gone = group.gone - added.map { it.id }.toSet()))
+        }
+        if (done) tellGroup(groupId)
+        return done
+    }
+
+    /** Takes someone out of a group made here. They are told, and so are the others. */
+    fun removeFromGroup(groupId: String, memberId: String) {
+        if (memberId == id) return
+        var done = false
+        _groups.update { all ->
+            done = false
+            val group = all[groupId]?.takeIf { it.admin == id && it.isLive } ?: return@update all
+            val member = group.member(memberId) ?: return@update all
+            done = true
+            all + (groupId to group.changed(group.members - member).copy(gone = group.gone + memberId))
+        }
+        if (!done) return
+        settleWaiting()
+        tellGroup(groupId)
+    }
+
+    /** Gives a group made here another name. */
+    fun renameGroup(groupId: String, name: String): Boolean {
+        val called = Groups.cleanName(name) ?: return false
+        var done = false
+        _groups.update { all ->
+            done = false
+            val group = all[groupId]?.takeIf { it.admin == id && it.isLive && it.name != called } ?: return@update all
+            done = true
+            all + (groupId to group.changed(name = called))
+        }
+        if (done) tellGroup(groupId)
+        return done
+    }
+
+    /**
+     * Says yes to a group this device was invited to. From then on the others of the group
+     * can reach it, at an address made for that group alone, and learn its id and its name.
+     */
+    fun joinGroup(groupId: String) {
+        var done = false
+        _groups.update { all ->
+            done = false
+            val group = all[groupId]?.takeIf { it.admin != id && it.isShown && !it.joined } ?: return@update all
+            done = true
+            all + (groupId to group.copy(joined = true))
+        }
+        if (done) tellGroup(groupId)
+    }
+
+    /**
+     * Leaves a group, or says no to an invitation: what was written in it goes from this
+     * device, and whoever made the group is told. A group made here is over for everyone.
+     */
+    fun leaveGroup(groupId: String) {
+        var over = false
+        _groups.update { all ->
+            over = false
+            val group = all[groupId]?.takeIf { it.isShown } ?: return@update all
+            val next = if (group.admin == id) {
+                val others = group.members.map { it.id }.filter { it != id }
+                group.copy(closed = true, gone = group.gone + others, members = group.members.filter { it.id == id })
+            } else {
+                group.copy(left = true)
+            }
+            over = next.closed && next.gone.isEmpty()
+            if (over) all - groupId else all + (groupId to next)
+        }
+        forgetGroupTalk(groupId)
+        if (!over) tellGroup(groupId)
+    }
+
+    /**
+     * Records where the others of the group [groupId] reach this device, an address made for
+     * that group alone, and has them told. Null when there is none any more.
+     */
+    fun setGroupAddress(groupId: String, onion: String?) {
+        if (onion == null) {
+            groupAddresses.remove(groupId)
+            return
+        }
+        if (!Onion.isValid(onion)) return
+        groupAddresses[groupId] = onion
+        _groups.update { all ->
+            val group = all[groupId]?.takeIf { it.admin == id && !it.closed } ?: return@update all
+            if (group.member(id)?.onion == onion) return@update all
+            all + (groupId to group.changed(group.members.map { if (it.id == id) it.copy(onion = onion) else it }))
+        }
+        tellGroup(groupId)
+    }
+
+    /**
+     * Writes [text] in a group: it goes to each of the others who said yes, over the link this
+     * device has with them, as soon as they can be reached. False if this device is not in it.
+     */
+    fun postGroup(groupId: String, text: String): Boolean {
+        val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return false
+        if (text.isEmpty()) return false
+        val blocked = _blocked.value
+        val to = group.members.filter { it.id != id && it.joined && it.id !in blocked }.map { it.id }.toSet()
+        append(ChatMessage(
+            id = UUID.randomUUID().toString(),
+            peerId = groupId,
+            text = text,
+            timestamp = now(),
+            outgoing = true,
+            status = if (to.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENDING,
+            // It only ever leaves over links, and every link is encrypted.
+            encrypted = true,
+            waiting = to,
+        ))
+        for (peerId in to) scope.launch { flushGroups(peerId, connect = true) }
+        return true
+    }
+
+    /** Whether [peerId] and this device have a group to talk about. */
+    private fun sharesGroup(peerId: String) = _groups.value.values.any { group ->
+        (group.isLive && group.member(peerId) != null) || (group.admin == id && peerId in group.gone) ||
+            (group.left && group.admin == peerId)
+    }
+
+    /** Has everyone of a group told what they are owed, dialing those who are not linked. */
+    private fun tellGroup(groupId: String) {
+        val group = _groups.value[groupId] ?: return
+        for (peerId in (group.members.map { it.id } + group.gone + group.admin).distinct()) {
+            if (peerId != id) scope.launch { flushGroups(peerId, connect = true) }
+        }
+    }
+
+    /** What is written in a group that is no more, and what was owed about it, goes. */
+    private fun forgetGroupTalk(groupId: String) {
+        _messages.update { it - groupId }
+        _deletions.update { all ->
+            if (all.values.none { pending -> pending.any { it.group == groupId } }) return@update all
+            all.mapValues { (_, pending) -> pending.filterNot { it.group == groupId } }.filterValues { it.isNotEmpty() }
+        }
+        groupAddresses.remove(groupId)
+    }
+
+    /** Has the others of a group told that messages written here were deleted. */
+    private fun oweGroup(groupId: String, deletions: List<Deletion>) {
+        val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return
+        val blocked = _blocked.value
+        val to = group.members.filter { it.id != id && it.joined && it.id !in blocked }.map { it.id }
+        if (to.isEmpty()) return
+        val owed = deletions.map { it.copy(group = groupId) }
+        _deletions.update { all ->
+            var next = all
+            for (peerId in to) {
+                val pending = next[peerId].orEmpty()
+                next = next + (peerId to (pending + owed.filterNot { it in pending }).takeLast(MAX_PENDING_DELETIONS))
+            }
+            next
+        }
+        for (peerId in to) scope.launch { flushGroups(peerId, connect = true) }
+    }
+
+    /** Everything about groups that [peerId] is owed right now, in the order it is to be said. */
+    private fun groupFrames(peerId: String): List<Frame> {
+        val groups = _groups.value
+        if (groups.isEmpty() || peerId in _blocked.value) return emptyList()
+        val frames = ArrayList<Frame>()
+        val time = now()
+        for (group in groups.values) {
+            if (group.admin == id) {
+                if (peerId in group.gone) {
+                    frames += Frame.Group(group.id, "", Groups.OVER, emptyList(), closed = true)
+                } else if (!group.closed && group.member(peerId) != null && peerId !in group.told) {
+                    frames += Frame.Group(group.id, group.name, group.rev, group.members)
+                }
+            } else if (group.admin == peerId) {
+                val own = group.member(id)
+                val address = groupAddresses[group.id]
+                if (group.left) {
+                    frames += Frame.GroupJoin(group.id, accept = false, onion = null)
+                } else if (group.joined && own != null && (!own.joined || (address != null && own.onion != address))) {
+                    frames += Frame.GroupJoin(group.id, accept = true, onion = address)
+                }
+            }
+            if (!group.isLive || group.member(peerId) == null) continue
+            for (message in _messages.value[group.id].orEmpty()) {
+                if (!message.outgoing || peerId !in message.waiting) continue
+                // Handed to this link a moment ago: its answer may still be on its way.
+                val handed = groupHanded["$peerId/${message.id}"]
+                if (handed != null && time - handed < GROUP_RESEND_MS) continue
+                frames += Frame.GroupText(group.id, message.id, message.text, message.timestamp)
+            }
+        }
+        for (deletion in _deletions.value[peerId].orEmpty()) {
+            deletion.group?.let { frames += Frame.GroupDelete(it, deletion.msgId, deletion.quiet) }
+        }
+        return frames
+    }
+
+    /** Sends [peerId] what it is owed about groups. With [connect], dials first if no link is up. */
+    private suspend fun flushGroups(peerId: String, connect: Boolean) {
+        groupOutboxes.computeIfAbsent(peerId) { Mutex() }.withLock {
+            if (groupFrames(peerId).isEmpty()) return
+            val link = linkFor(peerId) ?: run {
+                if (connect) reachMember(peerId)
+                linkFor(peerId)
+            } ?: return
+            for (frame in groupFrames(peerId)) {
+                try {
+                    link.send(frame)
+                } catch (_: IOException) {
+                    return
+                }
+                if (frame is Frame.GroupText) groupHanded["$peerId/${frame.msgId}"] = now()
+            }
+        }
+    }
+
+    /**
+     * Links to someone of a group: as to any contact if it is one, and otherwise at the
+     * address it gave the group, for the group and nothing else.
+     */
+    private suspend fun reachMember(peerId: String): Boolean {
+        if (linkFor(peerId) != null) return true
+        val peer = _peers.value[peerId]
+        if (peer?.isContact == true) return connectTo(peerId)
+        if (peer?.isRequest == true) return false
+        val route = routeByOnion ?: return false
+        val onions = _groups.value.values.mapNotNull { it.member(peerId)?.onion }.distinct()
+        if (onions.isEmpty()) return false
+        // One attempt at a time, and not right after one that failed.
+        val last = memberDialedAt[peerId]
+        if (last != null && now() - last < AUTO_DIAL_INTERVAL_MS) return false
+        if (!memberDialing.add(peerId)) return false
+        try {
+            memberDialedAt[peerId] = now()
+            for (onion in onions) {
+                val way = route(onion) ?: continue
+                note("Dialing ${peerId.take(6)} of a group by ${describe(way)}")
+                try {
+                    connect(way, expected = peerId, member = true)
+                } catch (e: IOException) {
+                    note("${describe(way)} to ${peerId.take(6)} failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+                if (linkFor(peerId) != null) return true
+            }
+        } finally {
+            memberDialing.remove(peerId)
+        }
+        return false
+    }
+
+    /** Someone met in a group writes outside of it: that makes a request, where those are taken. */
+    private fun asks(peerId: String): Boolean {
+        if (!acceptsRequests) return false
+        var asked = false
+        _peers.update { peers ->
+            asked = false
+            val known = peers[peerId] ?: return@update peers
+            if (known.isContact || known.isRequest || peers.values.count { it.isRequest } >= MAX_REQUESTS) return@update peers
+            asked = true
+            peers + (peerId to known.copy(isRequest = true))
+        }
+        if (asked) note("${label(peerId)} asks to be a contact")
+        return asked
+    }
+
+    /**
+     * [peerId] says who is in a group. Taken from whoever made the group and nobody else; for
+     * a group not known here, from a contact, and then it is an invitation to answer. Returns
+     * whether to say that it was read.
+     */
+    private fun rostered(peerId: String, frame: Frame.Group): Boolean {
+        var answer = false
+        var over = false
+        var fresh = false
+        _groups.update { all ->
+            answer = false
+            over = false
+            fresh = false
+            val known = all[frame.id]
+            if (known != null) {
+                // A group made here is nobody else's to change.
+                if (known.admin != peerId) return@update all
+                answer = true
+                if (frame.closed || frame.members.none { it.id == id }) {
+                    over = true
+                    return@update all - frame.id
+                }
+                if (frame.rev < known.rev || frame.name.isEmpty()) return@update all
+                all + (frame.id to known.copy(name = frame.name, members = frame.members, rev = frame.rev))
+            } else {
+                answer = frame.closed
+                if (frame.closed) return@update all
+                val asked = _peers.value[peerId]?.isContact == true && frame.name.isNotEmpty() &&
+                    frame.members.any { it.id == id } && frame.members.any { it.id == peerId } &&
+                    all.size < Groups.MAX_GROUPS
+                if (!asked) return@update all
+                answer = true
+                fresh = true
+                all + (frame.id to Group(frame.id, frame.name, admin = peerId, members = frame.members, rev = frame.rev))
+            }
+        }
+        if (over) {
+            forgetGroupTalk(frame.id)
+            note("A group is over for this device")
+        } else if (answer && !frame.closed) {
+            settleWaiting()
+            tellGroup(frame.id)
+        }
+        if (fresh) note("${label(peerId)} invites this device to a group")
+        return answer
+    }
+
+    /** [peerId] read what it was told of a group made here, as it stood at [rev]. */
+    private fun rosterSeen(peerId: String, groupId: String, rev: Long) {
+        var over = false
+        _groups.update { all ->
+            over = false
+            val group = all[groupId]?.takeIf { it.admin == id } ?: return@update all
+            if (rev == Groups.OVER) {
+                if (peerId !in group.gone) return@update all
+                val next = group.copy(gone = group.gone - peerId)
+                over = next.closed && next.gone.isEmpty()
+                if (over) all - groupId else all + (groupId to next)
+            } else if (rev == group.rev && group.member(peerId) != null && peerId !in group.told) {
+                all + (groupId to group.copy(told = group.told + peerId))
+            } else {
+                all
+            }
+        }
+        if (over) forgetGroupTalk(groupId)
+    }
+
+    /** Someone answers an invitation to a group made here, says where it is reached, or leaves. */
+    private suspend fun joined(link: PeerLink, frame: Frame.GroupJoin) {
+        val peerId = link.remote.id
+        var over = false
+        var changed = false
+        _groups.update { all ->
+            over = false
+            changed = false
+            val group = all[frame.id]?.takeIf { it.admin == id && !it.closed }
+            val member = group?.member(peerId)
+            if (group == null || member == null) {
+                // Not in it, whatever it believes: it is told so.
+                over = true
+                return@update all
+            }
+            if (!frame.accept) {
+                // Told that it is over like anyone taken out: after whatever is on its way to it.
+                changed = true
+                return@update all + (group.id to group.changed(group.members - member).copy(gone = group.gone + peerId))
+            }
+            val next = member.copy(joined = true, onion = frame.onion ?: member.onion, name = link.remote.name)
+            if (next == member) return@update all
+            changed = true
+            all + (group.id to group.changed(group.members.map { if (it.id == peerId) next else it }))
+        }
+        if (over) {
+            try {
+                link.send(Frame.Group(frame.id, "", Groups.OVER, emptyList(), closed = true))
+            } catch (_: IOException) {
+                // Said again the next time it asks.
+            }
+        }
+        if (changed) {
+            note("${label(peerId)} ${if (frame.accept) "is in" else "left"} a group")
+            settleWaiting()
+            tellGroup(frame.id)
+        } else if (!over) {
+            scope.launch { flushGroups(peerId, connect = false) }
+        }
+    }
+
+    /** Something written in a group arrives from [peerId]; returns whether it is kept. */
+    private fun receiveGroup(peerId: String, frame: Frame.GroupText): Boolean {
+        val group = _groups.value[frame.group]?.takeIf { it.isLive } ?: return false
+        if (group.member(peerId) == null) return false
+        _messages.update { all ->
+            val conversation = all[group.id].orEmpty()
+            // The same message can arrive twice if its writer never saw the answer.
+            if (conversation.any { !it.outgoing && it.id == frame.msgId }) return@update all
+            val latest = now()
+            all + (group.id to conversation + ChatMessage(
+                id = frame.msgId,
+                peerId = group.id,
+                text = frame.text,
+                timestamp = frame.timestamp.coerceAtMost(latest),
+                outgoing = false,
+                status = ChatMessage.Status.RECEIVED,
+                encrypted = true,
+                seen = false,
+                author = peerId,
+            ))
+        }
+        return true
+    }
+
+    /** [peerId] has the message [msgId] of a group: one less to wait for. */
+    private fun groupDelivered(peerId: String, groupId: String, msgId: String) {
+        groupHanded.remove("$peerId/$msgId")
+        _messages.update { all ->
+            val conversation = all[groupId] ?: return@update all
+            if (conversation.none { it.outgoing && it.id == msgId && peerId in it.waiting }) return@update all
+            all + (groupId to conversation.map { message ->
+                if (!message.outgoing || message.id != msgId || peerId !in message.waiting) return@map message
+                val left = message.waiting - peerId
+                message.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENT)
+            })
+        }
+    }
+
+    /**
+     * Stops waiting, for what was written in groups, for those who are no longer in them, and
+     * for anyone once [Groups.WAIT_MS] went by.
+     */
+    private fun settleWaiting() {
+        val groups = _groups.value
+        _messages.update { all ->
+            if (all.keys.none(Groups::isId)) return@update all
+            val time = now()
+            var changed = false
+            val next = all.mapValues { (key, conversation) ->
+                if (!Groups.isId(key) || conversation.none { it.outgoing && it.waiting.isNotEmpty() }) return@mapValues conversation
+                val members = groups[key]?.members?.mapTo(HashSet()) { it.id }.orEmpty()
+                conversation.map { message ->
+                    if (!message.outgoing || message.waiting.isEmpty()) return@map message
+                    val left = if (time - message.timestamp > Groups.WAIT_MS) emptySet() else message.waiting.filterTo(HashSet()) { it in members }
+                    if (left.size == message.waiting.size) return@map message
+                    changed = true
+                    message.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else message.status)
+                }
+            }
+            if (changed) next else all
+        }
+    }
+
+    private val Frame.isOfGroups: Boolean
+        get() = this is Frame.Group || this is Frame.GroupSeen || this is Frame.GroupJoin || this is Frame.GroupText ||
+            this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted
+
     private fun append(message: ChatMessage) {
         _messages.update { all -> all + (message.peerId to all[message.peerId].orEmpty() + message) }
     }
@@ -1908,6 +2459,9 @@ class P2pNode(
         private const val RACE_WINDOW_MS = 5_000L
         private const val AUTO_DIAL_INTERVAL_MS = 10_000L
         private const val LINK_CHECK_MS = 4_000L
+
+        /** A message of a group handed to a link and not answered is handed to it again after this long. */
+        private const val GROUP_RESEND_MS = 45_000L
 
         /**
          * How many strangers can wait for an answer at once; the next ones are turned away.

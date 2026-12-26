@@ -104,7 +104,14 @@ data class Retention(val maxAgeMs: Long? = null, val maxCount: Int? = null)
  * it was one to be looked at once, and it was. With [quiet], nothing is to say in its place
  * that there was a message: for a conversation that was emptied, and for what time took.
  */
-data class Deletion(val msgId: String, val outgoing: Boolean, val opened: Boolean = false, val quiet: Boolean = false)
+data class Deletion(
+    val msgId: String,
+    val outgoing: Boolean,
+    val opened: Boolean = false,
+    val quiet: Boolean = false,
+    /** The group the message was written in, when it was in one: see [Group]. */
+    val group: String? = null,
+)
 
 /**
  * Set on a message that is looked at once: it stays closed in the conversation until whoever
@@ -208,6 +215,10 @@ data class ChatMessage(
     val unedited: String? = null,
     /** Its writer deleted it: only the line that says so is left, see [entombed]. */
     val deleted: Boolean = false,
+    /** In a group, who wrote it; null for what was written here, and outside of groups. */
+    val author: String? = null,
+    /** In a group, who of the others has yet to say that it arrived. */
+    val waiting: Set<String> = emptySet(),
 ) {
     /** Whether it is a line that says something happened, and not something someone wrote. */
     val isLine: Boolean get() = capture != null || timerNote || deleted

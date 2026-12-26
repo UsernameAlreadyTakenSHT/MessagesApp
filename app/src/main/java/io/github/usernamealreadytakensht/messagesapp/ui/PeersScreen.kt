@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.ui.res.pluralStringResource
+import io.github.usernamealreadytakensht.messagesapp.p2p.Group
+import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -81,13 +84,14 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.bluetooth.BluetoothTran
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.TorTransport
 import kotlinx.coroutines.launch
 
-private enum class Dialog { NONE, ADD_BY_ID }
+private enum class Dialog { NONE, ADD_BY_ID, NEW_GROUP }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PeersScreen(
     viewModel: AppViewModel,
     peers: List<PeerInfo>,
+    groups: List<Group>,
 ) {
     val name by viewModel.name.collectAsState()
     val port by viewModel.port.collectAsState()
@@ -184,6 +188,14 @@ fun PeersScreen(
                     text = { Text(stringResource(R.string.add_by_id)) },
                     icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                 )
+                FloatingActionButtonMenuItem(
+                    onClick = {
+                        menuOpen = false
+                        dialog = Dialog.NEW_GROUP
+                    },
+                    text = { Text(stringResource(R.string.group_new)) },
+                    icon = { Icon(painterResource(R.drawable.ic_group), contentDescription = null) },
+                )
             }
         },
     ) { padding ->
@@ -199,7 +211,7 @@ fun PeersScreen(
                 tor = tor,
             )
 
-            if (peers.isEmpty()) {
+            if (peers.isEmpty() && groups.isEmpty()) {
                 Searching(Modifier.weight(1f))
             } else {
                 LazyColumn(
@@ -207,8 +219,13 @@ fun PeersScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
+                    val count = groups.size + peers.size
+                    itemsIndexed(groups, key = { _, group -> group.id }) { index, group ->
+                        val from = peers.firstOrNull { it.id == group.admin }?.shownName ?: group.member(group.admin)?.name.orEmpty()
+                        GroupRow(group, from, group.id in unread, index, count, onClick = { viewModel.openChat(group.id) })
+                    }
                     itemsIndexed(peers, key = { _, peer -> peer.id }) { index, peer ->
-                        PeerRow(peer, peer.id in unread, index, peers.size, tor == TorTransport.Status.ON, onClick = { viewModel.openChat(peer.id) })
+                        PeerRow(peer, peer.id in unread, groups.size + index, count, tor == TorTransport.Status.ON, onClick = { viewModel.openChat(peer.id) })
                     }
                 }
             }
@@ -222,6 +239,17 @@ fun PeersScreen(
             onAdd = { typed ->
                 viewModel.addContact(typed).also { result -> if (result == AddResult.ADDED) dialog = Dialog.NONE }
             },
+            onDismiss = { dialog = Dialog.NONE },
+        )
+
+        Dialog.NEW_GROUP -> GroupDialog(
+            title = stringResource(R.string.group_new),
+            confirm = stringResource(R.string.group_create),
+            named = true,
+            contacts = peers.filter { it.isContact },
+            // Whoever makes it is one of them.
+            room = Groups.MAX_MEMBERS - 1,
+            onConfirm = { groupName, ids -> if (viewModel.createGroup(groupName, ids)) dialog = Dialog.NONE },
             onDismiss = { dialog = Dialog.NONE },
         )
 
@@ -290,6 +318,51 @@ private fun Searching(modifier: Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** A group in the list: its name, and how many are in it or who asks this device into it. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GroupRow(group: Group, from: String, unread: Boolean, index: Int, count: Int, onClick: () -> Unit) {
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
+        leadingContent = {
+            Box(
+                Modifier.size(44.dp).background(MaterialTheme.colorScheme.secondaryContainer, MaterialShapes.Cookie9Sided.toShape()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_group),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        },
+        supportingContent = {
+            Text(
+                if (group.joined) {
+                    pluralStringResource(R.plurals.group_members, group.members.size, group.members.size)
+                } else {
+                    stringResource(R.string.group_invitation, from)
+                }
+            )
+        },
+        trailingContent = {
+            // An invitation waits for an answer as a message waits to be read.
+            if (unread || !group.joined) {
+                val label = stringResource(R.string.unread)
+                Box(
+                    Modifier
+                        .size(12.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .semantics { contentDescription = label }
+                )
+            }
+        },
+    ) {
+        Text(group.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

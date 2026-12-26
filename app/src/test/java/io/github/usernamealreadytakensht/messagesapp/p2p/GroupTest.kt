@@ -1,0 +1,330 @@
+package io.github.usernamealreadytakensht.messagesapp.p2p
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+class GroupTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val nodes = CopyOnWriteArrayList<P2pNode>()
+    private val servers = CopyOnWriteArrayList<ServerSocket>()
+
+    /** Where each address made for a group leads: what Tor knows, on a phone. */
+    private val doors = ConcurrentHashMap<String, Int>()
+
+    private fun node(name: String) = P2pNode(Keys.generate(), name, scope).also { node ->
+        nodes += node
+        node.routeByOnion = { onion -> doors[onion]?.let { TcpRoute(Endpoint("127.0.0.1", it), Transport.TOR) } }
+    }
+
+    private val alice = node("Alice")
+    private val bob = node("Bob")
+    private val carol = node("Carol")
+
+    @After
+    fun tearDown(): Unit = runBlocking {
+        servers.forEach { it.close() }
+        nodes.forEach { it.stop() }
+        scope.cancel()
+    }
+
+    private fun routeTo(node: P2pNode) = TcpRoute(Endpoint("127.0.0.1", node.start()), Transport.LAN)
+
+    private suspend fun befriend(one: P2pNode, other: P2pNode) {
+        one.addContact(other.id)
+        other.addContact(one.id)
+        one.onPeerDiscovered(other.id, "other", routeTo(other))
+        other.onPeerDiscovered(one.id, "one", routeTo(one))
+        one.connectTo(other.id)
+        withTimeout(5_000) { one.peers.first { it[other.id]?.state == LinkState.CONNECTED } }
+        withTimeout(5_000) { other.peers.first { it[one.id]?.state == LinkState.CONNECTED } }
+    }
+
+    /**
+     * Gives [node] an address for the group, as Tor does on a phone: whoever comes through it
+     * is let in if it is of the group, and for the group alone.
+     */
+    private fun door(node: P2pNode, groupId: String): String {
+        val onion = List(56) { "abcdefghijklmnopqrstuvwxyz234567".random() }.joinToString("")
+        val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        servers += server
+        thread(isDaemon = true) {
+            while (true) {
+                val socket = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return@thread
+                }
+                scope.launch { node.accept(SocketDuplex(socket), Transport.TOR, member = true) }
+            }
+        }
+        doors[onion] = server.localPort
+        node.setGroupAddress(groupId, onion)
+        return onion
+    }
+
+    private suspend fun P2pNode.awaitGroup(groupId: String, predicate: (Group?) -> Boolean): Group? =
+        withTimeout(5_000) { groups.first { predicate(it[groupId]) }[groupId] }
+
+    private suspend fun P2pNode.awaitTexts(groupId: String, texts: List<String>) = withTimeout(5_000) {
+        messages.first { all -> all[groupId].orEmpty().filterNot { it.deleted }.map { it.text } == texts }[groupId].orEmpty()
+    }
+
+    private suspend fun P2pNode.awaitDelivered(groupId: String, text: String) = withTimeout(5_000) {
+        messages.first { all -> all[groupId].orEmpty().any { it.text == text && it.status == ChatMessage.Status.DELIVERED } }
+    }
+
+    /** Alice makes a group with Bob and Carol, who know her and not each other; both say yes. */
+    private suspend fun trio(): String {
+        befriend(alice, bob)
+        befriend(alice, carol)
+        val groupId = alice.createGroup("  Trio  ", listOf(bob.id, carol.id))!!
+        door(alice, groupId)
+        for (node in listOf(bob, carol)) {
+            node.awaitGroup(groupId) { it != null }
+            node.joinGroup(groupId)
+            door(node, groupId)
+        }
+        // Everyone knows that everyone is in, and where.
+        for (node in listOf(alice, bob, carol)) {
+            node.awaitGroup(groupId) { group -> group != null && group.members.size == 3 && group.members.all { it.joined && it.onion != null } }
+        }
+        return groupId
+    }
+
+    @Test
+    fun `a group is an invitation until it is answered`(): Unit = runBlocking {
+        befriend(alice, bob)
+        befriend(alice, carol)
+        val groupId = alice.createGroup("Trio", listOf(bob.id, carol.id))!!
+        assertTrue(Groups.isId(groupId))
+        assertFalse(Keys.isValidId(groupId))
+
+        val asked = bob.awaitGroup(groupId) { it != null }!!
+        assertEquals("Trio", asked.name)
+        assertEquals(alice.id, asked.admin)
+        assertTrue(asked.isShown && !asked.joined && !asked.isLive)
+        assertEquals(setOf(alice.id, bob.id, carol.id), asked.members.map { it.id }.toSet())
+        // Not in it yet: nothing is written, and nothing is read.
+        assertFalse(bob.postGroup(groupId, "too early"))
+        // Whoever made it writes to those who said yes, and so far nobody did.
+        assertTrue(alice.postGroup(groupId, "anyone?"))
+        assertTrue(alice.messages.value[groupId]!!.single().waiting.isEmpty())
+        assertNull(bob.messages.value[groupId])
+
+        bob.joinGroup(groupId)
+        alice.awaitGroup(groupId) { it?.member(bob.id)?.joined == true }
+        bob.awaitGroup(groupId) { it?.member(bob.id)?.joined == true }
+        alice.postGroup(groupId, "welcome")
+        val read = bob.awaitTexts(groupId, listOf("welcome")).single()
+        assertEquals(alice.id, read.author)
+        assertFalse(read.outgoing || read.seen)
+        // Carol has not answered: she is not written to, and not waited for.
+        alice.awaitDelivered(groupId, "welcome")
+        assertNull(carol.messages.value[groupId])
+
+        // She says no: the invitation goes, and she is no longer listed.
+        carol.awaitGroup(groupId) { it != null }
+        carol.leaveGroup(groupId)
+        alice.awaitGroup(groupId) { it?.member(carol.id) == null }
+        bob.awaitGroup(groupId) { it?.member(carol.id) == null }
+        carol.awaitGroup(groupId) { it == null }
+    }
+
+    @Test
+    fun `what is written in a group reaches each of the others, contacts or not`(): Unit = runBlocking {
+        val groupId = trio()
+        assertEquals("Trio", alice.groups.value[groupId]!!.name)
+
+        alice.postGroup(groupId, "from alice")
+        bob.awaitTexts(groupId, listOf("from alice"))
+        carol.awaitTexts(groupId, listOf("from alice"))
+        alice.awaitDelivered(groupId, "from alice")
+
+        // Bob and Carol never met: they reach each other where the group says.
+        assertNull(bob.peers.value[carol.id])
+        bob.postGroup(groupId, "from bob")
+        val read = carol.awaitTexts(groupId, listOf("from alice", "from bob")).last()
+        assertEquals(bob.id, read.author)
+        alice.awaitTexts(groupId, listOf("from alice", "from bob"))
+        bob.awaitDelivered(groupId, "from bob")
+        assertTrue(bob.messages.value[groupId]!!.last().waiting.isEmpty())
+        carol.postGroup(groupId, "from carol")
+        bob.awaitTexts(groupId, listOf("from alice", "from bob", "from carol"))
+
+        // Linked for the group, and that is all: neither a contact nor someone who asks.
+        val met = carol.peers.value[bob.id]!!
+        assertFalse(met.isContact || met.isRequest)
+        // Nothing of all this is a conversation with anyone.
+        assertNull(carol.messages.value[bob.id])
+        assertNull(bob.messages.value[alice.id])
+    }
+
+    @Test
+    fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
+        val groupId = trio()
+        bob.postGroup(groupId, "hello")
+        carol.awaitTexts(groupId, listOf("hello"))
+
+        // Carol takes no new contacts: what Bob writes to her alone goes nowhere.
+        carol.acceptsRequests = false
+        bob.sendText(carol.id, "psst")
+        delay(300)
+        assertNull(carol.messages.value[bob.id])
+        assertFalse(carol.peers.value[bob.id]!!.isRequest)
+
+        // She does: it is a request like any other, for her to answer.
+        carol.acceptsRequests = true
+        bob.sendText(carol.id, "again")
+        withTimeout(5_000) { carol.messages.first { all -> all[bob.id].orEmpty().any { it.text == "again" } } }
+        assertTrue(carol.peers.value[bob.id]!!.isRequest)
+        assertFalse(carol.peers.value[bob.id]!!.isContact)
+        // The group goes on meanwhile.
+        carol.postGroup(groupId, "still here")
+        bob.awaitTexts(groupId, listOf("hello", "still here"))
+    }
+
+    @Test
+    fun `whoever is not of the group is turned away at its door`(): Unit = runBlocking {
+        val groupId = trio()
+        val dave = node("Dave")
+        val way = carol.groups.value[groupId]!!.member(carol.id)!!.onion!!
+        dave.connect(dave.routeByOnion!!(way)!!)
+        delay(300)
+        assertNull(carol.peers.value[dave.id])
+
+        // Nor does someone who only asked get to invite: that takes a contact.
+        dave.connect(routeTo(bob))
+        withTimeout(5_000) { bob.peers.first { it[dave.id]?.isRequest == true } }
+        assertNotNull(dave.createGroup("Trap", listOf(bob.id)))
+        delay(300)
+        assertEquals(setOf(groupId), bob.groups.value.keys)
+    }
+
+    @Test
+    fun `someone taken out of a group is told, and reads no more of it`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.postGroup(groupId, "to all")
+        carol.awaitTexts(groupId, listOf("to all"))
+
+        alice.removeFromGroup(groupId, carol.id)
+        carol.awaitGroup(groupId) { it == null }
+        assertNull(carol.messages.value[groupId])
+        bob.awaitGroup(groupId) { it?.member(carol.id) == null }
+        alice.awaitGroup(groupId) { it != null && it.gone.isEmpty() && it.told == setOf(bob.id) }
+
+        alice.postGroup(groupId, "without carol")
+        bob.awaitTexts(groupId, listOf("to all", "without carol"))
+        bob.postGroup(groupId, "indeed")
+        alice.awaitTexts(groupId, listOf("to all", "without carol", "indeed"))
+        bob.awaitDelivered(groupId, "indeed")
+        assertNull(carol.messages.value[groupId])
+        // Only whoever made the group takes people out of it.
+        bob.removeFromGroup(groupId, alice.id)
+        assertEquals(2, bob.groups.value[groupId]!!.members.size)
+    }
+
+    @Test
+    fun `leaving a group tells the others, and deleting one made here ends it for all`(): Unit = runBlocking {
+        val groupId = trio()
+        bob.postGroup(groupId, "bye")
+        alice.awaitTexts(groupId, listOf("bye"))
+
+        bob.leaveGroup(groupId)
+        assertNull(bob.messages.value[groupId])
+        assertFalse(bob.groups.value[groupId]?.isShown == true)
+        alice.awaitGroup(groupId) { it?.member(bob.id) == null }
+        carol.awaitGroup(groupId) { it?.member(bob.id) == null }
+        // Once whoever made it heard, nothing of it is left with who left.
+        bob.awaitGroup(groupId) { it == null }
+
+        alice.leaveGroup(groupId)
+        carol.awaitGroup(groupId) { it == null }
+        assertNull(carol.messages.value[groupId])
+        alice.awaitGroup(groupId) { it == null }
+        assertNull(alice.messages.value[groupId])
+    }
+
+    @Test
+    fun `a message of a group deleted by its writer leaves a line with the others`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.postGroup(groupId, "oops")
+        bob.postGroup(groupId, "what?")
+        for (node in listOf(alice, bob, carol)) {
+            withTimeout(5_000) { node.messages.first { all -> all[groupId].orEmpty().map { it.text }.toSet() == setOf("oops", "what?") } }
+        }
+        alice.awaitDelivered(groupId, "oops")
+
+        val written = alice.messages.value[groupId]!!.first { it.text == "oops" }
+        alice.deleteMessage(groupId, written.id, outgoing = true)
+        for (node in listOf(bob, carol)) {
+            val line = withTimeout(5_000) {
+                node.messages.first { all -> all[groupId].orEmpty().any { it.deleted } }[groupId]!!.first { it.deleted }
+            }
+            assertEquals(written.id, line.id)
+            assertEquals(alice.id, line.author)
+            assertEquals("", line.text)
+        }
+        assertTrue(alice.messages.value[groupId]!!.first { it.id == written.id }.deleted)
+        withTimeout(5_000) { alice.deletions.first { it.isEmpty() } }
+
+        // What someone else wrote goes from here alone.
+        val theirs = carol.messages.value[groupId]!!.first { it.text == "what?" }
+        carol.deleteMessage(groupId, theirs.id, outgoing = false)
+        assertTrue(carol.messages.value[groupId]!!.none { it.text == "what?" })
+        assertTrue(carol.deletions.value.isEmpty())
+        delay(200)
+        assertTrue(bob.messages.value[groupId]!!.any { it.text == "what?" })
+        assertTrue(alice.messages.value[groupId]!!.any { it.text == "what?" })
+    }
+
+    @Test
+    fun `a group holds eight people, and is made of contacts`() {
+        val ids = List(Groups.MAX_MEMBERS) { "%032x".format(it + 1) }
+        ids.forEach { alice.addContact(it) }
+        assertNull(alice.createGroup("Too many", ids))
+        assertNull(alice.createGroup("   ", ids.take(2)))
+        assertNull(alice.createGroup("Nobody", emptyList()))
+        // Someone who is not a contact is not asked.
+        assertNull(alice.createGroup("Strangers", listOf("f".repeat(32))))
+        val groupId = alice.createGroup("Full", ids.dropLast(1))!!
+        assertEquals(Groups.MAX_MEMBERS, alice.groups.value[groupId]!!.members.size)
+        assertFalse(alice.inviteToGroup(groupId, ids.takeLast(1)))
+        alice.removeFromGroup(groupId, ids.first())
+        assertTrue(alice.inviteToGroup(groupId, ids.takeLast(1)))
+        assertTrue(alice.renameGroup(groupId, "Renamed"))
+        assertEquals("Renamed", alice.groups.value[groupId]!!.name)
+    }
+
+    @Test
+    fun `groups are written down and read back as they were`() {
+        val group = Group(
+            Groups.newId(), "Trio", "a".repeat(32),
+            listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), joined = true), GroupMember("c".repeat(32), "Carol")),
+            rev = 7, joined = true, told = setOf("c".repeat(32)), gone = setOf("d".repeat(32)),
+        )
+        val others = listOf(group.copy(id = Groups.newId(), left = true), group.copy(id = Groups.newId(), closed = true, joined = false))
+        assertEquals(listOf(group) + others, Groups.decode(Groups.encode(listOf(group) + others)))
+        assertTrue(Groups.decode("not json").isEmpty())
+        assertTrue(Groups.decode("""[{"id":"nope","name":"x","admin":"zz","members":[]}]""").isEmpty())
+    }
+}

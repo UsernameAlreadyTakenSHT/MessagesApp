@@ -61,6 +61,7 @@ class NodeService : Service() {
                 notifications.notify(RUNNING_ID, running(R.string.running_title, R.string.running_text))
             }
             launch { announceRequests() }
+            launch { announceInvitations() }
             announceIncoming()
         }
     }
@@ -110,6 +111,19 @@ class NodeService : Service() {
             if (before == null || app.isVisible) return@collect
             if (app.messageNotifications.value == MessageNotifications.OFF) return@collect
             if ((asking - before).isNotEmpty()) announce(R.string.new_request)
+        }
+    }
+
+    /** Shows a notification when this device is asked into a group while the app is off screen. */
+    private suspend fun announceInvitations() {
+        var known: Set<String>? = null
+        app.node.groups.collect { groups ->
+            val asked = groups.values.filter { it.isShown && !it.joined }.map { it.id }.toSet()
+            val before = known
+            known = asked
+            if (before == null || app.isVisible) return@collect
+            if (app.messageNotifications.value == MessageNotifications.OFF) return@collect
+            if ((asked - before).isNotEmpty()) announce(R.string.new_invitation)
         }
     }
 

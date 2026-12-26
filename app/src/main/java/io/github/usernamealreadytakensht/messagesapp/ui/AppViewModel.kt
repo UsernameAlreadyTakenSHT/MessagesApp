@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Group
+import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
 import io.github.usernamealreadytakensht.messagesapp.LockKind
 import io.github.usernamealreadytakensht.messagesapp.Scrub
@@ -57,10 +59,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val peers: StateFlow<List<PeerInfo>> = node.peers
         // Who asks comes first: an answer is expected.
-        .map { peers -> peers.values.sortedWith(compareBy({ !it.isRequest }, { it.shownName.lowercase() })) }
+        .map { peers ->
+            // Someone only met in a group is not listed: they are a name in that group.
+            peers.values.filter { it.isContact || it.isRequest || it.routes.isNotEmpty() }
+                .sortedWith(compareBy({ !it.isRequest }, { it.shownName.lowercase() }))
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val messages: StateFlow<Map<String, List<ChatMessage>>> = node.messages
+
+    /** The groups this profile is in or was asked into, those that wait for an answer first. */
+    val groups: StateFlow<List<Group>> = node.groups
+        .map { groups -> groups.values.filter { it.isShown }.sortedWith(compareBy({ it.joined }, { it.name.lowercase() })) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Makes a group and opens it; false if it could not be made. */
+    fun createGroup(name: String, memberIds: Set<String>): Boolean {
+        val groupId = node.createGroup(name, memberIds) ?: return false
+        openChat(groupId)
+        return true
+    }
+
+    fun joinGroup(groupId: String) = node.joinGroup(groupId)
+
+    /** Leaves a group, says no to an invitation, or ends a group made here. */
+    fun leaveGroup(groupId: String) {
+        if (openPeerId == groupId) closeChat()
+        node.leaveGroup(groupId)
+    }
+
+    fun inviteToGroup(groupId: String, memberIds: Set<String>) = node.inviteToGroup(groupId, memberIds)
+
+    fun removeFromGroup(groupId: String, memberId: String) = node.removeFromGroup(groupId, memberId)
+
+    fun renameGroup(groupId: String, name: String) = node.renameGroup(groupId, name)
+
+    /** Writes [text] in the group on screen. */
+    fun sendToGroup(text: String) {
+        val groupId = openPeerId ?: return
+        val trimmed = text.trim()
+        if (trimmed.isNotEmpty()) node.postGroup(groupId, trimmed)
+    }
 
     /** The peer whose conversation is on screen, or null on the peer list. */
     var openPeerId by mutableStateOf<String?>(null)
@@ -69,6 +108,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openChat(peerId: String) {
         openPeerId = peerId
         app.setReading(peerId)
+        if (Groups.isId(peerId)) return
         // On the application's scope: a connection attempt outlives the screen that asked for it.
         app.scope.launch { node.connectTo(peerId) }
     }
@@ -76,6 +116,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeChat() {
         openPeerId = null
         app.setReading(null)
+    }
+
+    init {
+        // A group that ended while it was on screen leaves the screen.
+        viewModelScope.launch {
+            node.groups.collect { groups ->
+                val open = openPeerId
+                if (open != null && Groups.isId(open) && groups[open]?.isShown != true) closeChat()
+            }
+        }
     }
 
     /** The peers with messages not seen yet. */

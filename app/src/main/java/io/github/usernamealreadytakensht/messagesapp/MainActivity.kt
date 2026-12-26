@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.ui.GroupScreen
 import io.github.usernamealreadytakensht.messagesapp.p2p.Names
 import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
@@ -148,7 +149,26 @@ class MainActivity : ComponentActivity() {
                 val tor by viewModel.tor.collectAsState()
                 val openPeer = viewModel.openPeerId?.let { id -> peers.firstOrNull { it.id == id } }
 
-                if (openPeer != null) {
+                val groups by viewModel.groups.collectAsState()
+                val openGroup = viewModel.openPeerId?.let { id -> groups.firstOrNull { it.id == id } }
+
+                if (openGroup != null) {
+                    BackHandler(onBack = viewModel::closeChat)
+                    GroupScreen(
+                        group = openGroup,
+                        selfId = viewModel.selfId,
+                        messages = messages[openGroup.id].orEmpty(),
+                        peers = peers,
+                        onSend = viewModel::sendToGroup,
+                        onDelete = viewModel::deleteMessage,
+                        onJoin = { viewModel.joinGroup(openGroup.id) },
+                        onLeave = { viewModel.leaveGroup(openGroup.id) },
+                        onInvite = { viewModel.inviteToGroup(openGroup.id, it) },
+                        onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
+                        onRename = { viewModel.renameGroup(openGroup.id, it) },
+                        onBack = viewModel::closeChat,
+                    )
+                } else if (openPeer != null) {
                     BackHandler(onBack = viewModel::closeChat)
                     ChatScreen(
                         peer = openPeer,
@@ -250,6 +270,7 @@ class MainActivity : ComponentActivity() {
                     PeersScreen(
                         viewModel = viewModel,
                         peers = peers,
+                        groups = groups,
                     )
                 }
             }

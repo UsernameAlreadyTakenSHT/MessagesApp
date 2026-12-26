@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -85,6 +86,32 @@ sealed interface Frame {
      * The sender changed what its message [msgId] says to [text]. Taken only shortly after the
      * message was written, see [ChatMessage.EDIT_WINDOW_MS].
      */
+    /**
+     * Who is in the group [id] and what it is called, from whoever made it: [rev] counts the
+     * times that changed. With [closed], the group is over for whoever receives this.
+     */
+    data class Group(val id: String, val name: String, val rev: Long, val members: List<GroupMember>, val closed: Boolean = false) : Frame
+
+    /** In answer to a [Group]: it was read, as it stood at [rev]. */
+    data class GroupSeen(val id: String, val rev: Long) : Frame
+
+    /**
+     * To whoever made the group [id]: with [accept], the sender is in, and the others reach it
+     * at [onion]; without, it is not, or no longer.
+     */
+    data class GroupJoin(val id: String, val accept: Boolean, val onion: String?) : Frame
+
+    /** Something written in a group, sent to each of the others. */
+    data class GroupText(val group: String, val msgId: String, val text: String, val timestamp: Long) : Frame
+
+    /** In answer to a [GroupText]: it arrived. */
+    data class GroupAck(val group: String, val msgId: String) : Frame
+
+    /** Whoever wrote the message [msgId] of a group deleted it; [quiet] as for a [Delete]. */
+    data class GroupDelete(val group: String, val msgId: String, val quiet: Boolean = false) : Frame
+
+    data class GroupDeleted(val group: String, val msgId: String) : Frame
+
     data class Edit(val msgId: String, val text: String) : Frame
 
     /** In answer to an [Edit] with the same fields: whether the message now says so, or [done] is false. */
@@ -186,6 +213,15 @@ object Wire {
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.React -> json.put("t", "react").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Reacted -> json.put("t", "reacted").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
+            is Frame.Group -> json.put("t", "group").put("g", frame.id).put("name", frame.name).put("rev", frame.rev)
+                .put("closed", frame.closed)
+                .put("m", JSONArray().also { members -> frame.members.forEach { members.put(Groups.member(it)) } })
+            is Frame.GroupSeen -> json.put("t", "gseen").put("g", frame.id).put("rev", frame.rev)
+            is Frame.GroupJoin -> json.put("t", "gjoin").put("g", frame.id).put("ok", frame.accept).put("onion", frame.onion.orEmpty())
+            is Frame.GroupText -> json.put("t", "gtext").put("g", frame.group).put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+            is Frame.GroupAck -> json.put("t", "gack").put("g", frame.group).put("id", frame.msgId)
+            is Frame.GroupDelete -> json.put("t", "gdel").put("g", frame.group).put("id", frame.msgId).put("q", frame.quiet)
+            is Frame.GroupDeleted -> json.put("t", "gdeleted").put("g", frame.group).put("id", frame.msgId)
             is Frame.Edit -> json.put("t", "edit").put("id", frame.msgId).put("text", frame.text)
             is Frame.Edited -> json.put("t", "edited").put("id", frame.msgId).put("text", frame.text).put("ok", frame.done)
             is Frame.Pad -> json.put("t", "pad").put("re", frame.answer).put("x", "x".repeat(frame.fill.coerceIn(0, MAX_FILL)))
@@ -239,6 +275,24 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
+                "group", "gseen", "gjoin", "gtext", "gack", "gdel", "gdeleted" -> {
+                    val group = json.getString("g")
+                    // Not the id of a group: nothing to do with it.
+                    if (!Groups.isId(group)) return Frame.Unknown(type)
+                    when (type) {
+                        "group" -> Frame.Group(
+                            group, Groups.cleanName(json.optString("name")).orEmpty(), json.optLong("rev"),
+                            Groups.members(json.optJSONArray("m") ?: JSONArray()) ?: return Frame.Unknown(type),
+                            json.optBoolean("closed"),
+                        )
+                        "gseen" -> Frame.GroupSeen(group, json.optLong("rev"))
+                        "gjoin" -> Frame.GroupJoin(group, json.optBoolean("ok"), json.optString("onion").takeIf(Onion::isValid))
+                        "gtext" -> Frame.GroupText(group, json.getString("id").take(MAX_ID_LENGTH), json.getString("text"), json.getLong("ts"))
+                        "gack" -> Frame.GroupAck(group, json.getString("id"))
+                        "gdel" -> Frame.GroupDelete(group, json.getString("id"), json.optBoolean("q"))
+                        else -> Frame.GroupDeleted(group, json.getString("id"))
+                    }
+                }
                 "edit" -> Frame.Edit(json.getString("id"), json.getString("text"))
                 "edited" -> Frame.Edited(json.getString("id"), json.getString("text"), json.optBoolean("ok"))
                 "pad" -> Frame.Pad(json.optBoolean("re"), json.optString("x").length)

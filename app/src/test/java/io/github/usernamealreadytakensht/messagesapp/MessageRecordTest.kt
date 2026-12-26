@@ -71,6 +71,8 @@ class MessageRecordTest {
             base.copy(unedited = "helo"),
             base.copy(edited = true, unedited = ""),
             base.copy(text = "", deleted = true),
+            base.copy(peerId = "g:3f0c2a1e-0000-4000-8000-000000000001", waiting = setOf("b".repeat(64), "c".repeat(64))),
+            base.copy(peerId = "g:3f0c2a1e-0000-4000-8000-000000000001", outgoing = false, author = "b".repeat(64)),
         )) {
             assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }
