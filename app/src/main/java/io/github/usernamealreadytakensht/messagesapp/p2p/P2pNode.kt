@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import kotlinx.coroutines.flow.first
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -280,7 +282,31 @@ class P2pNode(
         }
         if (!changed) return
         note("Messages with ${label(peerId)} ${describe(timer)}")
+        noteTimer(peerId, timer, outgoing = true)
         scope.launch { linkFor(peerId)?.let { sendTimer(it) } }
+    }
+
+    /**
+     * Writes in the conversation with [peerId] that how long messages stay was changed to
+     * [timer], here or by them. The line is this device's own, and goes as a message written
+     * then would: on a time from being seen, one written here counts as seen at once.
+     */
+    private fun noteTimer(peerId: String, timer: MessageTimer?, outgoing: Boolean) {
+        val time = now()
+        val left = if (outgoing) listOfNotNull(timer?.sentMs, timer?.seenMs).minOrNull() else timer?.sentMs
+        append(ChatMessage(
+            id = UUID.randomUUID().toString(),
+            peerId = peerId,
+            text = "",
+            timestamp = time,
+            outgoing = outgoing,
+            status = if (outgoing) ChatMessage.Status.DELIVERED else ChatMessage.Status.RECEIVED,
+            encrypted = null,
+            timer = timer,
+            expiresAt = left?.let { time + it },
+            seen = outgoing,
+            timerNote = true,
+        ))
     }
 
     /** Puts back, from a previous run, what [setTimer] or the contact itself chose. */
@@ -315,15 +341,20 @@ class P2pNode(
      */
     private fun adoptTimer(peerId: String, frame: Frame.Timer) {
         var adopted = false
+        var contact = false
         val setAt = frame.setAt.coerceIn(0, MAX_TIMER_SET_AT)
         _peers.update { peers ->
             adopted = false
             val known = peers[peerId] ?: return@update peers
             if (setAt <= known.timerSetAt) return@update peers
             adopted = known.timer != frame.timer
+            contact = known.isContact
             peers + (peerId to known.copy(timer = frame.timer, timerSetAt = setAt))
         }
-        if (adopted) note("${label(peerId)} chose: messages ${describe(frame.timer)}")
+        if (!adopted) return
+        note("${label(peerId)} chose: messages ${describe(frame.timer)}")
+        // Someone who only asked leaves a few messages and no more: this is not one of them.
+        if (contact) noteTimer(peerId, frame.timer, outgoing = false)
     }
 
     /** Whether what [peerId] writes stays hidden here until touched; null to do as for the others. */
@@ -376,7 +407,7 @@ class P2pNode(
                 // These very messages, not ones that read the same: telling them apart costs nothing.
                 val gone = Collections.newSetFromMap(IdentityHashMap<ChatMessage, Boolean>())
                 settled.filterTo(gone) { message -> message.expiresAt?.let { it <= time } == true }
-                gone.filter { !it.outgoing && it.timer?.seenMs != null }
+                gone.filter { !it.outgoing && it.timer?.seenMs != null && !it.timerNote }
                     .takeIf { it.isNotEmpty() }
                     ?.let { seen -> owed[peerId] = seen.map { Deletion(it.id, outgoing = false) } }
                 keep.maxAgeMs?.let { age -> settled.filterTo(gone) { it.timestamp < time - age } }
@@ -663,7 +694,7 @@ class P2pNode(
     }
 
     private fun hasUnsent(peerId: String) =
-        _messages.value[peerId].orEmpty().any { (it.outgoing && it.status == ChatMessage.Status.FAILED) || owesReaction(it) } ||
+        _messages.value[peerId].orEmpty().any { (it.outgoing && it.status == ChatMessage.Status.FAILED) || owesReaction(it) || owesEdit(it) } ||
             !_deletions.value[peerId].isNullOrEmpty()
 
     /**
@@ -683,6 +714,83 @@ class P2pNode(
     private fun owesReaction(message: ChatMessage) =
         message.reactionOwed && (!message.outgoing || message.status == ChatMessage.Status.DELIVERED)
 
+    /** Whether the peer can be told now that [message] was changed: once it has the message itself. */
+    private fun owesEdit(message: ChatMessage) =
+        message.outgoing && message.unedited != null && message.status == ChatMessage.Status.DELIVERED
+
+    /**
+     * Changes what the message [msgId], written here to [peerId], says to [text], here at once
+     * and on the peer's device as soon as it can be told; false if it can no longer be changed,
+     * see [ChatMessage.canEditAt]. If the peer hears of it too late and refuses, the message
+     * says again what it said: the two never read differently for long.
+     */
+    fun edit(peerId: String, msgId: String, text: String): Boolean {
+        if (text.isBlank() || _peers.value[peerId]?.isContact != true) return false
+        var changed = false
+        _messages.update { all ->
+            changed = false
+            val conversation = all[peerId] ?: return@update all
+            val time = now()
+            val next = conversation.map { message ->
+                if (message.id != msgId || !message.canEditAt(time) || message.text == text) return@map message
+                changed = true
+                message.copy(text = text, unedited = message.unedited ?: message.text)
+            }
+            if (changed) all + (peerId to next) else all
+        }
+        if (changed) scope.launch { flush(peerId, connect = true) }
+        return changed
+    }
+
+    /**
+     * [peerId] changed what its message [msgId] says to [text]. False only if it is refused:
+     * the message is there and it is too late, or it is not one that can be changed. A message
+     * that is no longer here is nothing to refuse.
+     */
+    private fun edited(peerId: String, msgId: String, text: String): Boolean {
+        val peer = _peers.value[peerId] ?: return false
+        if (text.isBlank() || (!peer.isContact && text.length > MAX_REQUEST_TEXT)) return false
+        var refused = false
+        _messages.update { all ->
+            refused = false
+            val conversation = all[peerId] ?: return@update all
+            val time = now()
+            var changed = false
+            val next = conversation.map { message ->
+                if (message.outgoing || message.id != msgId) return@map message
+                val fit = !message.isLine && message.attachment == null && message.once == null
+                // Said again, or what it arrived saying: there is nothing left to take or to refuse.
+                val same = message.text == text
+                if (!fit || (!same && time - message.timestamp > ChatMessage.EDIT_WINDOW_MS + ChatMessage.EDIT_LATE_MS)) {
+                    refused = true
+                    return@map message
+                }
+                if (same && message.edited) return@map message
+                changed = true
+                message.copy(text = text, edited = true)
+            }
+            if (changed) all + (peerId to next) else all
+        }
+        return !refused
+    }
+
+    /** [peerId] answered the change of the message [msgId] to [text]: taken, or not. */
+    private fun editTold(peerId: String, msgId: String, text: String, done: Boolean) {
+        _messages.update { all ->
+            val conversation = all[peerId] ?: return@update all
+            // Changed again since: this answer is to what it no longer says.
+            val told = { message: ChatMessage -> message.outgoing && message.id == msgId && message.unedited != null && message.text == text }
+            if (conversation.none(told)) return@update all
+            all + (peerId to conversation.map { message ->
+                when {
+                    !told(message) -> message
+                    done -> message.copy(edited = true, unedited = null)
+                    else -> message.copy(text = message.unedited.orEmpty(), unedited = null)
+                }
+            })
+        }
+    }
+
     /**
      * Puts [emoji] on a message of the conversation with [peerId], in place of the one put
      * there from this device before; null takes it off. The peer is told as soon as it can be.
@@ -698,7 +806,7 @@ class P2pNode(
             changed = false
             val conversation = all[peerId] ?: return@update all
             val next = conversation.map { message ->
-                val asked = message.id == msgId && message.outgoing == outgoing && message.capture == null
+                val asked = message.id == msgId && message.outgoing == outgoing && !message.isLine
                 if (!asked || message.reaction == clean) return@map message
                 changed = true
                 message.copy(reaction = clean, reactionOwed = true)
@@ -716,7 +824,7 @@ class P2pNode(
             changed = false
             val conversation = all[peerId] ?: return@update all
             val next = conversation.map { message ->
-                val meant = message.id == msgId && message.outgoing == outgoing && message.capture == null
+                val meant = message.id == msgId && message.outgoing == outgoing && !message.isLine
                 if (!meant || message.peerReaction == emoji) return@map message
                 changed = true
                 message.copy(peerReaction = emoji)
@@ -995,7 +1103,7 @@ class P2pNode(
         acceptRequest(peerId)
         // An answer is to something that is there, and that is a message.
         val answered = reply?.takeIf { asked ->
-            _messages.value[peerId].orEmpty().any { it.id == asked.msgId && it.outgoing == asked.outgoing && it.capture == null }
+            _messages.value[peerId].orEmpty().any { it.id == asked.msgId && it.outgoing == asked.outgoing && !it.isLine }
         }
         append(ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -1014,9 +1122,10 @@ class P2pNode(
     }
 
     /**
-     * Deletes a message of the conversation with [peerId], here at once and on the peer's
-     * device as soon as it can be told: there is no deleting for oneself only. [outgoing] says
-     * which of the two wrote it, since each side numbers its own messages.
+     * Deletes a message of the conversation with [peerId]. One written here goes here at once
+     * and on the peer's device as soon as it can be told; one the peer wrote goes from this
+     * device alone, and stays theirs. [outgoing] says which of the two wrote it, since each
+     * side numbers its own messages.
      *
      * The peer's app does the deleting: nothing here can force a device that kept a copy, or
      * runs something else, to forget what it already received.
@@ -1024,13 +1133,14 @@ class P2pNode(
     fun deleteMessage(peerId: String, msgId: String, outgoing: Boolean) {
         // Whoever captured a screen does not get to take back that it was said.
         if (outgoing && isCapture(peerId, msgId, outgoing = true)) return
-        if (remove(peerId, msgId, outgoing)) owe(peerId, listOf(Deletion(msgId, outgoing)))
+        val gone = remove(peerId, msgId, outgoing) ?: return
+        if (gone.outgoing && !gone.timerNote) owe(peerId, listOf(Deletion(msgId, outgoing = true)))
     }
 
     /**
-     * Deletes all of the conversation with [peerId], here at once and on the peer's device as
-     * soon as it can be told, message by message as [deleteMessage] does. What says that this
-     * side captured a screen stays, as it does there.
+     * Deletes all of the conversation with [peerId] from this device, and what was written
+     * here from the peer's as well, as soon as it can be told: message by message, as
+     * [deleteMessage] does. What says that this side captured a screen stays, as it does there.
      */
     fun clearConversation(peerId: String) {
         var gone = emptyList<ChatMessage>()
@@ -1039,7 +1149,8 @@ class P2pNode(
             gone = removed
             if (removed.isEmpty()) all else all + (peerId to kept)
         }
-        if (gone.isNotEmpty()) owe(peerId, gone.map { Deletion(it.id, it.outgoing) })
+        val told = gone.filter { it.outgoing && !it.timerNote }
+        if (told.isNotEmpty()) owe(peerId, told.map { Deletion(it.id, outgoing = true) })
     }
 
     /** Has [peerId] told, as soon as it can be, that [deletions] were made here. */
@@ -1057,16 +1168,18 @@ class P2pNode(
     private fun isCapture(peerId: String, msgId: String, outgoing: Boolean) =
         _messages.value[peerId].orEmpty().any { it.id == msgId && it.outgoing == outgoing && it.capture != null }
 
-    /** Takes a message out of a conversation; false if it was not there. */
-    private fun remove(peerId: String, msgId: String, outgoing: Boolean): Boolean {
-        var removed = false
+    /**
+     * Takes a message out of a conversation, and returns it; null if it was not there, or is
+     * not one that [only] lets go.
+     */
+    private fun remove(peerId: String, msgId: String, outgoing: Boolean, only: (ChatMessage) -> Boolean = { true }): ChatMessage? {
+        var removed: ChatMessage? = null
         _messages.update { all ->
-            removed = false
+            removed = null
             val conversation = all[peerId] ?: return@update all
-            val rest = conversation.filterNot { it.id == msgId && it.outgoing == outgoing }
-            if (rest.size == conversation.size) return@update all
-            removed = true
-            all + (peerId to rest)
+            val found = conversation.firstOrNull { it.id == msgId && it.outgoing == outgoing && only(it) } ?: return@update all
+            removed = found
+            all + (peerId to conversation.filterNot { it === found })
         }
         return removed
     }
@@ -1088,7 +1201,7 @@ class P2pNode(
                     (message.status == ChatMessage.Status.SENDING || message.status == ChatMessage.Status.FAILED)
             }
             val texts = _messages.value[peerId].orEmpty().any(waiting)
-            val reactions = _messages.value[peerId].orEmpty().any(::owesReaction)
+            val reactions = _messages.value[peerId].orEmpty().any { owesReaction(it) || owesEdit(it) }
             if (!texts && !reactions && _deletions.value[peerId].isNullOrEmpty()) return
             val link = linkFor(peerId) ?: run {
                 if (connect) connectTo(peerId)
@@ -1136,6 +1249,13 @@ class P2pNode(
             for (deletion in _deletions.value[peerId].orEmpty()) {
                 try {
                     link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing))
+                } catch (_: IOException) {
+                    return
+                }
+            }
+            for (message in _messages.value[peerId].orEmpty().filter(::owesEdit)) {
+                try {
+                    link.send(Frame.Edit(message.id, message.text))
                 } catch (_: IOException) {
                     return
                 }
@@ -1259,6 +1379,7 @@ class P2pNode(
         note("Linked to ${label(peerId)} by ${link.transport}, ${if (link.initiatedByUs) "dialed from here" else "dialed by them"}")
         scope.launch(Dispatchers.IO) { readLoop(link) }
         scope.launch { pingLoop(link) }
+        scope.launch { coverLoop(link) }
         if (_peers.value[peerId]?.isRequest == true) {
             // Told nothing until the user answers, not even where this device can be dialed.
             note("${label(peerId)} asks to be a contact")
@@ -1302,7 +1423,7 @@ class P2pNode(
                             note("${label(peerId)} confirmed a message")
                             advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
                             // What was put on it while it was on its way can follow now.
-                            if (_messages.value[peerId].orEmpty().any { it.outgoing && it.id == frame.msgId && it.reactionOwed }) {
+                            if (_messages.value[peerId].orEmpty().any { it.outgoing && it.id == frame.msgId && (it.reactionOwed || it.unedited != null) }) {
                                 scope.launch { flush(peerId, connect = false) }
                             }
                         }
@@ -1313,13 +1434,28 @@ class P2pNode(
                         link.send(Frame.Ack(frame.msgId))
                     }
                     is Frame.Delete -> {
-                        // What they wrote is what we received, and the other way round.
-                        // That they captured the screen stays written here, whatever they ask.
-                        val kept = frame.mine && isCapture(peerId, frame.msgId, outgoing = false)
-                        if (!kept && remove(peerId, frame.msgId, outgoing = !frame.mine)) note("${label(peerId)} deleted a message")
+                        val gone = if (frame.mine) {
+                            // What they wrote is theirs to take back; that they captured the
+                            // screen stays written here, whatever they ask.
+                            remove(peerId, frame.msgId, outgoing = false) { it.capture == null }
+                        } else {
+                            // What was written here is not theirs to delete, save what was
+                            // written to go once they saw it: that is them saying they did.
+                            remove(peerId, frame.msgId, outgoing = true) { it.timer?.seenMs != null }
+                        }
+                        if (gone != null) note("${label(peerId)} deleted a message")
                         // Deleted by its writer while it was still arriving: the rest is not wanted.
                         if (frame.mine) dropReceptions(peerId, frame.msgId)
                         link.send(Frame.Deleted(frame.msgId, frame.mine))
+                    }
+
+                    is Frame.Edit -> link.send(Frame.Edited(frame.msgId, frame.text, edited(peerId, frame.msgId, frame.text)))
+                    is Frame.Edited -> editTold(peerId, frame.msgId, frame.text, frame.done)
+
+                    // One back, as a message gets a word that it arrived; and none to that one.
+                    is Frame.Pad -> if (frame.answer) {
+                        padsSeen.incrementAndGet()
+                        link.send(Frame.Pad(answer = false, fill = Random.nextInt(COVER_ANSWER_FILL)))
                     }
 
                     is Frame.Deleted -> settle(peerId, Deletion(frame.msgId, frame.mine))
@@ -1406,6 +1542,42 @@ class P2pNode(
                 link.send(Frame.Ping)
             } catch (_: IOException) {
                 link.close()
+            }
+        }
+    }
+
+    private val covering = MutableStateFlow(false)
+    private val padsSeen = java.util.concurrent.atomic.AtomicLong()
+
+    /** How many times nothing arrived and asked for the same back, see [cover]: for whoever wants to check that it does. */
+    val coverSeen: Long get() = padsSeen.get()
+
+    /**
+     * Whether nothing is sent to contacts now and then, at times and in sizes that say nothing,
+     * so that someone watching the network cannot tell a message from none. It hides when
+     * words are exchanged, not that something as large as a film is. It costs battery and data
+     * for as long as a link is open.
+     */
+    var cover: Boolean
+        get() = covering.value
+        set(value) {
+            covering.value = value
+        }
+
+    /** How long passes between two sendings of nothing over a link, picked anew each time. */
+    @Volatile
+    var coverPauseMs: LongRange = 2_000L..20_000L
+
+    private suspend fun coverLoop(link: PeerLink) {
+        while (!link.isClosed) {
+            covering.first { it }
+            delay(coverPauseMs.random())
+            // Someone who only asked is told nothing, and nothing is not told them either.
+            if (!covering.value || link.isClosed || _peers.value[link.remote.id]?.isContact != true) continue
+            try {
+                link.send(Frame.Pad(answer = true, fill = Random.nextInt(Wire.MAX_FILL)))
+            } catch (_: IOException) {
+                return
             }
         }
     }
@@ -1728,6 +1900,9 @@ class P2pNode(
 
         /** How many deletions can wait for a peer that stays out of reach; the oldest go first. */
         const val MAX_PENDING_DELETIONS = 5000
+
+        /** The most nothing sent back for a [Frame.Pad]: what a word that something arrived takes. */
+        private const val COVER_ANSWER_FILL = 100
 
         /** A peer's word on when a timer was chosen is taken up to here: room is left to choose after it. */
         private const val MAX_TIMER_SET_AT = Long.MAX_VALUE / 2

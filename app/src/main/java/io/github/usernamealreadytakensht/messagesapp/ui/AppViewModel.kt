@@ -306,8 +306,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun react(message: ChatMessage, emoji: String?) = node.react(message.peerId, message.id, message.outgoing, emoji)
 
-    /** Deletes a message of the open conversation, for both sides. */
+    /** Deletes a message of the open conversation: one's own for both sides, the peer's here only. */
     fun deleteMessage(message: ChatMessage) = node.deleteMessage(message.peerId, message.id, message.outgoing)
+
+    /** Changes what a message just written says; false when it is too late for that. */
+    fun editMessage(message: ChatMessage, text: String) = node.edit(message.peerId, message.id, text)
+
+    /** Whether fake traffic hides when something is said, see [MessagesApplication.cover]. */
+    val cover: StateFlow<Boolean> = app.cover
+
+    fun setCover(on: Boolean) = app.setCover(on)
 
     /** Whether what is received stays hidden until touched, see [MessagesApplication.veil]. */
     val veil: StateFlow<Boolean> = app.veil

@@ -62,6 +62,20 @@ class MessageRecordTest {
     }
 
     @Test
+    fun `a change of timer, and a message that was changed, are written down`() {
+        val base = message("hello", true, ChatMessage.Status.DELIVERED, outgoing = true)
+        for (message in listOf(
+            base.copy(text = "", timerNote = true, timer = MessageTimer(60_000, 5_000), encrypted = null),
+            base.copy(text = "", timerNote = true, encrypted = null),
+            base.copy(edited = true),
+            base.copy(unedited = "helo"),
+            base.copy(edited = true, unedited = ""),
+        )) {
+            assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
+        }
+    }
+
+    @Test
     fun `that a screen was captured is written down`() {
         for (what in Capture.entries) {
             val message = message("", true, ChatMessage.Status.RECEIVED, outgoing = false).copy(capture = what)

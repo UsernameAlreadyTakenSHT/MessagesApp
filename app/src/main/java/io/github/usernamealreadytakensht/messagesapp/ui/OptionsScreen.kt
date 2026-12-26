@@ -100,6 +100,8 @@ fun OptionsScreen(
     onBridges: (Bridges.Mode, String?) -> Boolean,
     torReady: Boolean,
     onNewTorIdentity: () -> Unit,
+    cover: Boolean,
+    onCover: (Boolean) -> Unit,
     screenSecurity: Boolean,
     onScreenSecurity: (Boolean) -> Unit,
     invitations: Boolean,
@@ -362,6 +364,12 @@ fun OptionsScreen(
                         summary = stringResource(R.string.tor_new_identity_help),
                         enabled = torReady,
                         onClick = onNewTorIdentity,
+                    )
+                    SettingsSwitch(
+                        stringResource(R.string.cover_title),
+                        stringResource(R.string.cover_help),
+                        checked = cover,
+                        onChange = onCover,
                     )
                     if (asking == 1) {
                         BridgesDialog(

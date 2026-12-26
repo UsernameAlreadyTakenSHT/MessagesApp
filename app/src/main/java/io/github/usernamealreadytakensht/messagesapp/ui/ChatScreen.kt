@@ -175,6 +175,8 @@ fun ChatScreen(
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
+    onEdit: (ChatMessage, String) -> Boolean,
+    namesake: String?,
     onReact: (ChatMessage, emoji: String?) -> Unit,
     onSetVerified: (Boolean) -> Unit,
     onRemove: () -> Unit,
@@ -259,6 +261,8 @@ fun ChatScreen(
                 onOpenOnce = onOpenOnce,
                 onSpendOnce = onSpendOnce,
                 onDelete = onDelete,
+                onEdit = onEdit,
+                namesake = namesake,
                 onReact = onReact,
                 onAccept = onAccept,
                 onBlock = onBlock,
@@ -297,12 +301,17 @@ private fun Conversation(
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
+    onEdit: (ChatMessage, String) -> Boolean,
+    namesake: String?,
     onReact: (ChatMessage, emoji: String?) -> Unit,
     onAccept: () -> Unit,
     onBlock: () -> Unit,
     onBack: () -> Unit,
     onOpenContact: () -> Unit,
 ) {
+    // The message whose words are being changed, if any: it is in the field until sent or given up.
+    var editingId by rememberSaveable(peer.id) { mutableStateOf<String?>(null) }
+    val editing = editingId?.let { id -> messages.firstOrNull { it.outgoing && it.id == id } }
     // The picture or the film looked at over the whole screen, if any.
     var viewing by remember { mutableStateOf<Attachment?>(null) }
     viewing?.let { MediaViewer(media, it, onClose = { viewing = null }) }
@@ -468,6 +477,8 @@ private fun Conversation(
                         val capture = message.capture
                         if (capture != null) {
                             CaptureLine(message, capture, peer.shownName)
+                        } else if (message.timerNote) {
+                            TimerLine(message, peer.shownName)
                         } else {
                             // Someone who only asked is told nothing: there, a message cannot be
                             // deleted for both, so it is not offered.
@@ -500,6 +511,7 @@ private fun Conversation(
                                 },
                                 onReply = if (peer.isRequest || veiled) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
                                 onDelete = if (peer.isRequest) null else ({ onDelete(message) }),
+                                onEdit = if (peer.isRequest || !message.outgoing) null else ({ editingId = message.id }),
                                 onReact = if (peer.isRequest || veiled) null else ({ emoji -> onReact(message, emoji) }),
                             )
                         }
@@ -530,7 +542,7 @@ private fun Conversation(
 
             // Someone who asked gets an answer first; writing comes after.
             if (peer.isRequest) {
-                RequestBar(peer.shownName, onAccept, onBlock)
+                RequestBar(peer.shownName, namesake, onAccept, onBlock)
             } else {
                 // What they are writing right now and show without sending: under the last message.
                 if (liveText != null) LiveBubble(liveText)
@@ -544,6 +556,12 @@ private fun Conversation(
                     answered = answering?.let { asked -> messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing } },
                     peerName = peer.shownName,
                     onCancelAnswer = { onAnswer(null) },
+                    editing = editing,
+                    onEdit = { text ->
+                        editingId = null
+                        if (editing != null && !onEdit(editing, text)) Toast.makeText(context, R.string.edit_late, Toast.LENGTH_SHORT).show()
+                    },
+                    onCancelEdit = { editingId = null },
                 )
             }
         }
@@ -556,7 +574,6 @@ private fun Conversation(
  */
 @Composable
 private fun CaptureLine(message: ChatMessage, capture: Capture, peerName: String) {
-    val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val what = if (message.outgoing) {
         stringResource(
             when (capture) {
@@ -577,15 +594,47 @@ private fun CaptureLine(message: ChatMessage, capture: Capture, peerName: String
             peerName,
         )
     }
-    Text(
-        stringResource(R.string.capture_line, what, timeFormat.format(Date(message.timestamp))),
+    Line(what, message)
+}
+
+/**
+ * A line in the middle of the conversation saying that how long messages stay was changed, to
+ * what, and by whom. Like any line, it goes when messages written then do.
+ */
+@Composable
+private fun TimerLine(message: ChatMessage, peerName: String) {
+    val timer = message.timer
+    Line(
+        when {
+            timer == null && message.outgoing -> stringResource(R.string.timer_note_off_own)
+            timer == null -> stringResource(R.string.timer_note_off, peerName)
+            message.outgoing -> stringResource(R.string.timer_note_own, timerSummary(timer))
+            else -> stringResource(R.string.timer_note, peerName, timerSummary(timer))
+        },
+        message,
+    )
+}
+
+/** What a line says and when, with the mark of what goes in time if it does. */
+@Composable
+private fun Line(what: String, message: ChatMessage) {
+    val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 6.dp),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-    )
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.capture_line, what, timeFormat.format(Date(message.timestamp))),
+            Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (message.timer != null) TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(12.dp))
+    }
 }
 
 /** How much of an attachment has left or arrived, out of a hundred. */
@@ -594,7 +643,7 @@ private fun percent(transfer: Transfer): Int = (transfer.done * 100 / transfer.s
 /** What stands in place of the message field for someone who is not a contact yet. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) {
+private fun RequestBar(name: String, namesake: String?, onAccept: () -> Unit, onBlock: () -> Unit) {
     var confirmingBlock by rememberSaveable { mutableStateOf(false) }
     if (confirmingBlock) BlockDialog(name, onBlock, onDismiss = { confirmingBlock = false })
     Column(
@@ -608,6 +657,15 @@ private fun RequestBar(name: String, onAccept: () -> Unit, onBlock: () -> Unit) 
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // Anyone can take any name: the key is what tells two people apart, and this one is new.
+        if (namesake != null) {
+            Text(
+                stringResource(R.string.request_namesake, namesake),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
                 onClick = { confirmingBlock = true },
@@ -720,6 +778,7 @@ private fun Bubble(
     onReveal: (() -> Unit)?,
     onReply: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    onEdit: (() -> Unit)?,
     onReact: ((emoji: String?) -> Unit)?,
 ) {
     val attachment = message.attachment
@@ -745,7 +804,12 @@ private fun Bubble(
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
             title = { Text(stringResource(R.string.message_delete_title)) },
-            text = { Text(stringResource(R.string.message_delete_body, peerName)) },
+            text = {
+                Text(
+                    if (message.outgoing) stringResource(R.string.message_delete_body, peerName)
+                    else stringResource(R.string.message_delete_body_theirs)
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -810,6 +874,9 @@ private fun Bubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (message.edited || message.unedited != null) {
+                Text(stringResource(R.string.message_edited), style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+            }
             if (showTime) Text(time, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
             if (locked) {
                 Icon(
@@ -947,6 +1014,16 @@ private fun Bubble(
                         onClick = {
                             menuOpen = false
                             onReply()
+                        },
+                    )
+                }
+                // Only for a moment after it was written: looked at when the menu opens.
+                if (onEdit != null && message.canEditAt(System.currentTimeMillis())) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_edit)) },
+                        onClick = {
+                            menuOpen = false
+                            onEdit()
                         },
                     )
                 }
@@ -1327,6 +1404,9 @@ private fun MessageInput(
     answered: ChatMessage?,
     peerName: String,
     onCancelAnswer: () -> Unit,
+    editing: ChatMessage?,
+    onEdit: (String) -> Unit,
+    onCancelEdit: () -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -1437,6 +1517,10 @@ private fun MessageInput(
     LifecycleEventEffect(Lifecycle.Event.ON_START) { returns++ }
     // Writing with the keyboard touches nothing of the app: said here, for the lock.
     LaunchedEffect(draft.text) { used() }
+    // The message being changed is in the field as it was written, ready to be written over.
+    LaunchedEffect(editing?.id) {
+        if (editing != null) draft = TextFieldValue(editing.text, TextRange(editing.text.length))
+    }
     fun stopLive() {
         live = false
         draft = TextFieldValue()
@@ -1466,7 +1550,18 @@ private fun MessageInput(
             onClose = onCancelAnswer,
         )
     }
-    if (onceChoice != ONCE_OFF) OnceBar(onCancel = { onceChoice = ONCE_OFF })
+    if (editing != null) {
+        ComposeNote(
+            title = stringResource(R.string.edit_title),
+            text = excerpt(editing),
+            closeLabel = stringResource(R.string.edit_cancel),
+            onClose = {
+                onCancelEdit()
+                draft = TextFieldValue()
+            },
+        )
+    }
+    if (onceChoice != ONCE_OFF && editing == null) OnceBar(onCancel = { onceChoice = ONCE_OFF })
     if (attachOpen) {
         ModalBottomSheet(onDismissRequest = { attachOpen = false }) {
             Row(
@@ -1639,7 +1734,7 @@ private fun MessageInput(
         if (draft.text.isNotBlank() && !live) {
             // Touched, it sends. Held down, it makes what is written a message looked at once,
             // or an ordinary one again: the arrow changes colour, and the choice shows above.
-            val armed = onceChoice != ONCE_OFF
+            val armed = onceChoice != ONCE_OFF && editing == null
             Box(
                 Modifier
                     .size(44.dp)
@@ -1649,11 +1744,14 @@ private fun MessageInput(
                         role = Role.Button,
                         onLongClickLabel = stringResource(if (armed) R.string.once_cancel else R.string.once_chip),
                         onLongClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onceChoice = if (armed) ONCE_OFF else ONCE_UNTIL_CLOSED
+                            // What is already there is not made one to be looked at once.
+                            if (editing == null) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onceChoice = if (armed) ONCE_OFF else ONCE_UNTIL_CLOSED
+                            }
                         },
                         onClick = {
-                            onSend(draft.text, onceOf(onceChoice))
+                            if (editing != null) onEdit(draft.text) else onSend(draft.text, onceOf(onceChoice))
                             draft = TextFieldValue()
                             onceChoice = ONCE_OFF
                         },

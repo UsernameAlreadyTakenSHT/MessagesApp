@@ -72,6 +72,10 @@
         <item quantity="one">%d week</item>
         <item quantity="other">%d weeks</item>
     </plurals>
+    <plurals name="duration_months">
+        <item quantity="one">%d month</item>
+        <item quantity="other">%d months</item>
+    </plurals>
     <plurals name="duration_years">
         <item quantity="one">%d year</item>
         <item quantity="other">%d years</item>
@@ -82,12 +86,12 @@
     <string name="keep_own">A rule for this conversation</string>
     <string name="keep_summary_all">everything</string>
     <string name="keep_summary_age">nothing older than %1$s</string>
-    <string name="keep_summary_count">the last %1$d messages</string>
+    <string name="keep_summary_count">the last %1$,d messages</string>
     <string name="keep_help_usual">It keeps what the options say: %1$s.</string>
     <string name="keep_help_own">It keeps what is chosen below, whatever the options say.</string>
     <string name="history_forever">Forever</string>
     <string name="history_all">No limit</string>
-    <string name="history_last">%1$d messages</string>
+    <string name="history_last">%1$,d messages</string>
     <string name="history_confirm_title">Delete messages now?</string>
     <string name="history_confirm_age">Messages older than %1$s are deleted from this device, now and as others reach that age.</string>
     <string name="history_confirm_count">Only the last %1$d messages of a conversation are kept on this device.</string>
@@ -199,6 +203,19 @@
     <string name="message_delete">Delete</string>
     <string name="message_delete_title">Delete this message?</string>
     <string name="message_delete_body">It is deleted for you and for %1$s, on their device too. If they are out of reach, that happens the next time you are connected.</string>
+    <string name="message_delete_body_theirs">It is deleted from this phone only.</string>
+    <string name="message_edit">Edit</string>
+    <string name="message_edited">Edited</string>
+    <string name="edit_title">Editing</string>
+    <string name="edit_cancel">Cancel the edit</string>
+    <string name="edit_late">Too late to edit this message</string>
+    <string name="timer_note_own">You set disappearing messages: %1$s</string>
+    <string name="timer_note">%1$s set disappearing messages: %2$s</string>
+    <string name="timer_note_off_own">You turned off disappearing messages</string>
+    <string name="timer_note_off">%1$s turned off disappearing messages</string>
+    <string name="request_namesake">Same name as your contact %1$s, but another key: not the same person.</string>
+    <string name="cover_title">Cover traffic</string>
+    <string name="cover_help">Fake messages hide when you write; uses more battery.</string>
 
     <string name="back">Back</string>
     <string name="message_hint">Message</string>
@@ -348,7 +365,7 @@
     <string name="veil_hidden">Hidden message: tap to show</string>
     <string name="chat_clear">Clear chat</string>
     <string name="chat_clear_title">Clear this chat?</string>
-    <string name="chat_clear_body">Every message is deleted here and on %1$s\'s device.</string>
+    <string name="chat_clear_body">Every message is deleted here, and yours on %1$s\'s device too.</string>
     <string name="chat_clear_confirm">Clear</string>
     <string name="auto_lock_title">Auto-lock</string>
     <string name="auto_lock_leaving">On leaving the app</string>

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import androidx.core.content.edit
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
 import android.app.ActivityManager
 import android.os.Process
@@ -257,6 +258,17 @@ class MessagesApplication : Application() {
         return true
     }
 
+    private val _cover by lazy { MutableStateFlow(prefs.getBoolean(KEY_COVER, false)) }
+
+    /** Whether nothing is sent to contacts now and then to hide when something is, see [P2pNode.cover]. */
+    val cover: StateFlow<Boolean> get() = _cover.asStateFlow()
+
+    fun setCover(on: Boolean) {
+        prefs.edit { putBoolean(KEY_COVER, on) }
+        _cover.value = on
+        node.cover = on
+    }
+
     /** Asks Tor for new routes; [onDone] is told whether it took them. */
     fun newTorIdentity(onDone: (Boolean) -> Unit) {
         scope.launch { onDone(tor.newIdentity()) }
@@ -366,6 +378,7 @@ class MessagesApplication : Application() {
         P2pNode(signer, profileName.value, scope).also { node ->
             node.onEvent = ::note
             node.acceptsRequests = prefs.getBoolean(KEY_INVITATIONS, true)
+            node.cover = prefs.getBoolean(KEY_COVER, false)
             restoreContacts(node)
             // After the contacts are back: it is for those who come from now on.
             node.defaultTimer = _defaultTimer.value
@@ -466,7 +479,7 @@ class MessagesApplication : Application() {
         }
     }
 
-    private val _eraseUnopenedMs by lazy { MutableStateFlow(appPrefs.getLong(KEY_ERASE_UNOPENED, 0L)) }
+    private val _eraseUnopenedMs by lazy { MutableStateFlow(appPrefs.getLong(KEY_ERASE_UNOPENED, Unopened.DEFAULT_MS)) }
 
     /** How long the app may go unopened before all it holds is erased, see [Unopened]; 0 for never. */
     val eraseUnopenedMs: StateFlow<Long> get() = _eraseUnopenedMs.asStateFlow()
@@ -571,7 +584,8 @@ class MessagesApplication : Application() {
     /** The peers who wrote something the user has not seen yet. */
     val unread: StateFlow<Set<String>> by lazy {
         node.messages
-            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen } }.keys }
+            // A line that says how long messages stay now is not something to come and read.
+            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen && !it.timerNote } }.keys }
             .stateIn(scope, SharingStarted.Eagerly, emptySet())
     }
 
@@ -1117,6 +1131,7 @@ class MessagesApplication : Application() {
         const val KEY_START_AT_BOOT = "start_at_boot"
         const val KEY_SCREEN_SECURITY = "screen_security"
         const val KEY_VEIL = "veil"
+        const val KEY_COVER = "cover_traffic"
         const val KEY_BRIDGES = "bridges"
         const val KEY_BRIDGE_LINES = "bridge_lines"
         const val KEY_BRIDGES_TRYING = "bridges_trying"

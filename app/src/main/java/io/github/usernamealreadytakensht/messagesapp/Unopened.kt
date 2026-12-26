@@ -8,7 +8,10 @@ object Unopened {
     private const val DAY = 86_400_000L
 
     /** The times offered; 0 is never. */
-    val CHOICES = listOf(0L, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY)
+    val CHOICES = listOf(0L, 7 * DAY, 14 * DAY, 30 * DAY, 90 * DAY, 180 * DAY, 365 * DAY, 2 * 365 * DAY)
+
+    /** What applies until the user chooses: long enough that only a phone given up on gets there. */
+    const val DEFAULT_MS = 2 * 365 * DAY
 
     /**
      * Whether the time is up at [now] for an app last opened at [openedAt] and allowed

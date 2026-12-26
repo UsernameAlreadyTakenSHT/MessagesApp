@@ -916,7 +916,7 @@ class P2pNodeTest {
     }
 
     private suspend fun P2pNode.awaitTexts(peerId: String, texts: List<String>) = withTimeout(5_000) {
-        messages.first { all -> all[peerId].orEmpty().map { it.text } == texts }
+        messages.first { all -> all[peerId].orEmpty().filterNot { it.timerNote }.map { it.text } == texts }
     }
 
     private suspend fun P2pNode.awaitNoDeletion() = withTimeout(5_000) { deletions.first { it.isEmpty() } }
@@ -964,18 +964,20 @@ class P2pNodeTest {
     }
 
     @Test
-    fun `a conversation that is cleared is empty on both sides, whoever wrote what`(): Unit = runBlocking {
+    fun `a conversation that is cleared goes from here, and what was written here from there too`(): Unit = runBlocking {
         conversation()
         bob.sendText(alice.id, "quatre")
         alice.awaitTexts(bob.id, listOf("un", "deux", "trois", "quatre"))
         alice.clearConversation(bob.id)
 
         assertTrue(alice.messages.value[bob.id].orEmpty().isEmpty())
-        bob.awaitTexts(alice.id, emptyList())
+        // What Bob wrote is his: it stays with him.
+        bob.awaitTexts(alice.id, listOf("deux", "quatre"))
         alice.awaitNoDeletion()
         // What is written next is where it starts again.
         alice.sendText(bob.id, "cinq")
-        bob.awaitTexts(alice.id, listOf("cinq"))
+        bob.awaitTexts(alice.id, listOf("deux", "quatre", "cinq"))
+        alice.awaitTexts(bob.id, listOf("cinq"))
     }
 
     @Test
@@ -990,18 +992,170 @@ class P2pNodeTest {
     }
 
     @Test
-    fun `a message deleted by whoever received it disappears on both sides too`(): Unit = runBlocking {
+    fun `a message deleted by whoever received it goes from their device alone`(): Unit = runBlocking {
         conversation()
         val message = bob.messages.value[alice.id]!!.first { it.text == "trois" }
         assertFalse(message.outgoing)
         bob.deleteMessage(alice.id, message.id, message.outgoing)
 
-        alice.awaitTexts(bob.id, listOf("un", "deux"))
         assertEquals(listOf("un", "deux"), bob.messages.value[alice.id]!!.map { it.text })
-        bob.awaitNoDeletion()
-        // Deleting what is no longer there does nothing, and leaves nothing waiting.
-        bob.deleteMessage(alice.id, message.id, message.outgoing)
+        // Its writer is told nothing, and keeps it.
         assertTrue(bob.deletions.value.isEmpty())
+        bob.sendText(alice.id, "quatre")
+        alice.awaitTexts(bob.id, listOf("un", "deux", "trois", "quatre"))
+    }
+
+    @Test
+    fun `a peer that asks for a message written here to be deleted is not obeyed`(): Unit = runBlocking {
+        conversation()
+        // What a version from before did, or an app that is not this one does: Bob asks
+        // Alice to delete "un", which she wrote.
+        val message = bob.messages.value[alice.id]!!.first { it.text == "un" }
+        bob.restoreDeletions(mapOf(alice.id to listOf(Deletion(message.id, outgoing = false))))
+        bob.sendText(alice.id, "quatre")
+
+        // Answered, so that it is not asked for ever; and not done.
+        bob.awaitNoDeletion()
+        alice.awaitTexts(bob.id, listOf("un", "deux", "trois", "quatre"))
+    }
+
+    @Test
+    fun `a message changed within the minute reads the new way on both sides`(): Unit = runBlocking {
+        conversation()
+        val message = alice.messages.value[bob.id]!!.first { it.text == "trois" }
+        assertTrue(alice.edit(bob.id, message.id, "trois !"))
+
+        val there = bob.awaitMessage(alice.id) { it.text == "trois !" }
+        assertTrue(there.edited)
+        assertEquals(message.id, there.id)
+        val here = alice.awaitMessage(bob.id) { it.text == "trois !" && it.unedited == null }
+        assertTrue(here.edited)
+        assertEquals(3, bob.messages.value[alice.id]!!.size)
+
+        // Only one's own words: not what the other wrote, and nothing blank.
+        val theirs = alice.messages.value[bob.id]!!.first { it.text == "deux" }
+        assertFalse(alice.edit(bob.id, theirs.id, "autre chose"))
+        assertFalse(alice.edit(bob.id, message.id, "  "))
+        assertEquals(listOf("un", "deux", "trois !"), alice.texts(bob.id))
+    }
+
+    @Test
+    fun `past the minute a message stays as written, and a change that arrives too late is put back`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            carol.sendText(dave.id, "tot")
+            dave.awaitMessage(carol.id) { it.text == "tot" }
+            val early = carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
+            ahead = ChatMessage.EDIT_WINDOW_MS + 1_000
+            assertFalse(carol.edit(dave.id, early.id, "trop tard"))
+
+            // Changed in time, but Dave is away, and stays away for too long.
+            carol.sendText(dave.id, "avant")
+            dave.awaitMessage(carol.id) { it.text == "avant" }
+            val late = carol.awaitMessage(dave.id) { it.text == "avant" && it.status == ChatMessage.Status.DELIVERED }
+            dave.stop()
+            carol.awaitState(dave.id, LinkState.DISCONNECTED)
+            carol.onPeerLost(dave.id, Transport.LAN)
+            assertTrue(carol.edit(dave.id, late.id, "apres"))
+            assertEquals("avant", carol.messages.value[dave.id]!!.first { it.id == late.id }.unedited)
+            ahead += 10 * 60_000
+
+            carol.connect(routeTo(dave))
+            val back = carol.awaitMessage(dave.id) { it.id == late.id && it.unedited == null }
+            assertEquals("avant", back.text)
+            assertFalse(back.edited)
+            assertEquals(listOf("tot", "avant"), dave.texts(carol.id))
+            assertFalse(dave.messages.value[carol.id]!!.any { it.edited })
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `a change of timer is written in the conversation on both sides, and goes like a message of then`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            val timer = MessageTimer(sentMs = 60_000)
+            carol.setTimer(dave.id, timer)
+            val hers = carol.messages.value[dave.id]!!.single()
+            assertTrue(hers.timerNote && hers.outgoing && hers.isLine)
+            assertEquals(timer, hers.timer)
+            val his = dave.awaitMessage(carol.id) { it.timerNote }
+            assertFalse(his.outgoing)
+            assertEquals(timer, his.timer)
+            // A line is not something written: nothing is put on it, and nothing answers it.
+            dave.react(carol.id, his.id, outgoing = false, "\uD83D\uDC4D")
+            assertNull(dave.messages.value[carol.id]!!.single().reaction)
+
+            ahead = 61_000
+            carol.expire()
+            dave.expire()
+            assertTrue(carol.messages.value[dave.id].orEmpty().isEmpty())
+            assertTrue(dave.messages.value[carol.id].orEmpty().isEmpty())
+            assertTrue(dave.deletions.value.isEmpty())
+
+            // Turned off, it is said too, and that stays.
+            dave.setTimer(carol.id, null)
+            val off = carol.awaitMessage(dave.id) { it.timerNote }
+            assertNull(off.timer)
+            assertNull(off.expiresAt)
+            // Deleted by whoever reads it, it goes from there alone and nobody is told.
+            carol.deleteMessage(dave.id, off.id, off.outgoing)
+            val own = dave.messages.value[carol.id]!!.single { it.timerNote }
+            dave.deleteMessage(carol.id, own.id, own.outgoing)
+            assertTrue(dave.deletions.value.isEmpty())
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `what says that a screen was captured goes like a message, once seen`(): Unit = runBlocking {
+        val carol = timed("Carol")
+        val dave = timed("Dave")
+        try {
+            befriend(carol, dave)
+            carol.setTimer(dave.id, MessageTimer(seenMs = 60_000))
+            dave.awaitTimer(carol.id, MessageTimer(seenMs = 60_000))
+            carol.postCapture(dave.id, Capture.SCREENSHOT_BLOCKED)
+            val told = dave.awaitMessage(carol.id) { it.capture != null }
+            assertEquals(MessageTimer(seenMs = 60_000), told.timer)
+            carol.awaitMessage(dave.id) { it.capture != null && it.status == ChatMessage.Status.DELIVERED }
+
+            dave.markSeen(carol.id)
+            ahead = 61_000
+            dave.expire()
+            carol.expire()
+            assertTrue(dave.messages.value[carol.id].orEmpty().isEmpty())
+            // Told by the one who saw it, like any message written to go then.
+            withTimeout(5_000) { carol.messages.first { it[dave.id].orEmpty().isEmpty() } }
+            dave.awaitNoDeletion()
+        } finally {
+            stopTimed()
+        }
+    }
+
+    @Test
+    fun `with cover traffic on, nothing travels now and then, to contacts alone`(): Unit = runBlocking {
+        conversation()
+        assertEquals(0, bob.coverSeen)
+        alice.coverPauseMs = 10L..30L
+        alice.cover = true
+        withTimeout(5_000) { while (bob.coverSeen < 3) delay(20) }
+        // Bob's is off: he answers each, and sends none of his own.
+        assertEquals(0, alice.coverSeen)
+        alice.cover = false
+        delay(200)
+        val seen = bob.coverSeen
+        delay(300)
+        assertEquals(seen, bob.coverSeen)
+        // Messages go on as before.
+        alice.sendText(bob.id, "quatre")
+        bob.awaitTexts(alice.id, listOf("un", "deux", "trois", "quatre"))
     }
 
     @Test
@@ -1021,18 +1175,18 @@ class P2pNodeTest {
         bob.stop()
         alice.awaitState(bob.id, LinkState.DISCONNECTED)
         alice.onPeerLost(bob.id, Transport.LAN)
-        val message = alice.messages.value[bob.id]!!.first { it.text == "deux" }
+        val message = alice.messages.value[bob.id]!!.first { it.text == "un" }
         alice.deleteMessage(bob.id, message.id, message.outgoing)
 
-        assertEquals(listOf("un", "trois"), alice.messages.value[bob.id]!!.map { it.text })
-        assertEquals(listOf(Deletion(message.id, false)), alice.deletions.value[bob.id])
+        assertEquals(listOf("deux", "trois"), alice.messages.value[bob.id]!!.map { it.text })
+        assertEquals(listOf(Deletion(message.id, true)), alice.deletions.value[bob.id])
         assertEquals(3, bob.messages.value[alice.id]!!.size)
 
         // What a restart would bring back: the deletion still waits.
         val waiting = alice.deletions.value
         alice.restoreDeletions(waiting)
         alice.connect(routeTo(bob))
-        bob.awaitTexts(alice.id, listOf("un", "trois"))
+        bob.awaitTexts(alice.id, listOf("deux", "trois"))
         alice.awaitNoDeletion()
     }
 
@@ -1134,7 +1288,8 @@ class P2pNodeTest {
         peers.first { it[peerId] != null && it[peerId]?.timer == timer && (timer == null || it[peerId]!!.timerSetAt > 0) }
     }
 
-    private fun P2pNode.texts(peerId: String) = messages.value[peerId].orEmpty().map { it.text }
+    /** What was written, without the lines that say a timer was changed. */
+    private fun P2pNode.texts(peerId: String) = messages.value[peerId].orEmpty().filterNot { it.timerNote }.map { it.text }
 
     @Test
     fun `a message with a time on it goes from both sides once that time has passed`(): Unit = runBlocking {
@@ -1193,7 +1348,7 @@ class P2pNodeTest {
             assertEquals(listOf("secret"), dave.texts(carol.id))
 
             dave.markSeen(carol.id)
-            assertTrue(dave.messages.value[carol.id]!!.single().seen)
+            assertTrue(dave.messages.value[carol.id]!!.single { !it.timerNote }.seen)
             ahead += 50_000
             dave.expire()
             assertEquals(listOf("secret"), dave.texts(carol.id))
@@ -1224,7 +1379,7 @@ class P2pNodeTest {
             assertTrue(seen.expiresAt != null)
             carol.awaitMessage(dave.id) { it.status == ChatMessage.Status.DELIVERED }
             dave.markSeen(carol.id)
-            assertTrue(dave.messages.value[carol.id]!!.single().expiresAt!! < seen.expiresAt!!)
+            assertTrue(dave.messages.value[carol.id]!!.single { !it.timerNote }.expiresAt!! < seen.expiresAt!!)
             ahead += 70_000
             dave.expire()
             assertEquals(emptyList<String>(), dave.texts(carol.id))
@@ -1251,7 +1406,7 @@ class P2pNodeTest {
             val late = dave.awaitMessage(carol.id) { it.text == "late" }
             ahead += 3_570_000
             dave.markSeen(carol.id)
-            assertEquals(late.expiresAt, dave.messages.value[carol.id]!!.single().expiresAt)
+            assertEquals(late.expiresAt, dave.messages.value[carol.id]!!.single { !it.timerNote }.expiresAt)
         } finally {
             stopTimed()
         }

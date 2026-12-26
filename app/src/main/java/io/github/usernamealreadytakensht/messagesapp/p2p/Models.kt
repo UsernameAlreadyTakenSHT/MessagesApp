@@ -76,7 +76,7 @@ data class PeerInfo(
 data class MessageTimer(val sentMs: Long? = null, val seenMs: Long? = null) {
     companion object {
         const val MIN_MS = 1_000L
-        const val MAX_MS = 366L * 24 * 3_600_000
+        const val MAX_MS = 5 * 366L * 24 * 3_600_000
 
         /**
          * A timer within what is accepted from anyone. A time that is null, zero or less is a
@@ -192,7 +192,30 @@ data class ChatMessage(
     val peerReaction: String? = null,
     /** Whether the peer still has to be told what [reaction] became. */
     val reactionOwed: Boolean = false,
+    /**
+     * Set on what stands in a conversation in place of words to say that how long messages
+     * stay was changed, by whoever [outgoing] says: [timer] is what it was changed to. Each
+     * device writes its own, and none travels.
+     */
+    val timerNote: Boolean = false,
+    /** Whether its writer changed what it says after sending it, and the other side has it so. */
+    val edited: Boolean = false,
+    /**
+     * What it said before its writer changed it here, for as long as the peer has not said it
+     * took the change: what it goes back to saying if the peer refuses. Null when nothing waits.
+     */
+    val unedited: String? = null,
 ) {
+    /** Whether it is a line that says something happened, and not something someone wrote. */
+    val isLine: Boolean get() = capture != null || timerNote
+
+    /**
+     * Whether its writer can still change what it says at [now]: words alone, written here
+     * less than [EDIT_WINDOW_MS] ago. What is looked at once is not theirs to touch any more.
+     */
+    fun canEditAt(now: Long): Boolean =
+        outgoing && !isLine && attachment == null && once == null && text.isNotEmpty() && now - timestamp < EDIT_WINDOW_MS
+
     /** Written here and not confirmed by the peer: still on its way, as far as this device knows. */
     val isOnItsWay: Boolean get() = outgoing && status != Status.DELIVERED
 
@@ -200,7 +223,7 @@ data class ChatMessage(
      * Whether it is of those that can stay hidden until touched: what the peer wrote, other
      * than what is looked at once, which hides by itself, and what only says a screen was captured.
      */
-    val hides: Boolean get() = !outgoing && once == null && capture == null
+    val hides: Boolean get() = !outgoing && once == null && !isLine
 
     /**
      * Whether what a message to be looked at once says has no reason to be here any more: its
@@ -228,5 +251,31 @@ data class ChatMessage(
 
         /** A message from the peer. */
         RECEIVED,
+    }
+
+    companion object {
+        /** For this long after writing a message, its writer can change what it says. */
+        const val EDIT_WINDOW_MS = 60_000L
+
+        /** How much later than that a change is still taken from the peer: the way takes time. */
+        const val EDIT_LATE_MS = 60_000L
+    }
+}
+
+/** Names as people read them: what tells whether two of them pass for one another. */
+object Names {
+    /** A name without what the eye skips: case, spaces, and the ways one letter can be written. */
+    private fun fold(name: String) =
+        java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC).filterNot { it.isWhitespace() }.lowercase()
+
+    fun alike(one: String, other: String): Boolean = fold(one).let { it.isNotEmpty() && it == fold(other) }
+
+    /**
+     * The contact [peer] could be taken for, if any: someone else, with another key, who goes by
+     * the same name, be it the one they gave themselves or the one the user calls them.
+     */
+    fun namesake(peers: Collection<PeerInfo>, peer: PeerInfo): PeerInfo? = peers.firstOrNull { known ->
+        known.isContact && known.id != peer.id &&
+            (alike(known.name, peer.name) || known.nickname?.let { alike(it, peer.name) } == true)
     }
 }

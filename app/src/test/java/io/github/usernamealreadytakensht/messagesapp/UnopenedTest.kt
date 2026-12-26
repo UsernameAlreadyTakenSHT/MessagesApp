@@ -26,5 +26,8 @@ class UnopenedTest {
     fun `never is among the choices, and comes first`() {
         assertTrue(Unopened.CHOICES.first() == 0L)
         assertTrue(Unopened.CHOICES.drop(1).all { it >= 7 * day })
+        // What applies before anyone chose is one of them: two years.
+        assertTrue(Unopened.DEFAULT_MS in Unopened.CHOICES)
+        assertTrue(Unopened.DEFAULT_MS == 730 * day)
     }
 }

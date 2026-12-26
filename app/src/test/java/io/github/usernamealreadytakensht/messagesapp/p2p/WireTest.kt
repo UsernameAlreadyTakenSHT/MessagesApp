@@ -41,12 +41,19 @@ class WireTest {
             Frame.Live("typing th"),
             Frame.Live(""),
             Frame.LiveShown,
+            Frame.Edit("a", "hello again"),
+            Frame.Edited("a", "hello again", true),
+            Frame.Edited("a", "hello again", false),
+            Frame.Pad(answer = true, fill = 700),
+            Frame.Pad(answer = false),
         )
         for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
         // A name is only a name: no path in it, and nothing that makes its ending read as another.
         val named = Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"file","size":3,"hash":"h","name":"../../x\u202Efdp.exe"}""".toByteArray())
         assertEquals("_.._xfdp.exe", (named as Frame.Media).name)
         assertFalse(named.imported)
+        // Nothing is only so much of it, whatever is asked.
+        assertEquals(Frame.Pad(true, Wire.MAX_FILL), Wire.decode(Wire.encode(Frame.Pad(true, 1_000_000))))
         // Words do not pass for an emoji: they count as none.
         assertEquals(Frame.React("a", true, null), Wire.decode("""{"t":"react","id":"a","mine":true,"emoji":"hello"}""".toByteArray()))
         // Under a name of its own, so that a version from before leaves it alone.

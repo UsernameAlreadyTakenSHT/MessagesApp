@@ -81,6 +81,22 @@ sealed interface Frame {
     data class Reacted(val msgId: String, val mine: Boolean, val emoji: String?) : Frame
 
     /**
+     * The sender changed what its message [msgId] says to [text]. Taken only shortly after the
+     * message was written, see [ChatMessage.EDIT_WINDOW_MS].
+     */
+    data class Edit(val msgId: String, val text: String) : Frame
+
+    /** In answer to an [Edit] with the same fields: whether the message now says so, or [done] is false. */
+    data class Edited(val msgId: String, val text: String, val done: Boolean) : Frame
+
+    /**
+     * Nothing: sent so that someone watching the network cannot tell when something is said,
+     * see [P2pNode.cover]. [answer] asks for one back, as a message gets a word that it arrived;
+     * [fill] is how much of nothing it carries.
+     */
+    data class Pad(val answer: Boolean, val fill: Int = 0) : Frame
+
+    /**
      * Where the sender can be dialed through Tor: [onion] is for its contacts only, [invite]
      * is the address of its link and QR code, there for whoever it gave them to.
      */
@@ -169,6 +185,9 @@ object Wire {
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.React -> json.put("t", "react").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Reacted -> json.put("t", "reacted").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
+            is Frame.Edit -> json.put("t", "edit").put("id", frame.msgId).put("text", frame.text)
+            is Frame.Edited -> json.put("t", "edited").put("id", frame.msgId).put("text", frame.text).put("ok", frame.done)
+            is Frame.Pad -> json.put("t", "pad").put("re", frame.answer).put("x", "x".repeat(frame.fill.coerceIn(0, MAX_FILL)))
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             is Frame.Live -> json.put("t", "live").put("text", frame.text)
             Frame.LiveShown -> json.put("t", "live_shown")
@@ -219,6 +238,9 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
+                "edit" -> Frame.Edit(json.getString("id"), json.getString("text"))
+                "edited" -> Frame.Edited(json.getString("id"), json.getString("text"), json.optBoolean("ok"))
+                "pad" -> Frame.Pad(json.optBoolean("re"), json.optString("x").length)
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "live" -> Frame.Live(json.optString("text").take(LiveText.MAX_LENGTH))
                 "live_shown" -> Frame.LiveShown
@@ -260,6 +282,9 @@ object Wire {
     /** The message a frame says it answers; null when it says none. */
     private fun reply(json: JSONObject): Reply? =
         json.optString("re").take(MAX_ID_LENGTH).ifEmpty { null }?.let { Reply(it, json.optBoolean("re_mine")) }
+
+    /** The most nothing a [Frame.Pad] carries: about what a few lines of words take. */
+    const val MAX_FILL = 1_500
 
     /** More than the id of a message takes. */
     private const val MAX_ID_LENGTH = 64

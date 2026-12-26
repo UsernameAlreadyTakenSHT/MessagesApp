@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Names
 import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 import io.github.usernamealreadytakensht.messagesapp.ui.LocalUsed
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
                         onOpenOnce = viewModel::openOnce,
                         onSpendOnce = viewModel::spendOnce,
                         onDelete = viewModel::deleteMessage,
+                        onEdit = viewModel::editMessage,
+                        namesake = Names.namesake(peers, openPeer)?.takeIf { openPeer.isRequest }?.shownName,
                         onReact = viewModel::react,
                         onSetVerified = { viewModel.setVerified(openPeer.id, it) },
                         onRemove = { viewModel.removeContact(openPeer.id) },
@@ -207,6 +210,8 @@ class MainActivity : ComponentActivity() {
                         onBridges = viewModel::setBridges,
                         torReady = viewModel.tor.collectAsState().value == TorTransport.Status.ON,
                         onNewTorIdentity = viewModel::newTorIdentity,
+                        cover = viewModel.cover.collectAsState().value,
+                        onCover = viewModel::setCover,
                         screenSecurity = screenSecurity,
                         onScreenSecurity = viewModel::setScreenSecurity,
                         invitations = viewModel.invitations.collectAsState().value,

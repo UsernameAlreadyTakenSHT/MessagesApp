@@ -30,13 +30,18 @@ private const val HOUR = 60 * MINUTE
 private const val DAY = 24 * HOUR
 
 /** The times offered for a message to stay, see [MessageTimer]. */
-private val TIMER_CHOICES = listOf(30_000L, 5 * MINUTE, HOUR, 8 * HOUR, DAY, 7 * DAY, 28 * DAY)
+private val TIMER_CHOICES = listOf(
+    30_000L, 5 * MINUTE, HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 3 * DAY, 7 * DAY, 14 * DAY,
+    30 * DAY, 60 * DAY, 90 * DAY, 180 * DAY, 365 * DAY, 2 * 365 * DAY, 3 * 365 * DAY, 5 * 365 * DAY,
+)
 
-/** The ages offered past which a message is no longer kept on this device. */
-internal val KEEP_AGES = listOf(DAY, 7 * DAY, 30 * DAY, 90 * DAY, 365 * DAY)
+/** The ages offered past which a message is no longer kept on this device: the same times. */
+internal val KEEP_AGES = TIMER_CHOICES
 
 /** How many messages a conversation can be told to keep. */
-internal val KEEP_COUNTS = listOf(100, 500, 1000, 5000)
+internal val KEEP_COUNTS = listOf(
+    5, 10, 50, 100, 500, 1_000, 5_000, 10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000,
+)
 
 /** A length of time in words, in the largest unit that says it exactly: "5 minutes", "1 week". */
 @Composable
@@ -44,6 +49,8 @@ internal fun durationLabel(ms: Long): String {
     val seconds = ms / 1000
     val units = listOf(
         365 * 86_400L to R.plurals.duration_years,
+        // A month is thirty days here, wherever it is counted.
+        30 * 86_400L to R.plurals.duration_months,
         7 * 86_400L to R.plurals.duration_weeks,
         86_400L to R.plurals.duration_days,
         3_600L to R.plurals.duration_hours,
