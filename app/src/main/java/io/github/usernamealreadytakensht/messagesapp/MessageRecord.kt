@@ -35,6 +35,7 @@ internal object MessageRecord {
         message.peerReaction?.let { json.put("k", it) }
         if (message.reactionOwed) json.put("b", true)
         if (message.timerNote) json.put("tn", true)
+        if (message.deleted) json.put("dl", true)
         if (message.edited) json.put("ed", true)
         message.unedited?.let { json.put("ue", it) }
         message.attachment?.let {
@@ -72,6 +73,7 @@ internal object MessageRecord {
             peerReaction = Reaction.clean(json.optString("k")),
             reactionOwed = json.optBoolean("b"),
             timerNote = json.optBoolean("tn"),
+            deleted = json.optBoolean("dl"),
             edited = json.optBoolean("ed"),
             unedited = if (json.has("ue")) json.getString("ue") else null,
             attachment = json.optJSONObject("m")?.let {

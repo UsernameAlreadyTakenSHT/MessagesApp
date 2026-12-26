@@ -64,9 +64,10 @@ sealed interface Frame {
 
     /**
      * The message [msgId] is to be deleted on both sides. [mine] tells which of the two
-     * directions it belongs to: true if whoever sends this frame wrote the message.
+     * directions it belongs to: true if whoever sends this frame wrote the message. With
+     * [quiet], nothing is to be left in its place to say that there was one.
      */
-    data class Delete(val msgId: String, val mine: Boolean) : Frame
+    data class Delete(val msgId: String, val mine: Boolean, val quiet: Boolean = false) : Frame
 
     /** The peer did what a [Delete] with the same fields asked, or had nothing to delete. */
     data class Deleted(val msgId: String, val mine: Boolean) : Frame
@@ -181,7 +182,7 @@ object Wire {
             }
 
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
-            is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine)
+            is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine).apply { if (frame.quiet) put("q", true) }
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
             is Frame.React -> json.put("t", "react").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Reacted -> json.put("t", "reacted").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
@@ -233,7 +234,7 @@ object Wire {
                 }
                 "want" -> Frame.Want(json.getString("id"), json.getLong("off"))
                 "ack" -> Frame.Ack(json.getString("id"))
-                "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"))
+                "del" -> Frame.Delete(json.getString("id"), json.getBoolean("mine"), json.optBoolean("q"))
                 "deleted" -> Frame.Deleted(json.getString("id"), json.getBoolean("mine"))
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))

@@ -1068,9 +1068,11 @@ class P2pNode(
         _deletions.update { all ->
             settled = false
             val pending = all[peerId] ?: return@update all
-            if (done !in pending) return@update all
+            // The peer says what it did, not how: with or without a word left in its place.
+            val known = pending.filter { it.copy(quiet = false) == done.copy(quiet = false) }
+            if (known.isEmpty()) return@update all
             settled = true
-            val rest = pending - done
+            val rest = pending - known.toSet()
             if (rest.isEmpty()) all - peerId else all + (peerId to rest)
         }
         return settled
@@ -1133,8 +1135,31 @@ class P2pNode(
     fun deleteMessage(peerId: String, msgId: String, outgoing: Boolean) {
         // Whoever captured a screen does not get to take back that it was said.
         if (outgoing && isCapture(peerId, msgId, outgoing = true)) return
+        // What the peer has, or may have: a line says in its place that there was a message.
+        val left = { message: ChatMessage ->
+            message.outgoing && !message.isLine &&
+                (message.status == ChatMessage.Status.SENT || message.status == ChatMessage.Status.DELIVERED)
+        }
+        if (entomb(peerId, msgId, outgoing, left)) {
+            owe(peerId, listOf(Deletion(msgId, outgoing = true)))
+            return
+        }
         val gone = remove(peerId, msgId, outgoing) ?: return
-        if (gone.outgoing && !gone.timerNote) owe(peerId, listOf(Deletion(msgId, outgoing = true)))
+        // One that never left may still have arrived: it goes without a word.
+        if (gone.outgoing && !gone.isLine) owe(peerId, listOf(Deletion(msgId, outgoing = true, quiet = true)))
+    }
+
+    /** Leaves a line in the place of a message, see [ChatMessage.entombed]; false if it is not one that [only] lets go. */
+    private fun entomb(peerId: String, msgId: String, outgoing: Boolean, only: (ChatMessage) -> Boolean): Boolean {
+        var done = false
+        _messages.update { all ->
+            done = false
+            val conversation = all[peerId] ?: return@update all
+            val found = conversation.firstOrNull { it.id == msgId && it.outgoing == outgoing && only(it) } ?: return@update all
+            done = true
+            all + (peerId to conversation.map { if (it === found) it.entombed() else it })
+        }
+        return done
     }
 
     /**
@@ -1149,8 +1174,9 @@ class P2pNode(
             gone = removed
             if (removed.isEmpty()) all else all + (peerId to kept)
         }
-        val told = gone.filter { it.outgoing && !it.timerNote }
-        if (told.isNotEmpty()) owe(peerId, told.map { Deletion(it.id, outgoing = true) })
+        // A conversation that was emptied shows as much by itself: no line for each message.
+        val unsaid = gone.filter { it.outgoing && !it.isLine }
+        if (unsaid.isNotEmpty()) owe(peerId, unsaid.map { Deletion(it.id, outgoing = true, quiet = true) })
     }
 
     /** Has [peerId] told, as soon as it can be, that [deletions] were made here. */
@@ -1248,7 +1274,7 @@ class P2pNode(
             if (broken) return
             for (deletion in _deletions.value[peerId].orEmpty()) {
                 try {
-                    link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing))
+                    link.send(if (deletion.opened) Frame.Opened(deletion.msgId) else Frame.Delete(deletion.msgId, deletion.outgoing, deletion.quiet))
                 } catch (_: IOException) {
                     return
                 }
@@ -1434,16 +1460,18 @@ class P2pNode(
                         link.send(Frame.Ack(frame.msgId))
                     }
                     is Frame.Delete -> {
-                        val gone = if (frame.mine) {
-                            // What they wrote is theirs to take back; that they captured the
-                            // screen stays written here, whatever they ask.
-                            remove(peerId, frame.msgId, outgoing = false) { it.capture == null }
+                        val gone = if (frame.mine && !frame.quiet) {
+                            // What they wrote is theirs to take back, and a line says that they
+                            // did; that they captured the screen stays written here, whatever they ask.
+                            entomb(peerId, frame.msgId, outgoing = false) { !it.isLine }
+                        } else if (frame.mine) {
+                            remove(peerId, frame.msgId, outgoing = false) { it.capture == null } != null
                         } else {
                             // What was written here is not theirs to delete, save what was
                             // written to go once they saw it: that is them saying they did.
-                            remove(peerId, frame.msgId, outgoing = true) { it.timer?.seenMs != null }
+                            remove(peerId, frame.msgId, outgoing = true) { it.timer?.seenMs != null } != null
                         }
-                        if (gone != null) note("${label(peerId)} deleted a message")
+                        if (gone) note("${label(peerId)} deleted a message")
                         // Deleted by its writer while it was still arriving: the rest is not wanted.
                         if (frame.mine) dropReceptions(peerId, frame.msgId)
                         link.send(Frame.Deleted(frame.msgId, frame.mine))

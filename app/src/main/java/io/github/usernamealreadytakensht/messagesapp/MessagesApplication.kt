@@ -585,7 +585,7 @@ class MessagesApplication : Application() {
     val unread: StateFlow<Set<String>> by lazy {
         node.messages
             // A line that says how long messages stay now is not something to come and read.
-            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen && !it.timerNote } }.keys }
+            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen && !it.timerNote && !it.deleted } }.keys }
             .stateIn(scope, SharingStarted.Eagerly, emptySet())
     }
 
@@ -1086,7 +1086,7 @@ class MessagesApplication : Application() {
             for (peerId in saved.keys()) {
                 val entries = saved.getJSONArray(peerId)
                 deletions[peerId] = List(entries.length()) { i ->
-                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out"), it.optBoolean("op")) }
+                    entries.getJSONObject(i).let { Deletion(it.getString("id"), it.getBoolean("out"), it.optBoolean("op"), it.optBoolean("q")) }
                 }
             }
             node.restoreDeletions(deletions)
@@ -1100,7 +1100,7 @@ class MessagesApplication : Application() {
         for ((peerId, pending) in deletions) {
             json.put(peerId, JSONArray().also { entries ->
                 for (deletion in pending) {
-                    entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing).put("op", deletion.opened))
+                    entries.put(JSONObject().put("id", deletion.msgId).put("out", deletion.outgoing).put("op", deletion.opened).put("q", deletion.quiet))
                 }
             })
         }

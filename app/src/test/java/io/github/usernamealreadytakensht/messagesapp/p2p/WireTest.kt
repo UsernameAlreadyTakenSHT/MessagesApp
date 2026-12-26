@@ -41,6 +41,8 @@ class WireTest {
             Frame.Live("typing th"),
             Frame.Live(""),
             Frame.LiveShown,
+            Frame.Delete("a", true, quiet = true),
+            Frame.Delete("a", false),
             Frame.Edit("a", "hello again"),
             Frame.Edited("a", "hello again", true),
             Frame.Edited("a", "hello again", false),

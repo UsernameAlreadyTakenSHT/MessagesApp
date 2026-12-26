@@ -101,9 +101,10 @@ data class Retention(val maxAgeMs: Long? = null, val maxCount: Int? = null)
 /**
  * Something done here to a message that the peer has not been told about yet: its id, and
  * whether this device was the one that wrote it. The message was deleted; or, with [opened],
- * it was one to be looked at once, and it was.
+ * it was one to be looked at once, and it was. With [quiet], nothing is to say in its place
+ * that there was a message: for a conversation that was emptied, and for what time took.
  */
-data class Deletion(val msgId: String, val outgoing: Boolean, val opened: Boolean = false)
+data class Deletion(val msgId: String, val outgoing: Boolean, val opened: Boolean = false, val quiet: Boolean = false)
 
 /**
  * Set on a message that is looked at once: it stays closed in the conversation until whoever
@@ -205,9 +206,21 @@ data class ChatMessage(
      * took the change: what it goes back to saying if the peer refuses. Null when nothing waits.
      */
     val unedited: String? = null,
+    /** Its writer deleted it: only the line that says so is left, see [entombed]. */
+    val deleted: Boolean = false,
 ) {
     /** Whether it is a line that says something happened, and not something someone wrote. */
-    val isLine: Boolean get() = capture != null || timerNote
+    val isLine: Boolean get() = capture != null || timerNote || deleted
+
+    /**
+     * What is left in the place of a message its writer deleted: that there was one, when, and
+     * nothing of what it said. It goes when the message would have.
+     */
+    fun entombed(): ChatMessage = copy(
+        text = "", attachment = null, once = null, reply = null, reaction = null, peerReaction = null,
+        reactionOwed = false, edited = false, unedited = null, deleted = true,
+        status = if (outgoing) Status.DELIVERED else status,
+    )
 
     /**
      * Whether its writer can still change what it says at [now]: words alone, written here

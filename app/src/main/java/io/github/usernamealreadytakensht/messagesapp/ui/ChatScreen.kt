@@ -479,6 +479,14 @@ private fun Conversation(
                             CaptureLine(message, capture, peer.shownName)
                         } else if (message.timerNote) {
                             TimerLine(message, peer.shownName)
+                        } else if (message.deleted) {
+                            // Held, the line goes too, from this device alone.
+                            Line(
+                                if (message.outgoing) stringResource(R.string.deleted_line_own)
+                                else stringResource(R.string.deleted_line, peer.shownName),
+                                message,
+                                onHold = { onDelete(message) },
+                            )
                         } else {
                             // Someone who only asked is told nothing: there, a message cannot be
                             // deleted for both, so it is not offered.
@@ -617,11 +625,12 @@ private fun TimerLine(message: ChatMessage, peerName: String) {
 
 /** What a line says and when, with the mark of what goes in time if it does. */
 @Composable
-private fun Line(what: String, message: ChatMessage) {
+private fun Line(what: String, message: ChatMessage, onHold: (() -> Unit)? = null) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if (onHold == null) Modifier else Modifier.combinedClickable(onLongClick = onHold, onClick = {}))
             .padding(horizontal = 24.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

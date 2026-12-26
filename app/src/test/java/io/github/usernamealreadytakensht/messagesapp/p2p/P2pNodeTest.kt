@@ -916,7 +916,7 @@ class P2pNodeTest {
     }
 
     private suspend fun P2pNode.awaitTexts(peerId: String, texts: List<String>) = withTimeout(5_000) {
-        messages.first { all -> all[peerId].orEmpty().filterNot { it.timerNote }.map { it.text } == texts }
+        messages.first { all -> all[peerId].orEmpty().filterNot { it.timerNote || it.deleted }.map { it.text } == texts }
     }
 
     private suspend fun P2pNode.awaitNoDeletion() = withTimeout(5_000) { deletions.first { it.isEmpty() } }
@@ -971,8 +971,8 @@ class P2pNodeTest {
         alice.clearConversation(bob.id)
 
         assertTrue(alice.messages.value[bob.id].orEmpty().isEmpty())
-        // What Bob wrote is his: it stays with him.
-        bob.awaitTexts(alice.id, listOf("deux", "quatre"))
+        // What Bob wrote is his: it stays with him. Nothing says, line by line, what went.
+        withTimeout(5_000) { bob.messages.first { all -> all[alice.id].orEmpty().map { it.text } == listOf("deux", "quatre") } }
         alice.awaitNoDeletion()
         // What is written next is where it starts again.
         alice.sendText(bob.id, "cinq")
@@ -981,14 +981,34 @@ class P2pNodeTest {
     }
 
     @Test
-    fun `a message deleted by its author disappears on both sides`(): Unit = runBlocking {
+    fun `a message deleted by its author leaves a line that says so on both sides`(): Unit = runBlocking {
         conversation()
+        alice.react(bob.id, alice.messages.value[bob.id]!!.first { it.text == "un" }.id, outgoing = true, "\uD83D\uDC4D")
         val message = alice.messages.value[bob.id]!!.first { it.text == "un" }
         alice.deleteMessage(bob.id, message.id, message.outgoing)
 
-        assertEquals(listOf("deux", "trois"), alice.messages.value[bob.id]!!.map { it.text })
+        assertEquals(listOf("deux", "trois"), alice.texts(bob.id))
         bob.awaitTexts(alice.id, listOf("deux", "trois"))
         alice.awaitNoDeletion()
+        // Where it was, and when: nothing of what it said, or of what was put on it.
+        for ((node, peer) in listOf(alice to bob, bob to alice)) {
+            val line = node.messages.value[peer.id]!!.first()
+            assertTrue(line.deleted && line.isLine)
+            assertEquals(message.id, line.id)
+            assertEquals(message.timestamp, alice.messages.value[bob.id]!!.first().timestamp)
+            assertEquals("", line.text)
+            assertNull(line.reaction)
+            assertNull(line.peerReaction)
+        }
+        // Sent again by a device that never heard it arrived, it does not come back.
+        assertEquals(3, bob.messages.value[alice.id]!!.size)
+        // The line itself goes from where it is deleted, and nobody is told.
+        alice.deleteMessage(bob.id, message.id, outgoing = true)
+        assertEquals(2, alice.messages.value[bob.id]!!.size)
+        assertTrue(alice.deletions.value.isEmpty())
+        bob.sendText(alice.id, "quatre")
+        alice.awaitTexts(bob.id, listOf("deux", "trois", "quatre"))
+        assertTrue(bob.messages.value[alice.id]!!.first().deleted)
     }
 
     @Test
@@ -1178,7 +1198,7 @@ class P2pNodeTest {
         val message = alice.messages.value[bob.id]!!.first { it.text == "un" }
         alice.deleteMessage(bob.id, message.id, message.outgoing)
 
-        assertEquals(listOf("deux", "trois"), alice.messages.value[bob.id]!!.map { it.text })
+        assertEquals(listOf("deux", "trois"), alice.texts(bob.id))
         assertEquals(listOf(Deletion(message.id, true)), alice.deletions.value[bob.id])
         assertEquals(3, bob.messages.value[alice.id]!!.size)
 
@@ -1288,8 +1308,8 @@ class P2pNodeTest {
         peers.first { it[peerId] != null && it[peerId]?.timer == timer && (timer == null || it[peerId]!!.timerSetAt > 0) }
     }
 
-    /** What was written, without the lines that say a timer was changed. */
-    private fun P2pNode.texts(peerId: String) = messages.value[peerId].orEmpty().filterNot { it.timerNote }.map { it.text }
+    /** What was written, without the lines that say a timer was changed or a message deleted. */
+    private fun P2pNode.texts(peerId: String) = messages.value[peerId].orEmpty().filterNot { it.timerNote || it.deleted }.map { it.text }
 
     @Test
     fun `a message with a time on it goes from both sides once that time has passed`(): Unit = runBlocking {

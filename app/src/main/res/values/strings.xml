@@ -203,6 +203,8 @@
     <string name="message_delete">Delete</string>
     <string name="message_delete_title">Delete this message?</string>
     <string name="message_delete_body">It is deleted for you and for %1$s, on their device too. If they are out of reach, that happens the next time you are connected.</string>
+    <string name="deleted_line_own">You deleted a message</string>
+    <string name="deleted_line">%1$s deleted a message</string>
     <string name="message_delete_body_theirs">It is deleted from this phone only.</string>
     <string name="message_edit">Edit</string>
     <string name="message_edited">Edited</string>

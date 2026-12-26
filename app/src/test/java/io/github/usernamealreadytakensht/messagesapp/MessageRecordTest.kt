@@ -70,6 +70,7 @@ class MessageRecordTest {
             base.copy(edited = true),
             base.copy(unedited = "helo"),
             base.copy(edited = true, unedited = ""),
+            base.copy(text = "", deleted = true),
         )) {
             assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))
         }
