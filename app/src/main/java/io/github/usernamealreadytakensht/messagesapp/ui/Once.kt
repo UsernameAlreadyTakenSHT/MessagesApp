@@ -1,6 +1,5 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LocalContentColor
 import android.os.SystemClock
@@ -51,17 +50,10 @@ import kotlinx.coroutines.delay
 /** How the next message leaves, as the user picks it: like any other. */
 internal const val ONCE_OFF = -1
 
-/** To be looked at once, for as long as its reader leaves it open. */
+/** To be looked at once. */
 internal const val ONCE_UNTIL_CLOSED = 0
 
-/** How long it can stay open, once it is to be looked at once: until closed, or this many seconds. */
-internal val ONCE_TIMES = listOf(ONCE_UNTIL_CLOSED, 5, 10, 20, 30)
-
-internal fun onceOf(choice: Int): Once? = when {
-    choice < 0 -> null
-    choice == 0 -> Once()
-    else -> Once(choice * 1000L)
-}
+internal fun onceOf(choice: Int): Once? = if (choice < 0) null else Once()
 
 /** What a message that is looked at once is called, by what it carries. */
 internal fun onceTitle(kind: Attachment.Kind?): Int = when (kind) {
@@ -72,36 +64,16 @@ internal fun onceTitle(kind: Attachment.Kind?): Int = when (kind) {
     null -> R.string.once_text
 }
 
-/** "View once" and for how long it stays open, as the user picked it. */
-@Composable
-internal fun onceChoiceLabel(choice: Int, long: Boolean = false): String = when {
-    choice <= ONCE_UNTIL_CLOSED -> stringResource(if (long) R.string.once_chip else R.string.once_choice_closed)
-    else -> stringResource(if (long) R.string.once_chip_timed else R.string.once_choice_seconds, choice)
-}
-
-/**
- * Asked about what was just taken or chosen, before it leaves: whether it is looked at once,
- * and only then for how long it stays open.
- */
+/** Asked about what was just taken or chosen, before it leaves: whether it is looked at once. */
 @Composable
 internal fun OnceChooser(choice: Int, onChoice: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilterChip(
-            selected = choice != ONCE_OFF,
-            onClick = { onChoice(if (choice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF) },
-            label = { Text(stringResource(R.string.once_chip)) },
-            leadingIcon = { OnceMark(LocalContentColor.current, Modifier.size(18.dp)) },
-        )
-        if (choice != ONCE_OFF) {
-            for (time in ONCE_TIMES) {
-                FilterChip(selected = time == choice, onClick = { onChoice(time) }, label = { Text(onceChoiceLabel(time)) })
-            }
-        }
-    }
+    FilterChip(
+        selected = choice != ONCE_OFF,
+        onClick = { onChoice(if (choice == ONCE_OFF) ONCE_UNTIL_CLOSED else ONCE_OFF) },
+        label = { Text(stringResource(R.string.once_chip)) },
+        leadingIcon = { OnceMark(LocalContentColor.current, Modifier.size(18.dp)) },
+        modifier = modifier,
+    )
 }
 
 /** The mark of what is looked at once: a one in a ring. */
@@ -114,16 +86,19 @@ internal fun OnceMark(color: Color, modifier: Modifier = Modifier) {
 
 /**
  * A message that is looked at once, open over the whole screen: until closed, until the app
- * leaves the screen, or until its time runs out. It never shows in a screenshot or a
+ * leaves the screen, or until its time runs out, which is not for its writer to choose: a
+ * voice or a film stays for as long as it plays, anything else for [READING_MS]. Nothing is
+ * left open for good on a phone that never sleeps. It never shows in a screenshot or a
  * recording, whatever the option says. Whoever shows this takes what it says away when it
  * leaves the screen.
  */
 @Composable
 internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> Unit) {
     val attachment = message.attachment
-    // What takes time to hear or to watch is not cut short by a time shorter than itself.
-    val totalMs = message.once?.visibleMs?.let { visible ->
-        maxOf(visible, attachment?.takeIf { it.durationMs > 0 }?.let { it.durationMs + PLAYING_MARGIN_MS } ?: 0)
+    val totalMs: Long? = when (attachment?.kind) {
+        // Of a length nobody told: it closes with the screen, like everything here.
+        Attachment.Kind.AUDIO, Attachment.Kind.VIDEO -> attachment.durationMs.takeIf { it > 0 }?.plus(PLAYING_MARGIN_MS)
+        else -> READING_MS
     }
     var leftMs by remember { mutableLongStateOf(totalMs ?: 0) }
     if (totalMs != null) {
@@ -222,3 +197,6 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
 
 /** Past the end of a voice or a film, before it closes by itself. */
 private const val PLAYING_MARGIN_MS = 2_000L
+
+/** How long words or a picture stay open before they close by themselves. */
+private const val READING_MS = 30_000L

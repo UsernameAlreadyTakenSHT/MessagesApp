@@ -43,11 +43,9 @@ import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.AnnotatedString
@@ -680,12 +678,9 @@ private fun Quote(quoted: ChatMessage?, peerName: String, content: Color, modifi
 /** What stands in a bubble in place of a message that is looked at once: what it is, never what it says. */
 @Composable
 private fun OnceRow(message: ChatMessage, once: Once, content: Color, canOpen: Boolean) {
-    val seconds = once.visibleMs?.let { (it / 1000).toInt() }
     val detail = when {
         !message.outgoing && once.opened -> stringResource(R.string.once_opened)
-        !message.outgoing && canOpen ->
-            if (seconds == null) stringResource(R.string.once_tap) else stringResource(R.string.once_tap_timed, seconds)
-        seconds != null -> stringResource(R.string.once_timed, seconds)
+        !message.outgoing && canOpen -> stringResource(R.string.once_tap)
         else -> null
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1463,7 +1458,6 @@ private fun MessageInput(
         )
     }
     // What the next message answers, and whether it is looked at once: said above where it is written.
-    val onOnceChoice = { choice: Int -> onceChoice = choice }
     if (answered != null) {
         ComposeNote(
             title = stringResource(R.string.reply_to, if (answered.outgoing) stringResource(R.string.reply_self) else peerName),
@@ -1472,7 +1466,7 @@ private fun MessageInput(
             onClose = onCancelAnswer,
         )
     }
-    if (onceChoice != ONCE_OFF) OnceBar(onceChoice, onOnceChoice)
+    if (onceChoice != ONCE_OFF) OnceBar(onCancel = { onceChoice = ONCE_OFF })
     if (attachOpen) {
         ModalBottomSheet(onDismissRequest = { attachOpen = false }) {
             Row(
@@ -1803,37 +1797,26 @@ private fun AttachTile(label: String, modifier: Modifier = Modifier, onClick: ()
     }
 }
 
-/**
- * Above the field while the next message is to be looked at once: that it is, how long it
- * stays open once opened, and a way out.
- */
+/** Above the field while the next message is to be looked at once: that it is, and a way out. */
 @Composable
-private fun OnceBar(choice: Int, onChoice: (Int) -> Unit) {
-    Column(
+private fun OnceBar(onCancel: () -> Unit) {
+    Row(
         Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 4.dp, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OnceMark(MaterialTheme.colorScheme.primary, Modifier.size(20.dp))
-            Text(
-                stringResource(R.string.once_chip),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            IconButton(onClick = { onChoice(ONCE_OFF) }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.once_cancel), modifier = Modifier.size(18.dp))
-            }
-        }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (time in ONCE_TIMES) {
-                FilterChip(selected = time == choice, onClick = { onChoice(time) }, label = { Text(onceChoiceLabel(time)) })
-            }
+        OnceMark(MaterialTheme.colorScheme.primary, Modifier.size(20.dp))
+        Text(
+            stringResource(R.string.once_chip),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.once_cancel), modifier = Modifier.size(18.dp))
         }
     }
 }

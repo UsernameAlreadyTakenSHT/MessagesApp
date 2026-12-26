@@ -113,8 +113,8 @@ data class Deletion(val msgId: String, val outgoing: Boolean, val opened: Boolea
  * Like every deletion here, the peer's app does it: nothing can force a device that runs
  * something else to forget what it received.
  *
- * @property visibleMs how long it stays open before it closes by itself; null for as long as
- *   its reader leaves it open.
+ * @property visibleMs a time its writer chose for it to stay open, as older versions of the
+ *   app sent; none is chosen any more and none is followed, see the screen that shows it.
  * @property opened whether whoever it was written to opened it.
  */
 data class Once(val visibleMs: Long? = null, val opened: Boolean = false) {

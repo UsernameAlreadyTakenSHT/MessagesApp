@@ -185,10 +185,7 @@
     <string name="import_too_large">Too large to be sent</string>
     <string name="import_video_as_is">This video could not be cleaned: it is sent as it is</string>
     <string name="attach_voice">Voice</string>
-    <string name="once_choice_closed">No timer</string>
-    <string name="once_choice_seconds">%1$d s</string>
     <string name="once_chip">View once</string>
-    <string name="once_chip_timed">View once · %1$d s</string>
     <string name="once_cancel">Turn view once off</string>
     <string name="once_text">View-once message</string>
     <string name="once_image">View-once photo</string>
@@ -196,8 +193,6 @@
     <string name="once_audio">View-once voice message</string>
     <string name="once_file">View-once file</string>
     <string name="once_tap">Tap to view</string>
-    <string name="once_tap_timed">Tap to view · %1$d s</string>
-    <string name="once_timed">Visible for %1$d s</string>
     <string name="once_opened">Opened</string>
     <string name="once_closes">Closes in %1$d s</string>
     <string name="message_copy">Copy</string>
