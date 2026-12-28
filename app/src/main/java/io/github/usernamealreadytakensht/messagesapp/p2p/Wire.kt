@@ -145,6 +145,12 @@ sealed interface Frame {
     /** In answer to the first [Live] of a run: it is on the screen of whoever says so. */
     data object LiveShown : Frame
 
+    /**
+     * In answer to a link that came with the proof of a move, see [Succession]: it was taken,
+     * and need not be shown to this contact again.
+     */
+    data object MovedSeen : Frame
+
     data object Ping : Frame
 
     data object Pong : Frame
@@ -228,6 +234,7 @@ object Wire {
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             is Frame.Live -> json.put("t", "live").put("text", frame.text)
             Frame.LiveShown -> json.put("t", "live_shown")
+            Frame.MovedSeen -> json.put("t", "moved_seen")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
             is Frame.Unknown -> json.put("t", frame.type)
@@ -299,6 +306,7 @@ object Wire {
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "live" -> Frame.Live(json.optString("text").take(LiveText.MAX_LENGTH))
                 "live_shown" -> Frame.LiveShown
+                "moved_seen" -> Frame.MovedSeen
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong
                 else -> Frame.Unknown(type)

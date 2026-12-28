@@ -37,6 +37,7 @@ internal object MessageRecord {
         if (message.reactionOwed) json.put("b", true)
         if (message.timerNote) json.put("tn", true)
         if (message.deleted) json.put("dl", true)
+        if (message.movedNote) json.put("mv", true)
         message.author?.let { json.put("au", it) }
         if (message.waiting.isNotEmpty()) json.put("wt", JSONArray(message.waiting))
         if (message.edited) json.put("ed", true)
@@ -77,6 +78,7 @@ internal object MessageRecord {
             reactionOwed = json.optBoolean("b"),
             timerNote = json.optBoolean("tn"),
             deleted = json.optBoolean("dl"),
+            movedNote = json.optBoolean("mv"),
             author = json.optString("au").ifEmpty { null },
             waiting = json.optJSONArray("wt")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
             edited = json.optBoolean("ed"),

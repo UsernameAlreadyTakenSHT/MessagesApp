@@ -119,6 +119,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        // Someone who moved to another phone is another contact from then on: the screen of the one it was closes.
+        viewModelScope.launch {
+            node.peers.collect { peers ->
+                val open = openPeerId
+                if (open != null && !Groups.isId(open) && open !in peers) closeChat()
+            }
+        }
         // A group that ended while it was on screen leaves the screen.
         viewModelScope.launch {
             node.groups.collect { groups ->
@@ -445,6 +452,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun hideProfile(secret: String?): Boolean = withContext(Dispatchers.Default) { app.hideProfile(secret) }
 
     fun deleteProfile(id: String) = app.deleteProfile(id)
+
+    /** Saves the profile in use to a file for another phone, and erases it from this one. */
+    fun moveOut(to: Uri, passphrase: String, onFailed: () -> Unit) = app.moveOut(to, passphrase, onFailed)
+
+    /** Takes a profile from the file another phone saved it to. */
+    fun moveIn(from: Uri, passphrase: String, onFailed: () -> Unit) = app.moveIn(from, passphrase, onFailed)
 
     /** Whether Wi-Fi and Bluetooth are used besides Tor. */
     val nearby: StateFlow<Boolean> = app.nearby

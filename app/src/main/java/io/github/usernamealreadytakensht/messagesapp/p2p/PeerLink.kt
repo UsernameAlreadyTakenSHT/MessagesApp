@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -209,12 +210,15 @@ internal class PeerLink private constructor(
             initiatedByUs: Boolean,
             now: Long,
             expected: String? = null,
+            moved: (peerId: String?) -> JSONArray? = { null },
         ): PeerLink {
             val output = DataOutputStream(BufferedOutputStream(duplex.output))
             val input = DataInputStream(BufferedInputStream(duplex.input))
             val handshake = NoiseHandshake(initiatedByUs, PROLOGUE, static)
             val ratchetKey = NoiseKeyPair.generate()
             var theirRatchetKey: ByteArray? = null
+            // Who is at the other end, as far as it is known when our identity is written.
+            var to = expected
 
             fun send(message: ByteArray) {
                 writeMessage(output, message)
@@ -235,9 +239,11 @@ internal class PeerLink private constructor(
                     .put("sig", Keys.encode(signature))
                     .put("ratchet", Keys.encode(ratchetKey.publicKey))
                     .put("pad", "")
+                // For a contact that knew this profile under the key it had on another device.
+                moved(to)?.let { identity.put("was", it) }
                 // Filled up to a round size, so that the length of the name does not show.
                 val size = identity.toString().toByteArray(Charsets.UTF_8).size
-                identity.put("pad", "0".repeat(maxOf(IDENTITY_BYTES - size, 0)))
+                identity.put("pad", "0".repeat((size + IDENTITY_BYTES - 1) / IDENTITY_BYTES * IDENTITY_BYTES - size))
                 return identity.toString().toByteArray(Charsets.UTF_8)
             }
 
@@ -261,7 +267,8 @@ internal class PeerLink private constructor(
                     throw IOException("Peer failed to prove its identity")
                 }
                 val id = Keys.fingerprint(theirKey)
-                return Identity(id, json.optString("name").trim().take(MAX_NAME_LENGTH).ifEmpty { id.take(8) })
+                val was = json.optJSONArray("was")?.let { Succession.verify(it, theirKey) }.orEmpty()
+                return Identity(id, json.optString("name").trim().take(MAX_NAME_LENGTH).ifEmpty { id.take(8) }, was)
             }
 
             try {
@@ -271,16 +278,18 @@ internal class PeerLink private constructor(
                     send(handshake.writeMessage { ByteArray(0) })
                     // <- e, ee, s, es
                     remote = identify(handshake.readMessage(readMessage(input)))
-                    if (expected != null && remote.id != expected) {
+                    // Whoever proves it comes after the one expected is the one expected.
+                    if (expected != null && remote.id != expected && expected !in remote.was) {
                         throw IOException("Answered by someone else (${remote.id.take(6)})")
                     }
+                    to = remote.id
                     // -> s, se
                     send(handshake.writeMessage(::proof))
                 } else {
                     handshake.readMessage(readMessage(input))
                     send(handshake.writeMessage(::proof))
                     remote = identify(handshake.readMessage(readMessage(input)))
-                    if (expected != null && remote.id != expected) {
+                    if (expected != null && remote.id != expected && expected !in remote.was) {
                         throw IOException("Dialed by someone else (${remote.id.take(6)})")
                     }
                 }

@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.net.Uri
+import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
+import io.github.usernamealreadytakensht.messagesapp.p2p.Succession
 import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
 import androidx.core.content.edit
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
@@ -207,17 +210,264 @@ class MessagesApplication : Application() {
         if (profileIds().none { it != id && it !in hiddenProfiles }) return
         lock.removeDoor(id)
         appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds() - id).toString()).commit()
+        wipe(id)
+        _otherProfiles.value = readOtherProfiles()
+    }
+
+    /** Erases what the profile [id] keeps on this phone. The keys go first: without them the rest cannot be read. */
+    private fun wipe(id: String) {
+        deleteKeys(id)
         deleteSharedPreferences(prefsName(id))
         deleteSharedPreferences(torPrefsName(id))
         deleteDatabase(databaseName(id))
         File(filesDir, mediaDirName(id)).deleteRecursively()
+    }
+
+    private fun deleteKeys(id: String) {
         StorageKey.delete(storageKeyAlias(id))
         try {
             KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(keyAlias(id))
         } catch (e: Exception) {
             Log.w(TAG, "Cannot delete the key of a profile", e)
         }
-        _otherProfiles.value = readOtherProfiles()
+    }
+
+    /**
+     * Saves the profile in use to [to], a file that [passphrase] opens on another phone, then
+     * erases it from this one: the app starts again without it. [onFailed] is called, and
+     * nothing is erased, if the file could not be written and read back as it should be.
+     *
+     * The key of a profile never leaves the phone that made it. What goes in the file is its
+     * word that the phone the file is opened on comes next, see [Succession]: contacts, groups
+     * and addresses follow; conversations stay behind and go with the rest.
+     */
+    fun moveOut(to: Uri, passphrase: String, onFailed: () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val saved = try {
+                val profile = exported()
+                val file = ProfileFile.seal(profile, passphrase)
+                contentResolver.openOutputStream(to, "wt")?.use { it.write(file) } ?: throw IOException("No file to write to")
+                // Read back and opened: once this profile is erased, that file is all there is of it.
+                val back = contentResolver.openInputStream(to)?.use { it.readBytes() } ?: throw IOException("No file to read")
+                back.contentEquals(file) && ProfileFile.open(back, passphrase) == profile
+            } catch (e: Exception) {
+                Log.w(TAG, "Cannot save the profile to a file", e)
+                false
+            }
+            if (!saved) {
+                note("The profile could not be saved to a file: nothing was erased")
+                launch(Dispatchers.Main) { onFailed() }
+                return@launch
+            }
+            val gone = activeProfile
+            val next = profileIds().filter { it != gone && it !in hiddenProfiles }
+                .let { shown -> appPrefs.getString(KEY_SHOWN, null)?.takeIf { it in shown } ?: shown.firstOrNull() }
+            lock.removeDoor(gone)
+            appPrefs.edit().putString(KEY_ERASING, gone).apply { if (next != null) putString(KEY_ACTIVE, next) }.commit()
+            // At once, whatever becomes of the rest: from here on this phone cannot speak for it.
+            deleteKeys(gone)
+            restart()
+        }
+    }
+
+    /** Finishes, when the app starts, what [moveOut] began: the profile that left is erased. */
+    private fun finishErasing() {
+        val gone = appPrefs.getString(KEY_ERASING, null) ?: return
+        wipe(gone)
+        val edit = appPrefs.edit().remove(KEY_ERASING)
+        // With no other profile to go to, it stays as an empty one, to be named anew.
+        if (gone != activeProfile) edit.putString(KEY_PROFILES, JSONArray(profileIds() - gone).toString())
+        edit.commit()
+    }
+
+    /** What [moveOut] writes of the profile in use. */
+    private fun exported(): String {
+        val keys = JSONObject()
+        for (name in torKeys.names()) torKeys.load(name)?.let { keys.put(name, it) }
+        val settings = JSONObject()
+        for ((name, value) in prefs.all) {
+            if (name !in MOVED_SETTINGS) continue
+            when (value) {
+                is Boolean -> settings.put(name, JSONObject().put("b", value))
+                is Int -> settings.put(name, JSONObject().put("i", value))
+                is Long -> settings.put(name, JSONObject().put("l", value))
+                else -> Unit
+            }
+        }
+        val contacts = node.peers.value.values.filter { it.isContact }
+        val profile = JSONObject()
+            .put("v", 1)
+            .put("name", profileName.value)
+            .put("contacts", contactsJson(contacts.map(::saved)))
+            .put("blocked", blockedJson(node.blocked.value))
+            .put("groups", Groups.encode(node.groups.value.values.filter { it.isShown }))
+            .put("tor", keys)
+            .put("settings", settings)
+            .put("ticket", Succession.ticket(signer))
+        // A profile that already came from another phone keeps what it showed for that.
+        readSealed(KEY_MOVED)?.let { before ->
+            try {
+                JSONObject(before).optJSONArray("chain")?.let { profile.put("chain", it) }
+            } catch (e: JSONException) {
+                Log.w(TAG, "Unreadable record of a move", e)
+            }
+        }
+        return profile.toString()
+    }
+
+    /**
+     * Takes the profile kept in the file [from], which [passphrase] opens: the app starts
+     * again on it, as one more profile, or as the first if this phone has none yet.
+     * [onFailed] is called if the file is not one, or the passphrase not its own.
+     */
+    fun moveIn(from: Uri, passphrase: String, onFailed: () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val staged = try {
+                val file = contentResolver.openInputStream(from)?.use { input ->
+                    // No more than a profile can weigh is read of whatever was picked.
+                    val read = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (read.size() <= ProfileFile.MAX_BYTES) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        read.write(buffer, 0, count)
+                    }
+                    read.toByteArray().takeIf { it.size <= ProfileFile.MAX_BYTES }
+                }
+                val profile = file?.let { ProfileFile.open(it, passphrase) }
+                val name = profile?.let { JSONObject(it) }?.takeIf { it.has("ticket") && it.has("contacts") && it.has("tor") }
+                    ?.getString("name")?.trim()?.take(MAX_NAME_LENGTH)?.ifEmpty { null }
+                if (profile == null || name == null) {
+                    false
+                } else {
+                    val first = !_hasProfile.value
+                    val id = if (first) activeProfile else UUID.randomUUID().toString().take(8)
+                    // Until the app starts again on it, under a key of this phone.
+                    val kept = Base64.encodeToString(StorageKey.wrap(IMPORT_KEY_ALIAS, profile.toByteArray()), Base64.NO_WRAP)
+                    getSharedPreferences(prefsName(id), Context.MODE_PRIVATE).edit()
+                        .putString(KEY_NAME, name).putString(KEY_IMPORT, kept).commit()
+                    if (first) {
+                        restart()
+                    } else {
+                        appPrefs.edit().putString(KEY_PROFILES, JSONArray(profileIds() + id).toString()).commit()
+                        switchProfile(id)
+                    }
+                    true
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Cannot take a profile from a file", e)
+                false
+            }
+            if (!staged) launch(Dispatchers.Main) { onFailed() }
+        }
+    }
+
+    /**
+     * The profile in use was just taken from a file, see [moveIn]: writes down what came with
+     * it, under the keys of this phone, before anything is read of it. The key of this phone
+     * takes the place of the one the profile had, and what proves it is kept to be shown.
+     */
+    private fun takeImport() {
+        val kept = prefs.getString(KEY_IMPORT, null) ?: return
+        try {
+            val bytes = StorageKey.unwrap(IMPORT_KEY_ALIAS, Base64.decode(kept, Base64.NO_WRAP)) ?: throw JSONException("Cannot be opened")
+            val profile = JSONObject(String(bytes))
+            val ticket = profile.getJSONObject("ticket")
+            val oldId = Keys.fingerprint(Keys.decode(ticket.getString("key")) ?: throw JSONException("No key"))
+            val step = Succession.claim(ticket, signer.publicKey) ?: throw JSONException("The ticket does not hold")
+            val ownId = Keys.fingerprint(signer.publicKey)
+
+            val contacts = profile.getString("contacts")
+            writeSealed(KEY_CONTACTS, contacts, now = true)
+            writeSealed(KEY_BLOCKED, profile.getString("blocked"), now = true)
+            val groups = Groups.decode(profile.getString("groups")).map { it.replacing(oldId, ownId) }
+            writeSealed(KEY_GROUPS, Groups.encode(groups), now = true)
+
+            // The addresses contacts and groups reach this profile at: they stay the same.
+            val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
+            val keys = profile.getJSONObject("tor")
+            val others = JSONObject()
+            for (name in keys.keys()) {
+                if (name == TorTransport.INVITE || name == TorTransport.SHARED) writeSealed(name, keys.getString(name), now = true, to = torPrefs)
+                else others.put(name, keys.getString(name))
+            }
+            writeSealed(KEY_TOR_KEYS, others.toString(), now = true, to = torPrefs)
+
+            val settings = profile.optJSONObject("settings") ?: JSONObject()
+            val edit = prefs.edit()
+            for (name in settings.keys()) {
+                if (name !in MOVED_SETTINGS) continue
+                val value = settings.getJSONObject(name)
+                when {
+                    value.has("b") -> edit.putBoolean(name, value.getBoolean("b"))
+                    value.has("i") -> edit.putInt(name, value.getInt("i"))
+                    value.has("l") -> edit.putLong(name, value.getLong("l"))
+                }
+            }
+            edit.commit()
+
+            // Contacts and the others of its groups know this profile under the key it had:
+            // each is shown the proof. So is whoever comes by a way given out before.
+            val untold = HashSet<String>()
+            val list = JSONArray(contacts)
+            for (i in 0 until list.length()) {
+                list.getJSONObject(i).takeIf { !it.optBoolean("request") }?.let { untold += it.getString("id") }
+            }
+            for (group in groups) untold += group.members.map { it.id } + group.admin
+            untold -= ownId
+            val doors = keys.keys().asSequence().filterNot { it.startsWith(TorTransport.PEER) }.toList()
+            val moved = JSONObject()
+                .put("chain", Succession.extend(profile.optJSONArray("chain"), step))
+                .put("untold", JSONArray(untold))
+                .put("doors", JSONArray(doors))
+            writeSealed(KEY_MOVED, moved.toString(), now = true)
+            note("Profile taken from another phone: it was ${oldId.take(6)}, it is ${ownId.take(6)} here")
+        } catch (e: Exception) {
+            // Whatever it is, the app must start: the file is still there to be taken again.
+            Log.e(TAG, "The profile taken from a file cannot be read", e)
+            note("The profile taken from a file could not be read")
+        } finally {
+            prefs.edit().remove(KEY_IMPORT).commit()
+        }
+    }
+
+    private fun restoreMoved(node: P2pNode) {
+        val saved = readSealed(KEY_MOVED) ?: return
+        try {
+            val moved = JSONObject(saved)
+            val untold = moved.optJSONArray("untold") ?: JSONArray()
+            val doors = moved.optJSONArray("doors") ?: JSONArray()
+            node.restoreSuccession(
+                moved.optJSONArray("chain"),
+                List(untold.length(), untold::getString).toSet(),
+                List(doors.length(), doors::getString).toSet(),
+            )
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable record of a move", e)
+        }
+    }
+
+    private fun saveUntold(untold: Set<String>) {
+        val saved = readSealed(KEY_MOVED) ?: return
+        try {
+            writeSealed(KEY_MOVED, JSONObject(saved).put("untold", JSONArray(untold)).toString(), now = true)
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable record of a move", e)
+        }
+    }
+
+    /** The link was made anew: whoever comes by it never knew the key this profile had before. */
+    private fun closeMovedDoor(door: String) {
+        node.closeMovedDoor(door)
+        val saved = readSealed(KEY_MOVED) ?: return
+        try {
+            val moved = JSONObject(saved)
+            val doors = moved.optJSONArray("doors") ?: return
+            val left = List(doors.length(), doors::getString) - door
+            writeSealed(KEY_MOVED, moved.put("doors", JSONArray(left)).toString(), now = true)
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable record of a move", e)
+        }
     }
 
     private val _bridges by lazy {
@@ -378,9 +628,11 @@ class MessagesApplication : Application() {
     val node: P2pNode by lazy {
         P2pNode(signer, profileName.value, scope).also { node ->
             node.onEvent = ::note
+            takeImport()
             node.acceptsRequests = prefs.getBoolean(KEY_INVITATIONS, true)
             node.cover = prefs.getBoolean(KEY_COVER, false)
             restoreContacts(node)
+            restoreMoved(node)
             // After the contacts are back: it is for those who come from now on.
             node.defaultTimer = _defaultTimer.value
             restoreBlocked(node)
@@ -397,6 +649,7 @@ class MessagesApplication : Application() {
             scope.launch { node.messages.collect { markRead() } }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
+            scope.launch { node.untold.drop(1).collect(::saveUntold) }
             // At once: a group left must stay so even if the app is killed right after.
             scope.launch { node.groups.drop(1).collect { writeSealed(KEY_GROUPS, Groups.encode(it.values), now = true) } }
             // A state flow hands over the latest state: a burst of changes is written once.
@@ -404,13 +657,7 @@ class MessagesApplication : Application() {
             scope.launch {
                 node.peers
                     .map { peers ->
-                        peers.values.filter { it.isContact || it.isRequest }
-                            .map {
-                                SavedContact(
-                                    it.id, it.name, it.isVerified, it.onion, it.isRequest, it.nickname, it.invite,
-                                    it.timer, it.timerSetAt, it.retention, it.veil,
-                                )
-                            }
+                        peers.values.filter { it.isContact || it.isRequest }.map(::saved)
                     }
                     .distinctUntilChanged()
                     .collect(::saveContacts)
@@ -471,6 +718,7 @@ class MessagesApplication : Application() {
         super.onCreate()
         // Before anything is shown or started: left unopened for too long, nothing is left.
         if (eraseIfUnopened()) return
+        finishErasing()
         // A profile that stops being hidden, with the lock it stood on, is in the list again.
         scope.launch { lock.doors.drop(1).collect { _otherProfiles.value = readOtherProfiles() } }
         scope.launch {
@@ -589,7 +837,7 @@ class MessagesApplication : Application() {
     val unread: StateFlow<Set<String>> by lazy {
         node.messages
             // A line that says how long messages stay now is not something to come and read.
-            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen && !it.timerNote && !it.deleted } }.keys }
+            .map { messages -> messages.filterValues { conversation -> conversation.any { !it.seen && !it.timerNote && !it.deleted && !it.movedNote } }.keys }
             .stateIn(scope, SharingStarted.Eagerly, emptySet())
     }
 
@@ -712,10 +960,11 @@ class MessagesApplication : Application() {
 
     private val lan: LanDiscovery by lazy { LanDiscovery(this, node, scope) }
     private val bluetooth: BluetoothTransport by lazy { BluetoothTransport(this, node, scope) }
+    private val torKeys by lazy { TorKeys(getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)) }
+
     private val tor: TorTransport by lazy {
-        val torPrefs = getSharedPreferences(torPrefsName(activeProfile), Context.MODE_PRIVATE)
         TorTransport(
-            this, node, scope, TorKeys(torPrefs), _invitations.value, Bridges.lines(_bridges.value, customBridges),
+            this, node, scope, torKeys, _invitations.value, Bridges.lines(_bridges.value, customBridges),
             plugging = { starting ->
                 val tries = if (starting) appPrefs.getInt(KEY_BRIDGES_TRYING, 0) + 1 else 0
                 appPrefs.edit().putInt(KEY_BRIDGES_TRYING, tries).commit()
@@ -851,6 +1100,7 @@ class MessagesApplication : Application() {
         scope.launch {
             try {
                 tor.newInvite()
+                closeMovedDoor(TorTransport.INVITE)
             } catch (e: IOException) {
                 note("Cannot make a new link: ${e.message}")
             }
@@ -1047,7 +1297,14 @@ class MessagesApplication : Application() {
         node.restoreTimer(id, timer, contact.optLong("ttl_at"))
     }
 
-    private fun saveContacts(contacts: List<SavedContact>) {
+    private fun saved(peer: PeerInfo) = SavedContact(
+        peer.id, peer.name, peer.isVerified, peer.onion, peer.isRequest, peer.nickname, peer.invite,
+        peer.timer, peer.timerSetAt, peer.retention, peer.veil,
+    )
+
+    private fun saveContacts(contacts: List<SavedContact>) = writeSealed(KEY_CONTACTS, contactsJson(contacts))
+
+    private fun contactsJson(contacts: List<SavedContact>): String {
         val json = JSONArray()
         for (contact in contacts) {
             json.put(
@@ -1059,7 +1316,7 @@ class MessagesApplication : Application() {
                     .put("keep_age", contact.retention?.maxAgeMs ?: 0).put("keep_count", contact.retention?.maxCount ?: 0)
             )
         }
-        writeSealed(KEY_CONTACTS, json.toString())
+        return json.toString()
     }
 
     private fun restoreBlocked(node: P2pNode) {
@@ -1078,10 +1335,14 @@ class MessagesApplication : Application() {
     }
 
     private fun saveBlocked(blocked: Map<String, String>) {
+        // At once: someone blocked must stay so even if the app is killed right after.
+        writeSealed(KEY_BLOCKED, blockedJson(blocked), now = true)
+    }
+
+    private fun blockedJson(blocked: Map<String, String>): String {
         val json = JSONArray()
         for ((id, name) in blocked) json.put(JSONObject().put("id", id).put("name", name))
-        // At once: someone blocked must stay so even if the app is killed right after.
-        writeSealed(KEY_BLOCKED, json.toString(), now = true)
+        return json.toString()
     }
 
     private fun restoreDeletions(node: P2pNode) {
@@ -1178,6 +1439,19 @@ class MessagesApplication : Application() {
         const val KEY_DEFAULT_TIMER_WAS_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
         const val KEY_GROUPS = "groups"
+
+        /** A profile taken from a file, until the app starts again on it; and what proves where it came from. */
+        const val KEY_IMPORT = "import"
+        const val KEY_MOVED = "moved"
+        const val IMPORT_KEY_ALIAS = "import"
+
+        /** In the app's own settings: the profile that left in a file and is still to be erased. */
+        const val KEY_ERASING = "erasing"
+
+        /** What a profile takes along of its settings when it moves. */
+        val MOVED_SETTINGS = setOf(
+            "keep_age_ms", "keep_count", "default_timer_ms", "default_timer_seen_ms", "invitations", "cover_traffic", "veil",
+        )
         const val KEY_STORAGE_KEY = "storage_key"
         const val KEY_TOR_KEYS = "keys"
         const val KEY_INVITATIONS = "invitations"

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,8 +47,10 @@ import io.github.usernamealreadytakensht.messagesapp.R
 /** First launch: the user picks a name, which creates the profile and its key. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun WelcomeScreen(suggestedName: String, onCreate: (name: String) -> Unit) {
+fun WelcomeScreen(suggestedName: String, onLeave: () -> Unit, onMoveIn: MoveProfile, onCreate: (name: String) -> Unit) {
     var name by rememberSaveable { mutableStateOf(suggestedName) }
+    var movingIn by rememberSaveable { mutableStateOf(false) }
+    if (movingIn) MoveInDialog(onLeave, onMoveIn, onDismiss = { movingIn = false })
     val create = { if (name.isNotBlank()) onCreate(name) }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -104,6 +107,9 @@ fun WelcomeScreen(suggestedName: String, onCreate: (name: String) -> Unit) {
                     .heightIn(min = 56.dp),
             ) {
                 Text(stringResource(R.string.welcome_create), style = MaterialTheme.typography.titleMedium)
+            }
+            TextButton(onClick = { movingIn = true }, shapes = ButtonDefaults.shapes()) {
+                Text(stringResource(R.string.move_in_title))
             }
         }
     }

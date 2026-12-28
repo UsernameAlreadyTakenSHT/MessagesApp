@@ -479,6 +479,8 @@ private fun Conversation(
                             CaptureLine(message, capture, peer.shownName)
                         } else if (message.timerNote) {
                             TimerLine(message, peer.shownName)
+                        } else if (message.movedNote) {
+                            Line(stringResource(R.string.moved_line, peer.shownName), message, onHold = { onDelete(message) })
                         } else if (message.deleted) {
                             // Held, the line goes too, from this device alone.
                             Line(

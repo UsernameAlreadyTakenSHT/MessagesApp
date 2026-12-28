@@ -229,6 +229,7 @@
     <string name="group_delete">Delete group</string>
     <string name="group_delete_title">Delete %1$s?</string>
     <string name="group_delete_body">The group ends for everyone.</string>
+    <string name="moved_line">%1$s moved to another phone</string>
     <string name="deleted_line_own">You deleted a message</string>
     <string name="deleted_line">%1$s deleted a message</string>
     <string name="message_delete_body_theirs">It is deleted from this phone only.</string>
@@ -276,6 +277,16 @@
     <string name="profile_new">New profile</string>
     <string name="profile_new_help">A new identity is created on this phone. The app restarts on it.</string>
     <string name="profile_new_confirm">Create</string>
+    <string name="move_out_title">Move to another phone</string>
+    <string name="move_out_help">This profile is erased from this phone once the file is saved.</string>
+    <string name="move_out_confirm">Save file</string>
+    <string name="move_out_failed">The file could not be saved. Nothing was erased.</string>
+    <string name="move_in_title">Profile from another phone</string>
+    <string name="move_in_confirm">Choose file</string>
+    <string name="move_in_failed">Wrong passphrase, or not a profile file.</string>
+    <string name="move_passphrase">Passphrase</string>
+    <string name="move_passphrase_again">Passphrase again</string>
+    <string name="move_passphrase_rule">8 characters or more</string>
     <string name="profile_delete">Delete %1$s</string>
     <string name="profile_delete_body">Its identity, contacts and conversations will be erased from this phone. This cannot be undone.</string>
 

@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
 
                 val hasProfile by app.hasProfile.collectAsState()
                 if (!hasProfile) {
-                    WelcomeScreen(app.suggestedName) { name ->
+                    WelcomeScreen(app.suggestedName, onLeave = app.lock::expectReturn, onMoveIn = app::moveIn) { name ->
                         app.createProfile(name)
                         if (permissionMissing) requestPermissions()
                     }

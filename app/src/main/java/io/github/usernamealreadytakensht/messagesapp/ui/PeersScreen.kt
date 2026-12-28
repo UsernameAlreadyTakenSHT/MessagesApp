@@ -438,6 +438,9 @@ fun OwnProfile(viewModel: AppViewModel, onDismiss: () -> Unit) {
         hidden = viewModel.hidden.collectAsState().value,
         lockKind = viewModel.lockKind.collectAsState().value,
         onHide = viewModel::hideProfile,
+        onLeave = viewModel::expectReturn,
+        onMoveOut = viewModel::moveOut,
+        onMoveIn = viewModel::moveIn,
         onDismiss = onDismiss,
     )
 }

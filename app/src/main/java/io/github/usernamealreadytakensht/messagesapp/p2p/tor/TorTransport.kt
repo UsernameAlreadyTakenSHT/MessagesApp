@@ -155,7 +155,7 @@ class TorTransport(
                 return@synchronized null
             }
             close(INVITE, forget = true)
-            open(control, INVITE) { node.accept(it, Transport.TOR) }
+            open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) }
             announced()
         }
         if (now == null) {
@@ -176,7 +176,7 @@ class TorTransport(
             invitations = on
             val control = control ?: return@synchronized null
             if (on == (INVITE in services)) return@synchronized null
-            if (on) open(control, INVITE) { node.accept(it, Transport.TOR) } else close(INVITE, forget = false)
+            if (on) open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) } else close(INVITE, forget = false)
             announced()
         } ?: return@withContext
         onEvent(if (now.second == null) "Invitations closed: the link leads nowhere" else "Invitations open at ${now.second?.take(8)}…")
@@ -361,9 +361,9 @@ class TorTransport(
 
         val now = synchronized(publishing) {
             this.control = control
-            if (invitations) open(control, INVITE) { node.accept(it, Transport.TOR) }
+            if (invitations) open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) }
             if (keys.load(SHARED) != null) {
-                open(control, SHARED) { node.accept(it, Transport.TOR) }
+                open(control, SHARED) { node.accept(it, Transport.TOR, door = SHARED) }
                 // Nobody left to wait for, as when there is no contact at all.
                 retireShared()
             }
@@ -439,7 +439,7 @@ class TorTransport(
                 // Looked up again: it may have been left since the list was made.
                 if (node.groups.value[id]?.isLive != true) return@mapNotNull null
                 try {
-                    id to open(control, GROUP + id) { node.accept(it, Transport.TOR, member = true) }.onion
+                    id to open(control, GROUP + id) { node.accept(it, Transport.TOR, member = true, door = GROUP + id) }.onion
                 } catch (e: IOException) {
                     onEvent("Cannot make a Tor address for a group: ${e.message}")
                     null
@@ -505,7 +505,7 @@ class TorTransport(
                     duplex.close()
                     return@withLock
                 }
-                val who = node.accept(duplex, Transport.TOR, invited = true) ?: return@withLock
+                val who = node.accept(duplex, Transport.TOR, invited = true, door = name) ?: return@withLock
                 withContext(Dispatchers.IO) {
                     synchronized(publishing) {
                         close(name, forget = true)
@@ -651,7 +651,7 @@ class TorTransport(
         const val ONE_TIME_LINK_LIFE_MS = 7L * 24 * 3_600_000
 
         /** Followed by a contact's id: the key of the address that contact was given. */
-        private const val PEER = "peer_"
+        const val PEER = "peer_"
 
         /** Followed by a group's id: the key of the address the others of that group were given. */
         private const val GROUP = "group_"

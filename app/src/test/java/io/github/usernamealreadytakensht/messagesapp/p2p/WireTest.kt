@@ -41,6 +41,7 @@ class WireTest {
             Frame.Live("typing th"),
             Frame.Live(""),
             Frame.LiveShown,
+            Frame.MovedSeen,
             Frame.Delete("a", true, quiet = true),
             Frame.Delete("a", false),
             Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "Trio", 3, listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), true), GroupMember("c".repeat(32), "Carol"))),

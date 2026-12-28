@@ -75,8 +75,15 @@ fun ProfileSheet(
     hidden: Boolean,
     lockKind: LockKind,
     onHide: suspend (String?) -> Boolean,
+    onLeave: () -> Unit,
+    onMoveOut: MoveProfile,
+    onMoveIn: MoveProfile,
     onDismiss: () -> Unit,
 ) {
+    var movingOut by rememberSaveable { mutableStateOf(false) }
+    var movingIn by rememberSaveable { mutableStateOf(false) }
+    if (movingOut) MoveOutDialog(onLeave, onMoveOut, onDismiss = { movingOut = false })
+    if (movingIn) MoveInDialog(onLeave, onMoveIn, onDismiss = { movingIn = false })
     var hiding by rememberSaveable { mutableStateOf(false) }
     val coded = lockKind == LockKind.PIN || lockKind == LockKind.PASSWORD
     if (hiding && coded) {
@@ -383,6 +390,16 @@ fun ProfileSheet(
                 )
             }
 
+            Text(
+                stringResource(R.string.move_out_title),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(role = Role.Button) { movingOut = true }
+                    .padding(vertical = 12.dp),
+            )
+
             Text(stringResource(R.string.profiles_other), style = MaterialTheme.typography.titleMedium)
             Text(
                 stringResource(R.string.profiles_help),
@@ -412,8 +429,13 @@ fun ProfileSheet(
                     }
                 }
             }
-            FilledTonalButton(onClick = { creating = true }, shapes = ButtonDefaults.shapes()) {
-                Text(stringResource(R.string.profile_new))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { creating = true }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.profile_new))
+                }
+                TextButton(onClick = { movingIn = true }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.move_in_title))
+                }
             }
         }
     }

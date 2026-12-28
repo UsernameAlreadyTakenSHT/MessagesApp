@@ -4,7 +4,11 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
  * Who a device is: an id derived from its public key (see [Keys.fingerprint]) and a display
  * name. The id cannot be chosen or copied; the name can.
  */
-data class Identity(val id: String, val name: String)
+/**
+ * @property was the ids it proved it comes after, oldest first: a profile that moved to
+ *   another device has another key there, see [Succession].
+ */
+data class Identity(val id: String, val name: String, val was: List<String> = emptyList())
 
 /** The ways two devices can be linked, in order of preference. */
 enum class Transport {
@@ -215,13 +219,18 @@ data class ChatMessage(
     val unedited: String? = null,
     /** Its writer deleted it: only the line that says so is left, see [entombed]. */
     val deleted: Boolean = false,
+    /**
+     * Set on what stands in a conversation to say that the contact moved to another device,
+     * and has another key since. Written here, it does not travel.
+     */
+    val movedNote: Boolean = false,
     /** In a group, who wrote it; null for what was written here, and outside of groups. */
     val author: String? = null,
     /** In a group, who of the others has yet to say that it arrived. */
     val waiting: Set<String> = emptySet(),
 ) {
     /** Whether it is a line that says something happened, and not something someone wrote. */
-    val isLine: Boolean get() = capture != null || timerNote || deleted
+    val isLine: Boolean get() = capture != null || timerNote || deleted || movedNote
 
     /**
      * What is left in the place of a message its writer deleted: that there was one, when, and

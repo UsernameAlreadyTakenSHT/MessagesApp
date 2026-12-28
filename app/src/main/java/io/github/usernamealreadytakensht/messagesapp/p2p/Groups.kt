@@ -45,6 +45,14 @@ data class Group(
 
     fun member(id: String): GroupMember? = members.firstOrNull { it.id == id }
 
+    /** The same group with [new] wherever [old] stood: a profile that moved has another id. */
+    fun replacing(old: String, new: String): Group = copy(
+        admin = if (admin == old) new else admin,
+        members = members.map { if (it.id == old) it.copy(id = new) else it }.distinctBy { it.id },
+        told = if (old in told) told - old + new else told,
+        gone = if (old in gone) gone - old + new else gone,
+    )
+
     /** The list changed: one more time, of which nobody has heard yet. */
     fun changed(members: List<GroupMember> = this.members, name: String = this.name): Group =
         copy(members = members, name = name, rev = rev + 1, told = emptySet())

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import org.json.JSONArray
 import kotlinx.coroutines.flow.first
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
@@ -923,6 +924,7 @@ class P2pNode(
      *   the other end may ask to be a contact even while [acceptsRequests] says no.
      * @param member the stream came by the way given to the members of a group: a stranger at
      *   the other end is let in if it is one of them, for the group and nothing else.
+     * @param door the name of that way, if it has one, see [restoreSuccession].
      */
     suspend fun accept(
         duplex: Duplex,
@@ -930,9 +932,10 @@ class P2pNode(
         expected: String? = null,
         invited: Boolean = false,
         member: Boolean = false,
+        door: String? = null,
     ): String? {
         try {
-            val link = handshake(duplex, transport, initiatedByUs = false, expected)
+            val link = handshake(duplex, transport, initiatedByUs = false, expected, door)
             return if (adopt(link, null, invited, member)) link.remote.id else null
         } catch (e: IOException) {
             note("Incoming $transport connection dropped: ${e.message}")
@@ -1343,6 +1346,7 @@ class P2pNode(
         transport: Transport,
         initiatedByUs: Boolean,
         expected: String? = null,
+        door: String? = null,
     ): PeerLink =
         withContext(Dispatchers.IO) {
             // Closing the stream is what unblocks a read that would otherwise wait forever.
@@ -1351,7 +1355,10 @@ class P2pNode(
                 duplex.close()
             }
             try {
-                PeerLink.open(duplex, transport, signer, noiseStatic, name, initiatedByUs, now(), expected)
+                PeerLink.open(duplex, transport, signer, noiseStatic, name, initiatedByUs, now(), expected) { peerId ->
+                    // Whoever comes by a way given out before the move knows the key of before.
+                    moved?.takeIf { peerId in _untold.value || (door != null && door in movedDoors) }
+                }
             } finally {
                 watchdog.cancel()
             }
@@ -1374,6 +1381,16 @@ class P2pNode(
                 note("Refused ${link.remote.name} (${peerId.take(6)}): blocked")
                 return@withLock false
             }
+            if (link.remote.was.any { it in _blocked.value }) {
+                note("Refused ${link.remote.name} (${peerId.take(6)}): blocked under the key it had before")
+                return@withLock false
+            }
+            // Someone that moved to another device comes back under another key, and stays who
+            // it was here. The first to come is the one: a second finds nobody to follow.
+            link.remote.was.lastOrNull { old ->
+                old != id && old != peerId &&
+                    (_peers.value[old]?.let { it.isContact || it.isRequest } == true || sharesGroup(old))
+            }?.let { succeed(it, peerId, link.remote.name) }
             val before = _peers.value[peerId]
             val unknown = before?.isContact != true && before?.isRequest != true
             // Someone met in a group, here for the group: neither a contact nor someone who asks.
@@ -1446,6 +1463,13 @@ class P2pNode(
                 sendTimer(link)
                 resendFailed(link)
             }
+            if (link.remote.was.isNotEmpty() && (contact || sharesGroup(peerId))) {
+                try {
+                    link.send(Frame.MovedSeen)
+                } catch (_: IOException) {
+                    // Said again the next time it shows its proof.
+                }
+            }
             flushGroups(peerId, connect = false)
         }
         return true
@@ -1457,7 +1481,8 @@ class P2pNode(
             while (true) {
                 val frame = link.read()
                 val known = _peers.value[peerId]
-                if (known?.isContact != true && known?.isRequest != true && !frame.isOfGroups && frame != Frame.Ping) {
+                val heard = frame.isOfGroups || frame == Frame.Ping || frame == Frame.MovedSeen
+                if (known?.isContact != true && known?.isRequest != true && !heard) {
                     // Someone met in a group is listened to about the group. Writing outside
                     // of it is asking to be a contact, where that is taken.
                     if (frame !is Frame.Text || !asks(peerId)) continue
@@ -1562,6 +1587,7 @@ class P2pNode(
 
                     is Frame.Address -> setOnion(peerId, frame.onion, frame.invite)
                     is Frame.Timer -> adoptTimer(peerId, frame)
+                    Frame.MovedSeen -> if (known?.isContact == true || sharesGroup(peerId)) _untold.update { it - peerId }
                     Frame.Ping -> link.send(Frame.Pong)
                     else -> Unit
                 }
@@ -1885,6 +1911,105 @@ class P2pNode(
      * one is in [messages] under the id of the group.
      */
     val groups: StateFlow<Map<String, Group>> = _groups.asStateFlow()
+
+    /** What this profile shows to prove it comes after the key it had on another device, see [Succession]. */
+    @Volatile
+    private var moved: JSONArray? = null
+    private val _untold = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The ways in that were given out before the move, by name: who comes by one is shown the proof. */
+    @Volatile
+    private var movedDoors: Set<String> = emptySet()
+
+    /** The way in named [door] was made anew: nobody who comes by it knows the old key. */
+    fun closeMovedDoor(door: String) {
+        movedDoors = movedDoors - door
+    }
+
+    /** Those who have yet to see that proof: they know this profile under its old key. */
+    val untold: StateFlow<Set<String>> = _untold.asStateFlow()
+
+    /**
+     * This profile came from another device: [chain] proves it, and is shown to each of
+     * [untold] when a link is made with them, until they say they took it; and to whoever
+     * comes by one of [doors], ways in that were given out under the old key.
+     */
+    fun restoreSuccession(chain: JSONArray?, untold: Set<String>, doors: Set<String> = emptySet()) {
+        moved = chain?.takeIf { it.length() > 0 }
+        _untold.value = if (moved == null) emptySet() else untold
+        movedDoors = if (moved == null) emptySet() else doors
+    }
+
+    /**
+     * [old] moved to another device, where it is [new]: all that was kept under the one is
+     * kept under the other from now on. Called under [lock].
+     */
+    private fun succeed(old: String, new: String, name: String) {
+        val was = _peers.value[old]
+        // Someone only met in a group has nothing here but its place in it.
+        val known = was != null && (was.isContact || was.isRequest)
+        _peers.update { peers ->
+            val there = peers[new]
+            if (was == null || !known) return@update peers - old
+            (peers - old) + (new to was.copy(
+                id = new,
+                name = name,
+                state = there?.state ?: LinkState.DISCONNECTED,
+                routes = there?.routes.orEmpty(),
+                linkedVia = there?.linkedVia,
+                isContact = was.isContact || there?.isContact == true,
+                isRequest = was.isRequest && there?.isContact != true,
+                isVerified = was.isVerified || there?.isVerified == true,
+            ))
+        }
+        // The address made for the old key is not handed to the new one: it gets its own.
+        ownAddresses.update { it - old }
+        val time = now()
+        _messages.update { all ->
+            val line = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                peerId = new,
+                text = "",
+                timestamp = time,
+                outgoing = false,
+                status = ChatMessage.Status.RECEIVED,
+                encrypted = null,
+                movedNote = true,
+            )
+            val moved = (all[old].orEmpty().map { it.copy(peerId = new) } + all[new].orEmpty()).sortedBy { it.timestamp } +
+                listOfNotNull(line.takeIf { was?.isContact == true })
+            (if (known && moved.isNotEmpty()) (all - old) + (new to moved) else all - old).mapValues { (key, conversation) ->
+                // In the groups, what it wrote is its own still, and what waits for it waits still.
+                if (!Groups.isId(key) || conversation.none { it.author == old || old in it.waiting }) return@mapValues conversation
+                conversation.map { message ->
+                    if (message.author != old && old !in message.waiting) return@map message
+                    message.copy(
+                        author = if (message.author == old) new else message.author,
+                        waiting = if (old in message.waiting) message.waiting - old + new else message.waiting,
+                    )
+                }
+            }
+        }
+        _deletions.update { all -> all[old]?.let { (all - old) + (new to it + all[new].orEmpty()) } ?: all }
+        val retold = ArrayList<String>()
+        _groups.update { all ->
+            retold.clear()
+            all.mapValues { (_, group) ->
+                if (group.admin != old && group.member(old) == null && old !in group.told && old !in group.gone) return@mapValues group
+                val members = group.members.map { if (it.id == old) it.copy(id = new, name = name) else it }.distinctBy { it.id }
+                val next = group.copy(
+                    admin = if (group.admin == old) new else group.admin,
+                    members = members,
+                    told = if (old in group.told) group.told - old + new else group.told,
+                    gone = if (old in group.gone) group.gone - old + new else group.gone,
+                )
+                // Made here: the others of the group learn it from the list, as any change to it.
+                if (group.admin == id && group.member(old) != null) next.changed().also { retold += group.id } else next
+            }
+        }
+        note("${old.take(6)} moved to another device, where it is ${new.take(6)}")
+        retold.forEach(::tellGroup)
+    }
 
     /** Puts back the groups of a previous run. */
     fun restoreGroups(groups: Collection<Group>) {
