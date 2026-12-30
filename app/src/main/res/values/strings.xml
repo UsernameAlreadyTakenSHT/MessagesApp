@@ -215,7 +215,6 @@
     <string name="group_invited">%1$s invites you to this group.</string>
     <string name="group_join">Join</string>
     <string name="group_decline">Decline</string>
-    <string name="group_info">Members</string>
     <string name="group_admin">Admin</string>
     <string name="group_member_invited">Invited</string>
     <string name="group_you">You</string>

@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.MediaFiles
+import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
+import java.io.File
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -92,6 +95,10 @@ fun GroupScreen(
     selfId: String,
     messages: List<ChatMessage>,
     peers: List<PeerInfo>,
+    media: MediaFiles,
+    transfers: Map<String, Transfer>,
+    newCaptureFile: () -> File,
+    onExpectReturn: () -> Unit,
     onSend: (String) -> Unit,
     onDelete: (ChatMessage) -> Unit,
     onJoin: () -> Unit,
@@ -102,116 +109,47 @@ fun GroupScreen(
     onBack: () -> Unit,
 ) {
     var membersOpen by rememberSaveable { mutableStateOf(false) }
-    var held by remember { mutableStateOf<ChatMessage?>(null) }
     // The name the user gave a contact comes before the one the group knows them by.
     val known = remember(peers) { peers.associateBy { it.id } }
     val nameOf = { id: String -> known[id]?.takeIf { it.isContact }?.shownName ?: group.member(id)?.name ?: id.take(8) }
+    val talk = Talk(group.id, group.name, group = true, nameOf = { message -> message.author?.let(nameOf) ?: group.name })
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
-                    }
-                },
-                title = {
-                    Row(
-                        Modifier.clickable { membersOpen = true },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Avatar(group.name, connected = false)
-                        Column {
-                            Text(group.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                pluralStringResource(R.plurals.group_members, group.members.size, group.members.size),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { membersOpen = true }) {
-                        Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.group_info))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding()
-                .fillMaxSize()
-        ) {
-            val list = rememberLazyListState()
-            // What was just written, here or by someone else, is what there is to read. A message
-            // that goes leaves the list where it is.
-            val shown = remember { IntArray(1) }
-            LaunchedEffect(messages.size) {
-                val more = messages.size > shown[0]
-                shown[0] = messages.size
-                if (more) list.scrollToItem(messages.lastIndex)
-            }
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                state = list,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+    Conversation(
+        talk,
+        Abilities.WORDS,
+        {
+            ConversationTitle(
+                group.name, connected = false,
+                state = pluralStringResource(R.plurals.group_members, group.members.size, group.members.size),
+                timer = null,
             ) {
-                itemsIndexed(messages, key = { _, message -> (if (message.outgoing) "o" else "i") + message.id }) { index, message ->
-                    val author = message.author
-                    if (message.deleted) {
-                        val what = if (message.outgoing || author == null) {
-                            stringResource(R.string.deleted_line_own)
-                        } else {
-                            stringResource(R.string.deleted_line, nameOf(author))
-                        }
-                        Line(what, message, onHold = { onDelete(message) })
-                    } else {
-                        // Named once for several in a row from the same person.
-                        val before = messages.getOrNull(index - 1)
-                        val named = author != null && (before == null || before.deleted || before.author != author)
-                        GroupBubble(message, if (named && author != null) nameOf(author) else null, onHold = { held = message })
-                    }
-                }
+                Text(group.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (group.joined) {
-                GroupInput(onSend)
-            } else {
-                Invitation(nameOf(group.admin), onJoin = onJoin, onDecline = onLeave)
-            }
-        }
-    }
-
-    held?.let { message ->
-        val context = LocalContext.current
-        ModalBottomSheet(onDismissRequest = { held = null }) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.message_copy)) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable {
-                        Clip.copy(context, message.text)
-                        held = null
-                    },
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.message_delete), color = MaterialTheme.colorScheme.error) },
-                    supportingContent = if (message.outgoing) null else {
-                        { Text(stringResource(R.string.message_delete_body_theirs)) }
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable {
-                        onDelete(message)
-                        held = null
-                    },
-                )
-            }
-        }
+        },
+        messages, media, transfers, newCaptureFile, onExpectReturn,
+        onSend = { text, _ -> onSend(text) },
+        onCamera = {},
+        onVoice = { _, _, _ -> },
+        onPickMedia = { _, _ -> },
+        onPickFile = { _, _ -> },
+        onSaveFile = { _, _ -> },
+        veil = false,
+        onUnveil = {},
+        liveText = null,
+        liveShown = false,
+        onLive = {},
+        answering = null,
+        onAnswer = {},
+        onOpenOnce = { null },
+        onSpendOnce = {},
+        onDelete = onDelete,
+        onEdit = { _, _ -> false },
+        onReact = { _, _ -> },
+        // Someone who was asked in answers first; writing comes after.
+        footer = if (group.joined) null else ({ Invitation(nameOf(group.admin), onJoin = onJoin, onDecline = onLeave) }),
+        onBack = onBack,
+    ) {
+        membersOpen = true
     }
 
     if (membersOpen) {
@@ -229,116 +167,6 @@ fun GroupScreen(
             },
             onDismiss = { membersOpen = false },
         )
-    }
-}
-
-@Composable
-private fun GroupBubble(message: ChatMessage, author: String?, onHold: () -> Unit) {
-    val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
-    val mine = message.outgoing
-    // Round everywhere except the corner that points at whoever is speaking.
-    val shape = if (mine) {
-        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 24.dp, bottomEnd = 6.dp)
-    } else {
-        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 24.dp)
-    }
-    val container = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
-    val content = if (mine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val status = when (message.status) {
-        ChatMessage.Status.SENDING -> stringResource(R.string.status_sending)
-        ChatMessage.Status.SENT -> stringResource(R.string.status_sent)
-        ChatMessage.Status.DELIVERED -> stringResource(R.string.status_delivered)
-        else -> null
-    }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-        if (author != null) {
-            Text(
-                author,
-                Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Column(
-            Modifier
-                .widthIn(max = 300.dp)
-                .clip(shape)
-                .background(container)
-                .combinedClickable(onLongClick = onHold, onClick = {})
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            Text(
-                remember(message.text) { withEmojis(message.text) },
-                Modifier.align(Alignment.Start),
-                style = MaterialTheme.typography.bodyLarge,
-                color = content,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val faint = content.copy(alpha = 0.7f)
-                Text(timeFormat.format(Date(message.timestamp)), style = MaterialTheme.typography.labelSmall, color = faint)
-                if (message.encrypted == true) {
-                    Icon(
-                        Icons.Filled.Lock,
-                        contentDescription = stringResource(R.string.message_encrypted),
-                        modifier = Modifier.size(12.dp),
-                        tint = faint,
-                    )
-                }
-                if (mine && status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = faint)
-            }
-        }
-    }
-}
-
-@Composable
-private fun GroupInput(onSend: (String) -> Unit) {
-    var draft by rememberSaveable { mutableStateOf("") }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        BasicTextField(
-            value = draft,
-            onValueChange = { draft = it.take(P2pNode.MAX_TEXT) },
-            modifier = Modifier.weight(1f),
-            visualTransformation = EmojiTransformation,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            maxLines = 5,
-            decorationBox = { field ->
-                Box(
-                    Modifier
-                        .heightIn(min = 44.dp)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(22.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            stringResource(R.string.message_hint),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    field()
-                }
-            },
-        )
-        FilledIconButton(
-            onClick = {
-                onSend(draft)
-                draft = ""
-            },
-            enabled = draft.isNotBlank(),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.send))
-        }
     }
 }
 

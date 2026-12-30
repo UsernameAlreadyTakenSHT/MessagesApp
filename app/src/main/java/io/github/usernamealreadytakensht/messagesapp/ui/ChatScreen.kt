@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.lazy.itemsIndexed
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import android.os.Build
 import androidx.compose.ui.draw.blur
@@ -233,7 +234,14 @@ fun ChatScreen(
     } else {
         kept.SaveableStateProvider("conversation") {
             Conversation(
-                peer, torOn, messages, media, transfers, newCaptureFile, onExpectReturn,
+                Talk(peer.id, peer.shownName, peer.isRequest, peer.state == LinkState.CONNECTED, nameOf = { peer.shownName }),
+                Abilities.ALL,
+                {
+                    ConversationTitle(peer.shownName, peer.state == LinkState.CONNECTED, stateLabel(peer, torOn), peer.timer) {
+                        PeerName(peer, MaterialTheme.typography.titleMedium)
+                    }
+                },
+                messages, media, transfers, newCaptureFile, onExpectReturn,
                 onSend = { text, once ->
                     onSend(text, once, reply)
                     sent()
@@ -263,10 +271,8 @@ fun ChatScreen(
                 onSpendOnce = onSpendOnce,
                 onDelete = onDelete,
                 onEdit = onEdit,
-                namesake = namesake,
                 onReact = onReact,
-                onAccept = onAccept,
-                onBlock = onBlock,
+                footer = if (peer.isRequest) ({ RequestBar(peer.shownName, namesake, onAccept, onBlock) }) else null,
                 onBack = onBack,
             ) {
                 contactOpen = true
@@ -275,12 +281,77 @@ fun ChatScreen(
     }
 }
 
-/** The conversation itself: who it is with, what was said, and where to write. */
+/** Who a conversation is with, as its screen needs to know it: one person, or a group. */
+internal class Talk(
+    val id: String,
+    val name: String,
+    /** Someone who asked to be a contact and has no answer yet: nothing is done with what they wrote. */
+    val isRequest: Boolean = false,
+    val connected: Boolean = true,
+    val group: Boolean = false,
+    /** Who wrote a message that was not written here, as the user knows them. */
+    val nameOf: (ChatMessage) -> String,
+)
+
+/** What can be done in a conversation besides writing words and deleting them. */
+internal class Abilities(
+    val reply: Boolean,
+    val react: Boolean,
+    val edit: Boolean,
+    val once: Boolean,
+    val attach: Boolean,
+    val voice: Boolean,
+    val live: Boolean,
+) {
+    companion object {
+        val ALL = Abilities(reply = true, react = true, edit = true, once = true, attach = true, voice = true, live = true)
+        val WORDS = Abilities(reply = false, react = false, edit = false, once = false, attach = false, voice = false, live = false)
+    }
+}
+
+/** What stands at the top of a conversation: who it is with, how they are reached, how long messages stay. */
+@Composable
+internal fun ConversationTitle(avatar: String, connected: Boolean, state: String, timer: MessageTimer?, name: @Composable () -> Unit) {
+    Avatar(avatar, connected = connected)
+    Column {
+        name()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                state,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Messages written here from now on will go: said where it shows.
+            if (timer != null) {
+                Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(13.dp))
+                Text(
+                    timerBrief(timer),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The conversation itself: who it is with, what was said, and where to write. The same for
+ * one person and for a group. [footer], when there is one, takes the place of the field.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Conversation(
-    peer: PeerInfo,
-    torOn: Boolean,
+internal fun Conversation(
+    talk: Talk,
+    can: Abilities,
+    title: @Composable () -> Unit,
     messages: List<ChatMessage>,
     media: MediaFiles,
     transfers: Map<String, Transfer>,
@@ -303,15 +374,13 @@ private fun Conversation(
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
     onEdit: (ChatMessage, String) -> Boolean,
-    namesake: String?,
     onReact: (ChatMessage, emoji: String?) -> Unit,
-    onAccept: () -> Unit,
-    onBlock: () -> Unit,
+    footer: (@Composable () -> Unit)?,
     onBack: () -> Unit,
     onOpenContact: () -> Unit,
 ) {
     // The message whose words are being changed, if any: it is in the field until sent or given up.
-    var editingId by rememberSaveable(peer.id) { mutableStateOf<String?>(null) }
+    var editingId by rememberSaveable(talk.id) { mutableStateOf<String?>(null) }
     val editing = editingId?.let { id -> messages.firstOrNull { it.outgoing && it.id == id } }
     // The picture or the film looked at over the whole screen, if any.
     var viewing by remember { mutableStateOf<Attachment?>(null) }
@@ -402,32 +471,7 @@ private fun Conversation(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Avatar(peer.shownName, connected = peer.state == LinkState.CONNECTED)
-                        Column {
-                            PeerName(peer, MaterialTheme.typography.titleMedium)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    stateLabel(peer, torOn),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                // Messages written here from now on will go: said where it shows.
-                                peer.timer?.let { timer ->
-                                    Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(13.dp))
-                                    Text(
-                                        timerBrief(timer),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                        title()
                     }
                 },
                 navigationIcon = {
@@ -479,19 +523,19 @@ private fun Conversation(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(messages, key = { (if (it.outgoing) "out-" else "in-") + it.id }) { message ->
+                    itemsIndexed(messages, key = { _, it -> (if (it.outgoing) "out-" else "in-") + it.id }) { index, message ->
                         val capture = message.capture
                         if (capture != null) {
-                            CaptureLine(message, capture, peer.shownName)
+                            CaptureLine(message, capture, talk.nameOf(message))
                         } else if (message.timerNote) {
-                            TimerLine(message, peer.shownName)
+                            TimerLine(message, talk.nameOf(message))
                         } else if (message.movedNote) {
-                            Line(stringResource(R.string.moved_line, peer.shownName), message, onHold = { onDelete(message) })
+                            Line(stringResource(R.string.moved_line, talk.nameOf(message)), message, onHold = { onDelete(message) })
                         } else if (message.deleted) {
                             // Held, the line goes too, from this device alone.
                             Line(
                                 if (message.outgoing) stringResource(R.string.deleted_line_own)
-                                else stringResource(R.string.deleted_line, peer.shownName),
+                                else stringResource(R.string.deleted_line, talk.nameOf(message)),
                                 message,
                                 onHold = { onDelete(message) },
                             )
@@ -503,10 +547,15 @@ private fun Conversation(
                             }
                             // Hidden until touched: nothing can be done with it before that.
                             val veiled = veil && message.hides && !message.seen
+                            // In a group, who wrote it: said once for several in a row from the same person.
+                            val before = messages.getOrNull(index - 1)
+                            val named = talk.group && !message.outgoing &&
+                                (before == null || before.isLine || before.outgoing || before.author != message.author)
                             Bubble(
-                                message, peer.shownName, media, voice,
+                                message, talk.name, if (named) talk.nameOf(message) else null,
+                                answered?.let(talk.nameOf).orEmpty(), media, voice,
                                 onUnveil = if (veiled) ({ onUnveil(message) }) else null,
-                                transfer = if (message.outgoing) transfers[Transfer.key(peer.id, message.id, true)] else null,
+                                transfer = if (message.outgoing) transfers[Transfer.key(talk.id, message.id, true)] else null,
                                 quoted = answered,
                                 onJump = {
                                     val index = messages.indexOf(answered)
@@ -520,15 +569,15 @@ private fun Conversation(
                                     }
                                 },
                                 // Opened by whoever it was written to, and by a contact's reader alone.
-                                onReveal = if (!peer.isRequest && !message.outgoing && message.once?.opened == false) {
+                                onReveal = if (!talk.isRequest && !message.outgoing && message.once?.opened == false) {
                                     { revealing = onOpenOnce(message) }
                                 } else {
                                     null
                                 },
-                                onReply = if (peer.isRequest || veiled) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
-                                onDelete = if (peer.isRequest) null else ({ onDelete(message) }),
-                                onEdit = if (peer.isRequest || !message.outgoing) null else ({ editingId = message.id }),
-                                onReact = if (peer.isRequest || veiled) null else ({ emoji -> onReact(message, emoji) }),
+                                onReply = if (talk.isRequest || veiled || !can.reply) null else ({ onAnswer(Reply(message.id, message.outgoing)) }),
+                                onDelete = if (talk.isRequest) null else ({ onDelete(message) }),
+                                onEdit = if (talk.isRequest || !message.outgoing || !can.edit) null else ({ editingId = message.id }),
+                                onReact = if (talk.isRequest || veiled || !can.react) null else ({ emoji -> onReact(message, emoji) }),
                             )
                         }
                     }
@@ -536,7 +585,7 @@ private fun Conversation(
             }
 
             // What is arriving shows once it is all there: until then, only that it is on its way.
-            transfers.values.filter { it.peerId == peer.id && !it.outgoing }.forEach { transfer ->
+            transfers.values.filter { it.peerId == talk.id && !it.outgoing }.forEach { transfer ->
                 Text(
                     stringResource(
                         when (transfer.kind) {
@@ -557,20 +606,23 @@ private fun Conversation(
             }
 
             // Someone who asked gets an answer first; writing comes after.
-            if (peer.isRequest) {
-                RequestBar(peer.shownName, namesake, onAccept, onBlock)
+            if (footer != null) {
+                footer()
             } else {
                 // What they are writing right now and show without sending: under the last message.
                 if (liveText != null) LiveBubble(liveText)
                 MessageInput(
                     onSend, newCaptureFile, onExpectReturn, onCamera, onVoice,
-                    connected = peer.state == LinkState.CONNECTED,
+                    connected = talk.connected,
+                    can = can,
                     liveShown = liveShown,
                     onLive = onLive,
                     onPickMedia = onPickMedia,
                     onPickFile = onPickFile,
                     answered = answering?.let { asked -> messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing } },
-                    peerName = peer.shownName,
+                    peerName = answering?.let { asked ->
+                        messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing }
+                    }?.let(talk.nameOf) ?: talk.name,
                     onCancelAnswer = { onAnswer(null) },
                     editing = editing,
                     onEdit = { text ->
@@ -785,6 +837,9 @@ private fun OnceRow(message: ChatMessage, once: Once, content: Color, canOpen: B
 private fun Bubble(
     message: ChatMessage,
     peerName: String,
+    /** Who wrote it, where that has to be said: above the first of theirs in a row, in a group. */
+    author: String?,
+    quotedName: String,
     media: MediaFiles,
     voice: VoicePlayer,
     onUnveil: (() -> Unit)?,
@@ -958,6 +1013,17 @@ private fun Bubble(
             .offset { IntOffset(pulled.roundToInt(), 0) },
         horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
     ) {
+        if (author != null) {
+            Text(
+                author,
+                Modifier.padding(start = 12.dp, top = 6.dp, bottom = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Box(
             Modifier
                 .widthIn(max = 300.dp)
@@ -1077,7 +1143,7 @@ private fun Bubble(
                 val answers = message.reply != null
                 if (answers) {
                     Quote(
-                        quoted, peerName, content,
+                        quoted, quotedName, content,
                         Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (visual) 8.dp else 0.dp),
                         onJump,
                     )
@@ -1414,6 +1480,7 @@ private fun MessageInput(
     onCamera: () -> Unit,
     onVoice: (File, durationMs: Long, Once?) -> Unit,
     connected: Boolean,
+    can: Abilities,
     liveShown: Boolean,
     onLive: (String) -> Unit,
     onPickMedia: (Uri, Once?) -> Unit,
@@ -1739,17 +1806,19 @@ private fun MessageInput(
             },
         )
         // A picture, a film, a file or a voice in place of words.
-        IconButton(
-            onClick = {
-                keyboard?.hide()
-                attachOpen = true
-            },
-            modifier = Modifier.size(44.dp),
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.attach_open))
+        if (can.attach) {
+            IconButton(
+                onClick = {
+                    keyboard?.hide()
+                    attachOpen = true
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.attach_open))
+            }
         }
         // Live, there is nothing to send: what is written is already where it goes.
-        if (draft.text.isNotBlank() && !live) {
+        if ((draft.text.isNotBlank() || !can.voice) && !live) {
             // Touched, it sends. Held down, it makes what is written a message looked at once,
             // or an ordinary one again: the arrow changes colour, and the choice shows above.
             val armed = onceChoice != ONCE_OFF && editing == null
@@ -1763,15 +1832,17 @@ private fun MessageInput(
                         onLongClickLabel = stringResource(if (armed) R.string.once_cancel else R.string.once_chip),
                         onLongClick = {
                             // What is already there is not made one to be looked at once.
-                            if (editing == null) {
+                            if (editing == null && can.once) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onceChoice = if (armed) ONCE_OFF else ONCE_UNTIL_CLOSED
                             }
                         },
                         onClick = {
-                            if (editing != null) onEdit(draft.text) else onSend(draft.text, onceOf(onceChoice))
-                            draft = TextFieldValue()
-                            onceChoice = ONCE_OFF
+                            if (draft.text.isNotBlank()) {
+                                if (editing != null) onEdit(draft.text) else onSend(draft.text, onceOf(onceChoice))
+                                draft = TextFieldValue()
+                                onceChoice = ONCE_OFF
+                            }
                         },
                     ),
                 contentAlignment = Alignment.Center,
