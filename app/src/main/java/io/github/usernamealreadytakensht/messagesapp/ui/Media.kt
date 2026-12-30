@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -234,6 +235,10 @@ internal class VoicePlayer(private val media: MediaFiles) {
     var failed by mutableStateOf<String?>(null)
         private set
 
+    /** Whether the voice last started was heard to its end. */
+    var ended by mutableStateOf(false)
+        private set
+
     /** How fast voices play: 1, 1.5 or 2 times. Kept from one voice to the next. */
     var speed by mutableFloatStateOf(1f)
         private set
@@ -275,6 +280,7 @@ internal class VoicePlayer(private val media: MediaFiles) {
         }
         stop()
         failed = null
+        ended = false
         try {
             val opened = SealedSource(media.open(attachment)).also { source = it }
             val made = MediaPlayer().also { player = it }
@@ -289,7 +295,12 @@ internal class VoicePlayer(private val media: MediaFiles) {
                     applySpeed()
                 }
             }
-            made.setOnCompletionListener { if (player === it) stop() }
+            made.setOnCompletionListener {
+                if (player === it) {
+                    stop()
+                    ended = true
+                }
+            }
             made.setOnErrorListener { failing, _, _ ->
                 if (player === failing) {
                     stop()
@@ -454,9 +465,13 @@ internal fun FullPicture(media: MediaFiles, attachment: Attachment) {
     )
 }
 
-/** A film, played from the kept file. Touching it stops it and starts it again. */
+/**
+ * A film, played from the kept file. Touching it stops it and starts it again. [onEnded] is
+ * told when it was played to its end.
+ */
 @Composable
-internal fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
+internal fun FilmPlayer(media: MediaFiles, attachment: Attachment, onEnded: (() -> Unit)? = null) {
+    val whenEnded by rememberUpdatedState(onEnded)
     val player = remember { MediaPlayer() }
     var released by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
@@ -485,6 +500,7 @@ internal fun FilmPlayer(media: MediaFiles, attachment: Attachment) {
                 running = false
                 ended = true
                 positionMs = durationMs
+                whenEnded?.invoke()
             }
             player.setOnErrorListener { _, _, _ ->
                 running = false

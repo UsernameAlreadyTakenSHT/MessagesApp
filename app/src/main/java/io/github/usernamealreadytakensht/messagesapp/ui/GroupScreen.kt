@@ -147,9 +147,13 @@ fun GroupScreen(
                 .fillMaxSize()
         ) {
             val list = rememberLazyListState()
-            // What was just written, here or by someone else, is what there is to read.
+            // What was just written, here or by someone else, is what there is to read. A message
+            // that goes leaves the list where it is.
+            val shown = remember { IntArray(1) }
             LaunchedEffect(messages.size) {
-                if (messages.isNotEmpty()) list.scrollToItem(messages.lastIndex)
+                val more = messages.size > shown[0]
+                shown[0] = messages.size
+                if (more) list.scrollToItem(messages.lastIndex)
             }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),

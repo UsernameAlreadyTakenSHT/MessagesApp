@@ -28,7 +28,9 @@ object ProfileFile {
     /** Argon2id with 64 MiB and 3 passes. */
     const val MEMORY_KIB = 65_536
     private const val ITERATIONS = 3
-    private const val MAX_MEMORY_KIB = 1_048_576
+
+    /** What a file may ask of the phone that opens it: twice what this version writes, and no more. */
+    private const val MAX_MEMORY_KIB = 2 * MEMORY_KIB
     private const val MAX_ITERATIONS = 16
 
     private val MAGIC = "MessagesApp profile 1\n".toByteArray()
@@ -73,10 +75,15 @@ object ProfileFile {
         val fields = ByteBuffer.wrap(file, MAGIC.size, 2 * Int.SIZE_BYTES)
         val memoryKib = fields.getInt()
         val iterations = fields.getInt()
-        // A file that asks for more than any phone has is not tried.
+        // A file that asks for more than a phone can give is not tried: what it asks for is
+        // read before anything proves the file is what it says.
         if (memoryKib !in 8..MAX_MEMORY_KIB || iterations !in 1..MAX_ITERATIONS) return null
         val salt = file.copyOfRange(headerSize - SALT_BYTES, headerSize)
-        val key = stretch(passphrase, salt, memoryKib, iterations)
+        val key = try {
+            stretch(passphrase, salt, memoryKib, iterations)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
         try {
             val cipher = Cipher.getInstance(AES_GCM)
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, file, headerSize, NONCE_BYTES))

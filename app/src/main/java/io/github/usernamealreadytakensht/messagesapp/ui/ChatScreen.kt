@@ -448,8 +448,13 @@ private fun Conversation(
                 .fillMaxSize()
         ) {
             val listState = rememberLazyListState()
+            // What was just written, here or there, is what there is to read. A message that
+            // goes leaves the list where it is: whoever deletes one is still reading there.
+            val shown = remember { IntArray(1) }
             LaunchedEffect(messages.size) {
-                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+                val more = messages.size > shown[0]
+                shown[0] = messages.size
+                if (more) listState.animateScrollToItem(messages.lastIndex)
             }
 
             if (messages.isEmpty()) {

@@ -3,6 +3,7 @@ package io.github.usernamealreadytakensht.messagesapp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileFileTest {
@@ -29,6 +30,17 @@ class ProfileFileTest {
         assertNull(ProfileFile.open(ByteArray(0), "correct horse"))
         assertNull(ProfileFile.open(ByteArray(4096), "correct horse"))
         assertNull(ProfileFile.open("not a profile".toByteArray(), "correct horse"))
+    }
+
+    @Test
+    fun `a file that asks for more memory than a phone has is not tried`() {
+        val file = ProfileFile.seal("""{"name":"Alice"}""", "correct horse", light)
+        // Where the file says how much memory its passphrase is stretched with: a gigabyte.
+        val greedy = file.clone()
+        java.nio.ByteBuffer.wrap(greedy, "MessagesApp profile 1\n".length, Int.SIZE_BYTES).putInt(1_048_576)
+        val before = System.nanoTime()
+        assertNull(ProfileFile.open(greedy, "correct horse"))
+        assertTrue("refused before any work is done", System.nanoTime() - before < 1_000_000_000L)
     }
 
     @Test

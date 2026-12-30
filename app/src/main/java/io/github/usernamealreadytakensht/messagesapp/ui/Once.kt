@@ -85,20 +85,26 @@ internal fun OnceMark(color: Color, modifier: Modifier = Modifier) {
 }
 
 /**
- * A message that is looked at once, open over the whole screen: until closed, until the app
- * leaves the screen, or until its time runs out, which is not for its writer to choose: a
- * voice or a film stays for as long as it plays, anything else for [READING_MS]. Nothing is
- * left open for good on a phone that never sleeps. It never shows in a screenshot or a
- * recording, whatever the option says. Whoever shows this takes what it says away when it
- * leaves the screen.
+ * A message that is looked at once, open over the whole screen: until closed, or until the
+ * app leaves the screen. A voice or a film goes once it was played to its end, with no clock
+ * on it; words and a picture after [READING_MS]. Nothing is left open for good on a phone
+ * that never sleeps: a voice or a film that is stopped halfway goes in the end too, without
+ * that being counted on screen. It never shows in a screenshot or a recording, whatever the
+ * option says. Whoever shows this takes what it says away when it leaves the screen.
  */
 @Composable
 internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> Unit) {
     val attachment = message.attachment
-    val totalMs: Long? = when (attachment?.kind) {
+    val played = attachment?.kind == Attachment.Kind.AUDIO || attachment?.kind == Attachment.Kind.VIDEO
+    val totalMs: Long? = if (played) null else READING_MS
+    if (played) {
         // Of a length nobody told: it closes with the screen, like everything here.
-        Attachment.Kind.AUDIO, Attachment.Kind.VIDEO -> attachment.durationMs.takeIf { it > 0 }?.plus(PLAYING_MARGIN_MS)
-        else -> READING_MS
+        attachment?.durationMs?.takeIf { it > 0 }?.let { length ->
+            LaunchedEffect(Unit) {
+                delay(length * STOPPED_TIMES + STOPPED_MARGIN_MS)
+                onClose()
+            }
+        }
     }
     var leftMs by remember { mutableLongStateOf(totalMs ?: 0) }
     if (totalMs != null) {
@@ -141,7 +147,7 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
                 )
 
                 Attachment.Kind.IMAGE -> FullPicture(media, attachment)
-                Attachment.Kind.VIDEO -> FilmPlayer(media, attachment)
+                Attachment.Kind.VIDEO -> FilmPlayer(media, attachment, onEnded = onClose)
                 Attachment.Kind.AUDIO -> {
                     val voice = remember { VoicePlayer(media) }
                     DisposableEffect(voice) { onDispose { voice.stop() } }
@@ -153,8 +159,9 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
                             delay(100)
                         }
                     }
-                    // It starts by itself: the time it has is counted from now.
+                    // It starts by itself, and what was heard to its end is gone.
                     LaunchedEffect(Unit) { voice.toggle(attachment) }
+                    LaunchedEffect(voice.ended) { if (voice.ended) onClose() }
                     VoiceRow(voice, attachment, Color.White)
                 }
 
@@ -195,8 +202,9 @@ internal fun OnceViewer(media: MediaFiles, message: ChatMessage, onClose: () -> 
     }
 }
 
-/** Past the end of a voice or a film, before it closes by itself. */
-private const val PLAYING_MARGIN_MS = 2_000L
+/** A voice or a film left stopped closes after this many times its length, and this much more. */
+private const val STOPPED_TIMES = 3
+private const val STOPPED_MARGIN_MS = 60_000L
 
 /** How long words or a picture stay open before they close by themselves. */
 private const val READING_MS = 30_000L
