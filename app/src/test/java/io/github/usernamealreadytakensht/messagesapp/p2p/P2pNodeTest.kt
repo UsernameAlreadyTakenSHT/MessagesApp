@@ -540,6 +540,58 @@ class P2pNodeTest {
     }
 
     @Test
+    fun `a message that was deleted here does not come back when its sender offers it again`(): Unit = runBlocking {
+        val signer = Keys.generate()
+        val bobId = Keys.fingerprint(signer.publicKey)
+        alice.addContact(bobId)
+        val socket = Socket("127.0.0.1", alice.start())
+        try {
+            val link = PeerLink.open(SocketDuplex(socket), Transport.LAN, signer, NoiseKeyPair.generate(), "Bob", initiatedByUs = true, now = 0)
+            alice.awaitState(bobId, LinkState.CONNECTED)
+            link.send(Frame.Text("m1", "un", 1L, null, null, null))
+            alice.awaitMessage(bobId) { it.text == "un" }
+            alice.deleteMessage(bobId, "m1", outgoing = false)
+            withTimeout(5_000) { alice.gone.first { "m1" in it[bobId].orEmpty() } }
+            // Bob never heard that it arrived: he offers it again, then writes something else.
+            link.send(Frame.Text("m1", "un", 1L, null, null, null))
+            link.send(Frame.Text("m2", "deux", 2L, null, null, null))
+            alice.awaitMessage(bobId) { it.text == "deux" }
+            assertEquals(listOf("deux"), alice.messages.value[bobId]!!.map { it.text })
+        } finally {
+            socket.close()
+        }
+    }
+
+    @Test
+    fun `words too long to ever leave are not taken, and keep nothing from leaving`(): Unit = runBlocking {
+        befriend(alice, bob)
+        alice.sendText(bob.id, "x".repeat(P2pNode.MAX_TEXT + 1))
+        assertTrue(alice.messages.value[bob.id].isNullOrEmpty())
+        alice.sendText(bob.id, "x".repeat(P2pNode.MAX_TEXT))
+        alice.sendText(bob.id, "court")
+        bob.awaitMessage(alice.id) { it.text == "court" }
+        bob.awaitMessage(alice.id) { it.text.length == P2pNode.MAX_TEXT }
+        assertEquals(2, bob.messages.value[alice.id]!!.size)
+    }
+
+    @Test
+    fun `those who dial in and say nothing keep nothing from being sent`(): Unit = runBlocking {
+        alice.connect(routeTo(bob))
+        val port = alice.start()
+        val mute = List(100) { Socket("127.0.0.1", port) }
+        try {
+            // Long enough for each of them to be waited on.
+            delay(500)
+            alice.sendText(bob.id, "toujours là")
+            bob.awaitMessage(alice.id) { it.text == "toujours là" }
+            bob.sendText(alice.id, "moi aussi")
+            alice.awaitMessage(bob.id) { it.text == "moi aussi" }
+        } finally {
+            mute.forEach { it.close() }
+        }
+    }
+
+    @Test
     fun `a message sent to a peer that fell asleep is sent again once it is back`(): Unit = runBlocking {
         val bobSigner = Keys.generate()
         val bobId = Keys.fingerprint(bobSigner.publicKey)

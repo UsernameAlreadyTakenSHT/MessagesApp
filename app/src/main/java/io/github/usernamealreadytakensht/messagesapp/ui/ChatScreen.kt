@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import android.os.Build
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
@@ -1709,7 +1710,8 @@ private fun MessageInput(
         // Drawn by hand: the ready-made field is never less than 56 dp high, a lot for one line.
         BasicTextField(
             value = draft,
-            onValueChange = { draft = it },
+            // No more than can leave in one message.
+            onValueChange = { draft = if (it.text.length > P2pNode.MAX_TEXT) it.copy(text = it.text.take(P2pNode.MAX_TEXT)) else it },
             modifier = Modifier.weight(1f).padding(end = 4.dp).focusRequester(focus),
             visualTransformation = EmojiTransformation,
             interactionSource = touches,

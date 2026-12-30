@@ -93,6 +93,18 @@ class FilmTest {
     }
 
     @Test
+    fun `boxes put one in the other without end are not followed`() {
+        // A hundred thousand of them, each holding the next and nothing else.
+        val count = 100_000
+        val nested = ByteBuffer.allocate(8 * count)
+        for (i in 0 until count) nested.putInt(8 * (count - i)).put("moov".toByteArray(Charsets.ISO_8859_1))
+        val file = java.io.File.createTempFile("film", ".mp4").apply { deleteOnExit() }
+        file.writeBytes(box("ftyp", "mp42".toByteArray()) + nested.array())
+        // Read through without going down: nothing in there is where a film keeps anything.
+        assertTrue(Film.clean(file))
+    }
+
+    @Test
     fun `what is not a film is said not to be`() {
         val file = folder.newFile("voice.ogg").apply { writeBytes("OggS".toByteArray() + ByteArray(300) { 0x7f }) }
         assertFalse(Film.clean(file))

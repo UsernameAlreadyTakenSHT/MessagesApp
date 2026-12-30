@@ -73,11 +73,16 @@ class AppLock(
     private val bind: (ByteArray) -> ByteArray,
     /** Encrypts with a key that never leaves this phone. */
     private val protect: (ByteArray) -> ByteArray = { it },
-    /** Undoes [protect]; null if it cannot. */
+    /**
+     * Undoes [protect]; null if what it protected is lost for good. It throws when it could
+     * only not be asked: a master key is never replaced because of that.
+     */
     private val reveal: (ByteArray) -> ByteArray? = { it },
     private val now: () -> Long = System::currentTimeMillis,
     /** A time that only goes forward, whatever the clock is set to: what idleness is measured with. */
     private val uptime: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Which run of the phone this is: [uptime] starts over with each. */
+    private val boot: () -> Int = { 0 },
     private val memoryKib: Int = MEMORY_KIB,
 ) {
     private val _kind = MutableStateFlow(
@@ -353,7 +358,7 @@ class AppLock(
             KEY_VERIFIER to encode(derived.verifier),
             KEY_MASTER to record(master, derived.key),
             KEY_FAILURES to null,
-            KEY_RETRY_AT to null,
+            KEY_RETRY_AT to null, KEY_RETRY_BOOT to null,
             // Made from the secret this one replaces: to be chosen again.
             KEY_DURESS to null,
         ))
@@ -368,7 +373,7 @@ class AppLock(
     fun setSystem() {
         val master = master ?: return
         settings.write(mapOf(KEY_KIND to LockKind.SYSTEM.name, KEY_SALT to null, KEY_VERIFIER to null,
-            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null,
+            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null, KEY_RETRY_BOOT to null,
             KEY_DURESS to null, KEY_ERASE_AFTER to null) + noDoors())
         _doors.value = emptySet()
         _kind.value = LockKind.SYSTEM
@@ -382,7 +387,7 @@ class AppLock(
     fun clear() {
         val master = master ?: return
         settings.write(mapOf(KEY_KIND to null, KEY_SALT to null, KEY_VERIFIER to null,
-            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null,
+            KEY_MASTER to record(master, null), KEY_FAILURES to null, KEY_RETRY_AT to null, KEY_RETRY_BOOT to null,
             KEY_DURESS to null, KEY_ERASE_AFTER to null) + noDoors())
         _doors.value = emptySet()
         _kind.value = LockKind.NONE
@@ -403,9 +408,25 @@ class AppLock(
         _locked.value = false
     }
 
-    /** How long before a PIN or password may be tried again; 0 if right away. */
-    fun waitMs(): Long =
-        ((settings.read(KEY_RETRY_AT)?.toLongOrNull() ?: 0L) - now()).coerceIn(0L, MAX_WAIT_MS)
+    /**
+     * How long before a PIN or password may be tried again; 0 if right away. Counted in time
+     * that only goes forward: setting the clock ahead shortens nothing. A phone that started
+     * again since, or a wait written down by the clock as earlier versions did, waits anew.
+     */
+    fun waitMs(): Long {
+        val at = settings.read(KEY_RETRY_AT)?.toLongOrNull() ?: return 0L
+        val wait = waitAfter(settings.read(KEY_FAILURES)?.toIntOrNull() ?: 0)
+        val left = at - uptime()
+        if (settings.read(KEY_RETRY_BOOT)?.toIntOrNull() != boot() || left > wait) {
+            settings.write(mapOf(KEY_RETRY_AT to (uptime() + wait).toString(), KEY_RETRY_BOOT to boot().toString()))
+            return wait
+        }
+        return left.coerceAtLeast(0L)
+    }
+
+    /** The wait that [failures] wrong attempts in a row call for. */
+    private fun waitAfter(failures: Int): Long =
+        if (failures < FREE_ATTEMPTS) 0L else (FIRST_WAIT_MS shl (failures - FREE_ATTEMPTS).coerceAtMost(20)).coerceAtMost(MAX_WAIT_MS)
 
     /**
      * Tries to open with [secret]. Slow on purpose: not to be called on the main thread.
@@ -438,7 +459,7 @@ class AppLock(
         }
         if (derived != null && expected != null && MessageDigest.isEqual(derived.verifier, expected)) {
             asDoor?.key?.fill(0)
-            settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null))
+            settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null, KEY_RETRY_BOOT to null))
             val found = master ?: readMaster(derived.key) ?: newMaster(derived.key)
             derived.key.fill(0)
             // Behind a door, the usual code is the code of another place.
@@ -450,7 +471,7 @@ class AppLock(
         val found = if (name == null || asDoor == null) null else master ?: unwrap(door(name)?.master, asDoor.key)
         asDoor?.key?.fill(0)
         if (name != null && found != null) {
-            settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null))
+            settings.write(mapOf(KEY_FAILURES to null, KEY_RETRY_AT to null, KEY_RETRY_BOOT to null))
             return if (name == here) opened(found) else Attempt.Elsewhere(name, found.copyOf())
         }
         val failures = (settings.read(KEY_FAILURES)?.toIntOrNull() ?: 0) + 1
@@ -459,12 +480,13 @@ class AppLock(
             forget()
             return Attempt.Erase
         }
-        val wait = if (failures < FREE_ATTEMPTS) {
-            0L
-        } else {
-            (FIRST_WAIT_MS shl (failures - FREE_ATTEMPTS).coerceAtMost(20)).coerceAtMost(MAX_WAIT_MS)
-        }
-        settings.write(mapOf(KEY_FAILURES to failures.toString(), KEY_RETRY_AT to (now() + wait).toString()))
+        val wait = waitAfter(failures)
+        settings.write(
+            mapOf(
+                KEY_FAILURES to failures.toString(), KEY_RETRY_AT to (uptime() + wait).toString(),
+                KEY_RETRY_BOOT to boot().toString(),
+            )
+        )
         return Attempt.Wrong(wait, if (limit > 0) limit - failures else null)
     }
 
@@ -579,6 +601,7 @@ class AppLock(
         private const val NONCE_BYTES = 12
         private const val KEY_FAILURES = "lock_failures"
         private const val KEY_RETRY_AT = "lock_retry_at"
+        private const val KEY_RETRY_BOOT = "lock_retry_boot"
         private const val KEY_AUTO_LOCK = "lock_after_ms"
         private const val KEY_ERASE_AFTER = "lock_erase_after"
         private const val KEY_DURESS = "lock_duress"
@@ -586,7 +609,8 @@ class AppLock(
         private const val KEY_DOOR = "lock_door_"
         private const val KEY_DOOR_SALT = "lock_door_salt"
         private val ALL_KEYS = listOf(
-            KEY_KIND, KEY_SALT, KEY_VERIFIER, KEY_MASTER, KEY_FAILURES, KEY_RETRY_AT, KEY_AUTO_LOCK, KEY_ERASE_AFTER, KEY_DURESS,
+            KEY_KIND, KEY_SALT, KEY_VERIFIER, KEY_MASTER, KEY_FAILURES, KEY_RETRY_AT, KEY_RETRY_BOOT, KEY_AUTO_LOCK, KEY_ERASE_AFTER,
+            KEY_DURESS,
         )
 
         /** The times offered before the app locks by itself; 0 is when it is left. */

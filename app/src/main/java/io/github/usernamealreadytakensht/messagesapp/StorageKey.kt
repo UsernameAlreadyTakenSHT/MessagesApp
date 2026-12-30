@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -25,6 +27,8 @@ object StorageKey {
     private const val TAG = "StorageKey"
     private const val AES_GCM = "AES/GCM/NoPadding"
     private const val NONCE_BYTES = 12
+    private const val ATTEMPTS = 3
+    private const val RETRY_MS = 250L
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
@@ -43,6 +47,38 @@ object StorageKey {
         }
         val cipher = Cipher.getInstance(AES_GCM).apply { init(Cipher.ENCRYPT_MODE, key) }
         return cipher.iv + cipher.doFinal(data)
+    }
+
+    /** The Keystore could not be asked: what it protects may well be there still. */
+    class Unavailable(cause: Exception) : IllegalStateException("The Keystore cannot be asked", cause)
+
+    /**
+     * Undoes [wrap] for what must not be given up on lightly. Null only when it is lost for
+     * good, which no later try changes: the key is gone, or [wrapped] is not what it made.
+     * Anything else the Keystore says is tried again, and thrown as [Unavailable] if it
+     * lasts: whoever asks must not take that for a loss, and write something new over what
+     * is kept.
+     */
+    fun recover(alias: String, wrapped: ByteArray): ByteArray? {
+        if (wrapped.size <= NONCE_BYTES) return null
+        var last: Exception? = null
+        repeat(ATTEMPTS) { attempt ->
+            if (attempt > 0) Thread.sleep(RETRY_MS)
+            try {
+                val key = keyStore().getKey(alias, null) as? SecretKey ?: return null
+                val cipher = Cipher.getInstance(AES_GCM)
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, wrapped, 0, NONCE_BYTES))
+                return cipher.doFinal(wrapped, NONCE_BYTES, wrapped.size - NONCE_BYTES)
+            } catch (_: AEADBadTagException) {
+                return null
+            } catch (e: GeneralSecurityException) {
+                last = e
+            } catch (e: ProviderException) {
+                last = e
+            }
+            Log.w(TAG, "The Keystore did not answer for $alias", last)
+        }
+        throw Unavailable(last ?: GeneralSecurityException("No answer"))
     }
 
     /** Undoes [wrap]; null if the key is gone or [wrapped] is not what it made. */
@@ -66,8 +102,9 @@ object StorageKey {
      * destroys. It is decrypted once per run: asking the Keystore for every single message
      * would be far too slow.
      *
-     * If it cannot be recovered, what the profile stored cannot be read by anyone any more,
-     * and a new key is made for what comes next.
+     * If it is lost for good, what the profile stored cannot be read by anyone any more, and
+     * a new key is made for what comes next. A Keystore that only fails to answer is no such
+     * loss: this throws [Unavailable] then, and what is kept stays as it is.
      */
     fun forMessages(prefs: SharedPreferences, name: String, alias: String, master: ByteArray): ByteArray {
         fun keep(key: ByteArray) {
@@ -78,7 +115,7 @@ object StorageKey {
             prefs.edit().putString(name, Base64.encodeToString(stored, Base64.NO_WRAP)).commit()
         }
 
-        val inner = prefs.getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) }?.let { unwrap(alias, it) }
+        val inner = prefs.getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) }?.let { recover(alias, it) }
         if (inner != null && inner.size == MessageCipher.KEY_BYTES) {
             // Kept by a version that knew no master key: put under it now.
             keep(inner)

@@ -148,6 +148,7 @@ class TorTransport(
      * forgets the old key, and the address is new when they come back on.
      */
     suspend fun newInvite() = withContext(Dispatchers.IO) {
+        var failed: IOException? = null
         val now = synchronized(publishing) {
             val control = control
             if (control == null || INVITE !in services) {
@@ -155,15 +156,50 @@ class TorTransport(
                 return@synchronized null
             }
             close(INVITE, forget = true)
-            open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) }
+            try {
+                open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) }
+            } catch (e: IOException) {
+                failed = e
+            }
             announced()
         }
         if (now == null) {
             onEvent("The link will be new the next time invitations are open")
-        } else {
-            onEvent("New link, at ${now.second?.take(8)}…: the old one is retired")
-            node.announceOnion(now.first, now.second)
+            return@withContext
         }
+        // The old one is retired whatever became of the new: it is no longer shown as the link.
+        node.announceOnion(now.first, now.second)
+        val why = failed
+        if (why == null) {
+            onEvent("New link, at ${now.second?.take(8)}…: the old one is retired")
+        } else {
+            onEvent("The old link is retired, the new one is not there yet: ${why.message}")
+            reopenInvite()
+        }
+    }
+
+    /** Tries again to open the address for invitations, which should be open and is not. */
+    private fun reopenInvite() = scope.launch(Dispatchers.IO) {
+        repeat(INVITE_RETRIES) {
+            delay(INVITE_RETRY_MS)
+            val now = synchronized(publishing) {
+                val control = control ?: return@launch
+                // Closed on purpose meanwhile, or opened by something else.
+                if (!invitations || INVITE in services) return@launch
+                try {
+                    open(control, INVITE) { node.accept(it, Transport.TOR, door = INVITE) }
+                } catch (_: IOException) {
+                    return@synchronized null
+                }
+                announced()
+            }
+            if (now != null) {
+                onEvent("New link, at ${now.second?.take(8)}…")
+                node.announceOnion(now.first, now.second)
+                return@launch
+            }
+        }
+        onEvent("The new link could not be made: closing and opening invitations tries again")
     }
 
     /**
@@ -649,6 +685,10 @@ class TorTransport(
 
         /** How long a link made to be used once waits for someone to use it. */
         const val ONE_TIME_LINK_LIFE_MS = 7L * 24 * 3_600_000
+
+        /** How often, and how far apart, a link that could not be made is tried again. */
+        private const val INVITE_RETRIES = 5
+        private const val INVITE_RETRY_MS = 15_000L
 
         /** Followed by a contact's id: the key of the address that contact was given. */
         const val PEER = "peer_"

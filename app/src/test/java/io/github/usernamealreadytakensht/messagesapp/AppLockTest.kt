@@ -237,6 +237,42 @@ class AppLockTest {
     }
 
     @Test
+    fun `setting the clock ahead shortens no wait, and a phone that starts again waits anew`() {
+        var clock = 1_000_000L
+        var up = 5_000L
+        var run = 1
+        val lock = AppLock(settings, bound("this phone"), now = { clock }, uptime = { up }, boot = { run }, memoryKib = 64)
+        lock.setSecret(LockKind.PIN, "4821")
+        lock.lock()
+        var wait = 0L
+        while (wait == 0L) wait = (lock.open("0000") as AppLock.Attempt.Wrong).waitMs
+        clock += 10 * 24 * 3_600_000L
+        assertEquals(wait, lock.waitMs())
+        assertEquals(AppLock.Attempt.TooSoon(wait), lock.open("4821"))
+        up += wait / 2
+        assertEquals(wait - wait / 2, lock.waitMs())
+        // Started again: how long it was up before says nothing of the time that went by.
+        run = 2
+        up = 100L
+        assertEquals(wait, lock.waitMs())
+        up += wait
+        assertEquals(0L, lock.waitMs())
+        assertTrue(lock.open("4821") is AppLock.Attempt.Opened)
+    }
+
+    @Test
+    fun `a master key that could only not be asked for is left as it is`() {
+        val master = AppLock(settings, bound("this phone"), memoryKib = 64).masterKey()!!
+        val kept = HashMap(saved)
+        val busy = runCatching {
+            AppLock(settings, bound("this phone"), reveal = { throw IllegalStateException("The Keystore cannot be asked") }, memoryKib = 64)
+        }
+        assertTrue(busy.exceptionOrNull() is IllegalStateException)
+        assertEquals(kept, saved)
+        assertArrayEquals(master, AppLock(settings, bound("this phone"), memoryKib = 64).masterKey())
+    }
+
+    @Test
     fun `the wait never grows past an hour, even with the clock set far ahead and back`() {
         val lock = lock()
         lock.setSecret(LockKind.PIN, "4821")

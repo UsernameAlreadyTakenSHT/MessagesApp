@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -303,7 +304,7 @@ private fun GroupInput(onSend: (String) -> Unit) {
     ) {
         BasicTextField(
             value = draft,
-            onValueChange = { draft = it },
+            onValueChange = { draft = it.take(P2pNode.MAX_TEXT) },
             modifier = Modifier.weight(1f),
             visualTransformation = EmojiTransformation,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),

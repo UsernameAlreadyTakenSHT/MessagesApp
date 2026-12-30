@@ -42,7 +42,10 @@ object Film {
             val body = at + header
             val next = at + size
             when (type) {
-                "moov", "trak", "mdia" -> walk(file, body, next, type)
+                // Each only where it belongs: boxes put one in the other without end lead nowhere.
+                "moov" -> if (inside == "") walk(file, body, next, type)
+                "trak" -> if (inside == "moov") walk(file, body, next, type)
+                "mdia" -> if (inside == "trak") walk(file, body, next, type)
                 "mvhd", "tkhd", "mdhd" -> forgetDates(file, body, next)
                 // What the recorder says about itself, and where the film was taken if it knew;
                 // "uuid" is where a phone puts notes of a kind of its own.

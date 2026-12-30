@@ -53,7 +53,7 @@ internal class PeerLink private constructor(
     @Throws(IOException::class)
     suspend fun send(frame: Frame) = withContext(Dispatchers.IO) {
         val bytes = Wire.encode(frame)
-        if (bytes.size > Wire.MAX_FRAME_BYTES) throw IOException("Frame too large: ${bytes.size} bytes")
+        if (bytes.size > Wire.MAX_FRAME_BYTES) throw FrameTooLarge(bytes.size)
         writeLock.withLock {
             try {
                 var offset = 0
@@ -310,3 +310,6 @@ internal class PeerLink private constructor(
         }
     }
 }
+
+/** What was to be sent is larger than anything a link carries: no later try, on any link, gets it through. */
+class FrameTooLarge(bytes: Int) : IOException("Frame too large: $bytes bytes")

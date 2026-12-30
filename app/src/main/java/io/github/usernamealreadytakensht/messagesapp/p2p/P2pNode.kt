@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import kotlinx.coroutines.flow.first
 import kotlin.random.Random
@@ -165,6 +166,39 @@ class P2pNode(
     /** What was deleted here and the peer does not know yet, by peer id. Told when a link opens. */
     val deletions: StateFlow<Map<String, List<Deletion>>> = _deletions.asStateFlow()
 
+    private val _gone = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+
+    /**
+     * What was received and is no longer here, by conversation: the latest of what disappeared
+     * or was deleted. A sender that never saw one of them confirmed offers it again, and is
+     * told that it arrived: it does not come back as if it were new.
+     */
+    val gone: StateFlow<Map<String, List<String>>> = _gone.asStateFlow()
+
+    /** Puts back, from a previous run, what is no longer here. */
+    fun restoreGone(gone: Map<String, List<String>>) {
+        _gone.value = gone.filterValues { it.isNotEmpty() }
+    }
+
+    /** Notes which of the messages received are no longer in [now], that were in [before]. */
+    private fun noteGone(before: Map<String, List<ChatMessage>>, now: Map<String, List<ChatMessage>>) {
+        val left = HashMap<String, List<String>>()
+        for ((conversation, messages) in before) {
+            val there = now[conversation]
+            if (messages === there) continue
+            val still = there.orEmpty().mapNotNullTo(HashSet()) { message -> message.id.takeIf { !message.outgoing } }
+            val ids = messages.filter { !it.outgoing && it.id !in still }.map { it.id }
+            if (ids.isNotEmpty()) left[conversation] = ids
+        }
+        if (left.isEmpty()) return
+        _gone.update { all ->
+            val next = HashMap(all)
+            for ((conversation, ids) in left) next[conversation] = (all[conversation].orEmpty() + ids).distinct().takeLast(MAX_GONE)
+            // Someone who is no longer known, or a group that is no longer there, has nothing to offer again.
+            next.filterKeys { it in _peers.value || it in _groups.value }
+        }
+    }
+
     /** Puts back, from a previous run, the deletions peers were not told about. */
     fun restoreDeletions(deletions: Map<String, List<Deletion>>) {
         _deletions.value = deletions.filterValues { it.isNotEmpty() }
@@ -212,6 +246,12 @@ class P2pNode(
     /** What is leaving, by peer and message; and one at a time per peer, so that each gets through. */
     private val uploads = ConcurrentHashMap<Pair<String, String>, Job>()
     private val uploadTurns = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * The link each message that waits to be confirmed left over, by peer and message: when a
+     * link ends, only what left over it is in doubt.
+     */
+    private val sentOver = ConcurrentHashMap<String, PeerLink>()
 
     private fun progress(peerId: String, msgId: String, outgoing: Boolean, kind: Attachment.Kind, done: Long, size: Long) {
         _transfers.update { it + (Transfer.key(peerId, msgId, outgoing) to Transfer(peerId, msgId, outgoing, kind, done, size)) }
@@ -737,7 +777,7 @@ class P2pNode(
      * says again what it said: the two never read differently for long.
      */
     fun edit(peerId: String, msgId: String, text: String): Boolean {
-        if (text.isBlank() || _peers.value[peerId]?.isContact != true) return false
+        if (text.isBlank() || text.length > MAX_TEXT || _peers.value[peerId]?.isContact != true) return false
         var changed = false
         _messages.update { all ->
             changed = false
@@ -934,8 +974,19 @@ class P2pNode(
         member: Boolean = false,
         door: String? = null,
     ): String? {
+        // Anyone can dial in, and as often as they like: beyond so many at a time they are not
+        // listened to, so that those who say nothing only keep others who dial in waiting.
+        if (knocking.incrementAndGet() > MAX_KNOCKING) {
+            knocking.decrementAndGet()
+            duplex.close()
+            return null
+        }
         try {
-            val link = handshake(duplex, transport, initiatedByUs = false, expected, door)
+            val link = try {
+                handshake(duplex, transport, initiatedByUs = false, expected, door)
+            } finally {
+                knocking.decrementAndGet()
+            }
             return if (adopt(link, null, invited, member)) link.remote.id else null
         } catch (e: IOException) {
             note("Incoming $transport connection dropped: ${e.message}")
@@ -1117,7 +1168,7 @@ class P2pNode(
         once: Once? = null,
         reply: Reply? = null,
     ): Boolean {
-        if (peerId in _blocked.value) return false
+        if (peerId in _blocked.value || text.length > MAX_TEXT) return false
         // Writing back to someone who asked is saying yes.
         acceptRequest(peerId)
         // An answer is to something that is there, and that is a message.
@@ -1281,11 +1332,17 @@ class P2pNode(
                         }
                     )
                     true
+                } catch (_: FrameTooLarge) {
+                    // No link ever takes it: it must not keep what was written after it from leaving.
+                    note("Message to ${label(peerId)} is too long to leave")
+                    advance(peerId, message.id, ChatMessage.Status.FAILED)
+                    continue
                 } catch (_: IOException) {
                     false
                 }
                 note(if (sent) "Message handed to the link to ${label(peerId)}" else "Message to ${label(peerId)} could not leave")
                 advance(peerId, message.id, if (sent) ChatMessage.Status.SENT else ChatMessage.Status.FAILED)
+                if (sent) sentOver["$peerId/${message.id}"] = link
                 if (!sent) broken = true
             }
             if (link == null) {
@@ -1303,6 +1360,8 @@ class P2pNode(
             for (message in _messages.value[peerId].orEmpty().filter(::owesEdit)) {
                 try {
                     link.send(Frame.Edit(message.id, message.text))
+                } catch (_: FrameTooLarge) {
+                    continue
                 } catch (_: IOException) {
                     return
                 }
@@ -1340,6 +1399,17 @@ class P2pNode(
 
     private suspend fun linkFor(peerId: String): PeerLink? = lock.withLock { links[peerId] }
 
+    /**
+     * Threads of their own for what waits on the other side: a handshake for what it sends
+     * next, a link for what it says next. Whoever dials in and then says nothing takes none
+     * from what sends and saves.
+     */
+    private val handshakes = Dispatchers.IO.limitedParallelism(MAX_HANDSHAKES)
+    private val reading = Dispatchers.IO.limitedParallelism(MAX_LINKS)
+
+    /** How many of those who dialed in have yet to prove who they are. */
+    private val knocking = AtomicInteger()
+
     /** Runs the handshake, giving up if the other side stalls. */
     private suspend fun handshake(
         duplex: Duplex,
@@ -1348,7 +1418,7 @@ class P2pNode(
         expected: String? = null,
         door: String? = null,
     ): PeerLink =
-        withContext(Dispatchers.IO) {
+        withContext(handshakes) {
             // Closing the stream is what unblocks a read that would otherwise wait forever.
             val watchdog = scope.launch {
                 delay(HANDSHAKE_TIMEOUT_MS)
@@ -1445,7 +1515,7 @@ class P2pNode(
             return false
         }
         note("Linked to ${label(peerId)} by ${link.transport}, ${if (link.initiatedByUs) "dialed from here" else "dialed by them"}")
-        scope.launch(Dispatchers.IO) { readLoop(link) }
+        scope.launch(reading) { readLoop(link) }
         scope.launch { pingLoop(link) }
         scope.launch { coverLoop(link) }
         if (_peers.value[peerId]?.isRequest == true) {
@@ -1523,6 +1593,7 @@ class P2pNode(
                         // The answer to a message, or to the word that one of theirs was opened.
                         if (!settle(peerId, Deletion(frame.msgId, outgoing = false, opened = true))) {
                             note("${label(peerId)} confirmed a message")
+                            sentOver.remove("$peerId/${frame.msgId}")
                             advance(peerId, frame.msgId, ChatMessage.Status.DELIVERED)
                             // What was put on it while it was on its way can follow now.
                             if (_messages.value[peerId].orEmpty().any { it.outgoing && it.id == frame.msgId && (it.reactionOwed || it.unedited != null) }) {
@@ -1597,9 +1668,12 @@ class P2pNode(
         } finally {
             link.close()
             withContext(NonCancellable) {
+                var replacement: PeerLink? = null
                 lock.withLock {
+                    replacement = links[peerId]
                     // A replaced link must not take its replacement down with it.
-                    if (links[peerId] === link) {
+                    if (replacement === link) {
+                        replacement = null
                         links.remove(peerId)
                         _peers.update { peers ->
                             val known = peers[peerId] ?: return@update peers
@@ -1616,10 +1690,11 @@ class P2pNode(
                         liveWanted.update { it - peerId }
                     }
                 }
-                // What was on its way stopped there, and goes on with the next link.
-                _transfers.update { all -> all.filterValues { it.peerId != peerId } }
+                // What was on its way stopped there, and goes on with the next link; over the
+                // link that took this one's place, it is on its way still.
+                if (replacement == null) _transfers.update { all -> all.filterValues { it.peerId != peerId } }
                 // What left over this link without being confirmed may never have arrived.
-                unconfirm(peerId)
+                unconfirm(peerId, replacement)
                 linkFor(peerId)?.let {
                     resendFailed(it)
                     flushGroups(peerId, connect = false)
@@ -1628,13 +1703,20 @@ class P2pNode(
         }
     }
 
-    /** Marks what was sent to [peerId] but never confirmed as not sent, to be sent again. */
-    private fun unconfirm(peerId: String) {
+    /**
+     * Marks what was sent to [peerId] but never confirmed as not sent, to be sent again:
+     * all of it but what left over [live], the link that is up now if there is one, which
+     * answers for it when its own time comes.
+     */
+    private fun unconfirm(peerId: String, live: PeerLink?) {
+        sentOver.entries.removeIf { it.key.startsWith("$peerId/") && it.value !== live }
+        fun inDoubt(message: ChatMessage) = message.outgoing && message.status == ChatMessage.Status.SENT &&
+            (live == null || sentOver["$peerId/${message.id}"] !== live)
         _messages.update { all ->
             val conversation = all[peerId] ?: return@update all
-            if (conversation.none { it.outgoing && it.status == ChatMessage.Status.SENT }) return@update all
+            if (conversation.none(::inDoubt)) return@update all
             all + (peerId to conversation.map { message ->
-                if (message.outgoing && message.status == ChatMessage.Status.SENT) {
+                if (inDoubt(message)) {
                     message.copy(status = ChatMessage.Status.FAILED)
                 } else {
                     message
@@ -1715,8 +1797,9 @@ class P2pNode(
         _messages.update { all ->
             kept = true
             val conversation = all[peerId].orEmpty()
-            // The same message can arrive twice if the sender never saw our ack.
-            if (conversation.any { !it.outgoing && it.id == msgId }) return@update all
+            // The same message can arrive twice if the sender never saw our ack: once more
+            // while it is here, or after it went.
+            if (conversation.any { !it.outgoing && it.id == msgId } || msgId in _gone.value[peerId].orEmpty()) return@update all
             val peer = _peers.value[peerId]
             val refused = peerId in _blocked.value || peer == null || (peer.isRequest &&
                 (conversation.size >= MAX_REQUEST_MESSAGES || text.length > MAX_REQUEST_TEXT || attachment != null))
@@ -1759,8 +1842,8 @@ class P2pNode(
      */
     private suspend fun offer(link: PeerLink, frame: Frame.Media) {
         val peerId = link.remote.id
-        // All here already: the sender never saw that it was confirmed.
-        if (_messages.value[peerId].orEmpty().any { !it.outgoing && it.id == frame.msgId }) {
+        // All here already, or here and gone since: the sender never saw that it was confirmed.
+        if (_messages.value[peerId].orEmpty().any { !it.outgoing && it.id == frame.msgId } || frame.msgId in _gone.value[peerId].orEmpty()) {
             link.send(Frame.Ack(frame.msgId))
             return
         }
@@ -2154,7 +2237,7 @@ class P2pNode(
      */
     fun postGroup(groupId: String, text: String): Boolean {
         val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return false
-        if (text.isEmpty()) return false
+        if (text.isEmpty() || text.length > MAX_TEXT) return false
         val blocked = _blocked.value
         val to = group.members.filter { it.id != id && it.joined && it.id !in blocked }.map { it.id }.toSet()
         append(ChatMessage(
@@ -2262,6 +2345,8 @@ class P2pNode(
             for (frame in groupFrames(peerId)) {
                 try {
                     link.send(frame)
+                } catch (_: FrameTooLarge) {
+                    continue
                 } catch (_: IOException) {
                     return
                 }
@@ -2434,7 +2519,7 @@ class P2pNode(
         _messages.update { all ->
             val conversation = all[group.id].orEmpty()
             // The same message can arrive twice if its writer never saw the answer.
-            if (conversation.any { !it.outgoing && it.id == frame.msgId }) return@update all
+            if (conversation.any { !it.outgoing && it.id == frame.msgId } || frame.msgId in _gone.value[group.id].orEmpty()) return@update all
             val latest = now()
             all + (group.id to conversation + ChatMessage(
                 id = frame.msgId,
@@ -2548,6 +2633,13 @@ class P2pNode(
         // What is written live leaves in the order it was written; when several wait, only
         // the latest does, which is all that is still worth showing.
         scope.launch {
+            var before = _messages.value
+            _messages.collect { now ->
+                noteGone(before, now)
+                before = now
+            }
+        }
+        scope.launch {
             var shown = emptyMap<String, String>()
             liveWanted.collect { wanted ->
                 for (peerId in shown.keys + wanted.keys) {
@@ -2581,6 +2673,13 @@ class P2pNode(
         /** The TCP port tried first, so that a manual connection has a predictable target. */
         const val DEFAULT_PORT = 47800
         private const val HANDSHAKE_TIMEOUT_MS = 20_000L
+
+        /** How many of those who dialed in are heard at once before they proved who they are. */
+        private const val MAX_KNOCKING = 64
+        private const val MAX_HANDSHAKES = 96
+
+        /** More links than anyone has contacts and people in groups to be linked to. */
+        private const val MAX_LINKS = 1024
         private const val RACE_WINDOW_MS = 5_000L
         private const val AUTO_DIAL_INTERVAL_MS = 10_000L
         private const val LINK_CHECK_MS = 4_000L
@@ -2597,6 +2696,12 @@ class P2pNode(
         /** How many messages a stranger can leave before being answered, and how long each. */
         const val MAX_REQUEST_MESSAGES = 20
         const val MAX_REQUEST_TEXT = 2_000
+
+        /** How many of the messages that are gone are remembered, for each conversation. */
+        const val MAX_GONE = 256
+
+        /** How long what is written in one message can be: far below what a link carries at once. */
+        const val MAX_TEXT = 20_000
         const val MAX_NICKNAME_LENGTH = 40
 
         /** For this long after saying that the screen was captured, the same is not said again. */

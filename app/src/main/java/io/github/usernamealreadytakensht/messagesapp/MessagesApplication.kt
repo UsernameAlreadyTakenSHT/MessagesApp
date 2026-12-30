@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.provider.Settings
 import android.net.Uri
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import io.github.usernamealreadytakensht.messagesapp.p2p.Succession
@@ -637,6 +638,7 @@ class MessagesApplication : Application() {
             node.defaultTimer = _defaultTimer.value
             restoreBlocked(node)
             restoreDeletions(node)
+            restoreGone(node)
             node.restoreGroups(Groups.decode(readSealed(KEY_GROUPS) ?: "[]"))
             // Before the conversations are back: what is no longer kept never shows.
             node.setRetention(_retention.value)
@@ -649,6 +651,7 @@ class MessagesApplication : Application() {
             scope.launch { node.messages.collect { markRead() } }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
+            scope.launch { node.gone.drop(1).collect(::saveGone) }
             scope.launch { node.untold.drop(1).collect(::saveUntold) }
             // At once: a group left must stay so even if the app is killed right after.
             scope.launch { node.groups.drop(1).collect { writeSealed(KEY_GROUPS, Groups.encode(it.values), now = true) } }
@@ -708,9 +711,10 @@ class MessagesApplication : Application() {
             },
             bind = { data -> StorageKey.bind(LOCK_KEY_ALIAS, data) },
             protect = { data -> StorageKey.wrap(MASTER_KEY_ALIAS, data) },
-            reveal = { data -> StorageKey.unwrap(MASTER_KEY_ALIAS, data) },
+            reveal = { data -> StorageKey.recover(MASTER_KEY_ALIAS, data) },
             // Goes on while the phone sleeps, and is not the user's to set.
             uptime = SystemClock::elapsedRealtime,
+            boot = ::bootCount,
         ).also(::takeOver)
     }
 
@@ -736,7 +740,38 @@ class MessagesApplication : Application() {
     /** How long the app may go unopened before all it holds is erased, see [Unopened]; 0 for never. */
     val eraseUnopenedMs: StateFlow<Long> get() = _eraseUnopenedMs.asStateFlow()
 
+    /** Which run of the phone this is: it counts each time it starts. */
+    private fun bootCount(): Int = try {
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
+    } catch (e: Exception) {
+        0
+    }
+
+    /**
+     * Looks at the clock, and at how much time really went by since it was last looked at.
+     * If the clock was set forward or back meanwhile, when the app was last opened moves by
+     * as much: a wrong date, or one put right, is not years without anyone opening the app.
+     * Only within one run of the phone: what its clock did while it was off cannot be known.
+     */
+    @Synchronized
+    private fun watchClock() {
+        val wall = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val boot = bootCount()
+        val edit = appPrefs.edit()
+        if (appPrefs.contains(KEY_CLOCK_WALL) && appPrefs.getInt(KEY_CLOCK_BOOT, -1) == boot) {
+            val moved = Unopened.moved(wall, elapsed, appPrefs.getLong(KEY_CLOCK_WALL, 0L), appPrefs.getLong(KEY_CLOCK_ELAPSED, 0L))
+            val openedAt = appPrefs.getLong(KEY_OPENED_AT, 0L)
+            if (moved != 0L && openedAt > 0) {
+                Log.i(TAG, "The clock was moved: when the app was last opened moves with it")
+                edit.putLong(KEY_OPENED_AT, openedAt + moved)
+            }
+        }
+        edit.putLong(KEY_CLOCK_WALL, wall).putLong(KEY_CLOCK_ELAPSED, elapsed).putInt(KEY_CLOCK_BOOT, boot).commit()
+    }
+
     fun setEraseUnopened(ms: Long) {
+        watchClock()
         appPrefs.edit().putLong(KEY_ERASE_UNOPENED, ms).putLong(KEY_OPENED_AT, System.currentTimeMillis()).commit()
         _eraseUnopenedMs.value = ms
     }
@@ -747,6 +782,7 @@ class MessagesApplication : Application() {
     }
 
     private fun eraseIfUnopened(): Boolean {
+        watchClock()
         val due = Unopened.isDue(System.currentTimeMillis(), appPrefs.getLong(KEY_OPENED_AT, 0L), _eraseUnopenedMs.value)
         if (due) eraseEverything()
         return due
@@ -1345,6 +1381,23 @@ class MessagesApplication : Application() {
         return json.toString()
     }
 
+    private fun restoreGone(node: P2pNode) {
+        try {
+            val saved = JSONObject(readSealed(KEY_GONE) ?: "{}")
+            node.restoreGone(saved.keys().asSequence().associateWith { from ->
+                saved.getJSONArray(from).let { ids -> List(ids.length(), ids::getString) }
+            })
+        } catch (e: JSONException) {
+            Log.w(TAG, "Unreadable list of what is gone", e)
+        }
+    }
+
+    private fun saveGone(gone: Map<String, List<String>>) {
+        val json = JSONObject()
+        for ((from, ids) in gone) json.put(from, JSONArray(ids))
+        writeSealed(KEY_GONE, json.toString())
+    }
+
     private fun restoreDeletions(node: P2pNode) {
         try {
             val saved = JSONObject(readSealed(KEY_DELETIONS) ?: "{}")
@@ -1415,6 +1468,9 @@ class MessagesApplication : Application() {
         const val HANDOVER_MS = 15_000L
         const val KEY_ERASE_UNOPENED = "erase_unopened_ms"
         const val KEY_OPENED_AT = "opened_at"
+        const val KEY_CLOCK_WALL = "clock_wall"
+        const val KEY_CLOCK_ELAPSED = "clock_elapsed"
+        const val KEY_CLOCK_BOOT = "clock_boot"
         const val UNOPENED_CHECK_MS = 3_600_000L
 
         /** The profile of an install that never had another: its storage keeps the old names. */
@@ -1438,6 +1494,7 @@ class MessagesApplication : Application() {
         const val KEY_DEFAULT_TIMER_SEEN = "default_timer_seen_ms"
         const val KEY_DEFAULT_TIMER_WAS_SEEN = "default_timer_seen"
         const val KEY_DELETIONS = "deletions"
+        const val KEY_GONE = "gone"
         const val KEY_GROUPS = "groups"
 
         /** A profile taken from a file, until the app starts again on it; and what proves where it came from. */

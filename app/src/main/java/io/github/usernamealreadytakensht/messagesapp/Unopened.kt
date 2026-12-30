@@ -20,4 +20,19 @@ object Unopened {
      */
     fun isDue(now: Long, openedAt: Long, allowedMs: Long): Boolean =
         allowedMs > 0 && openedAt > 0 && now - openedAt >= allowedMs
+
+    /**
+     * By how much the clock was set forward, or back if negative, between two looks at it in
+     * the same run of the phone: what it says went by, [wall] since [seenWall], less what
+     * really did, [elapsed] since [seenElapsed]. Zero for the little a clock is corrected by
+     * all the time. A clock that is wrong for a while must not pass for years without anyone
+     * opening the app: when the app was last opened moves along with it.
+     */
+    fun moved(wall: Long, elapsed: Long, seenWall: Long, seenElapsed: Long): Long {
+        if (elapsed < seenElapsed) return 0L
+        val moved = (wall - seenWall) - (elapsed - seenElapsed)
+        return if (moved in -CLOCK_SLACK_MS..CLOCK_SLACK_MS) 0L else moved
+    }
+
+    private const val CLOCK_SLACK_MS = 60_000L
 }
