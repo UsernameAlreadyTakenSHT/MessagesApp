@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Call
 import android.provider.Settings
 import android.net.Uri
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
@@ -649,6 +650,7 @@ class MessagesApplication : Application() {
             keepMedia(node, stored, store.allRead)
             // What arrives in the conversation on screen is seen at once.
             scope.launch { node.messages.collect { markRead() } }
+            scope.launch { soundCalls(node) }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
             scope.launch { node.gone.drop(1).collect(::saveGone) }
@@ -1182,6 +1184,59 @@ class MessagesApplication : Application() {
         node.name = clean
         _hasProfile.value = true
         onForeground()
+    }
+
+    @Volatile
+    private var callAudio: CallAudio? = null
+    private val _callMuted = MutableStateFlow(false)
+    private val _callLoud = MutableStateFlow(false)
+
+    /** Whether the microphone is shut in the call that is on. */
+    val callMuted: StateFlow<Boolean> get() = _callMuted.asStateFlow()
+
+    /** Whether the call that is on comes out of the loudspeaker. */
+    val callLoud: StateFlow<Boolean> get() = _callLoud.asStateFlow()
+
+    fun setCallMuted(muted: Boolean) {
+        _callMuted.value = muted
+        callAudio?.muted = muted
+    }
+
+    fun setCallLoud(loud: Boolean) {
+        _callLoud.value = loud
+        callAudio?.speaker = loud
+    }
+
+    /** Gives a call its sound for as long as the two hear each other, and takes it back after. */
+    private suspend fun soundCalls(node: P2pNode) {
+        node.call.map { call -> call?.takeIf { it.state == Call.State.OPEN }?.id }.distinctUntilChanged().collect { open ->
+            callAudio?.let {
+                node.onCallSound = null
+                it.stop()
+            }
+            callAudio = null
+            if (open == null) return@collect
+            _callMuted.value = false
+            _callLoud.value = false
+            val audio = CallAudio(this, node::sayInCall)
+            if (audio.start()) {
+                callAudio = audio
+                node.onCallSound = audio::hear
+            } else {
+                // No microphone to talk into: no call.
+                node.endCall()
+            }
+        }
+    }
+
+    /**
+     * The app leaves the screen: a call does not go on behind it, where the microphone is no
+     * longer the app's to use. One that is only asked for here stays, to be seen as missed.
+     */
+    fun leaveCall() {
+        if (!_hasProfile.value || !lock.unsealed.value) return
+        val call = node.call.value ?: return
+        if (!call.isOver && (call.outgoing || call.state != Call.State.RINGING)) node.endCall()
     }
 
     /** Whether the app is on screen, as opposed to only running behind its notification. */

@@ -421,7 +421,10 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         watchCaptures(false)
         // Turning the phone round is not leaving.
-        if (!isChangingConfigurations) app.lock.onLeave()
+        if (!isChangingConfigurations) {
+            app.leaveCall()
+            app.lock.onLeave()
+        }
         app.onBackground()
     }
 
