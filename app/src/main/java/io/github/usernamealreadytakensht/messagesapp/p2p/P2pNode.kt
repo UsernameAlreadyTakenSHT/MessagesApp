@@ -1164,11 +1164,37 @@ class P2pNode(
      * asked to be a contact is told nothing, this included.
      */
     fun postCapture(peerId: String, what: Capture) {
+        if (Groups.isId(peerId)) return postGroupCapture(peerId, what)
         if (_peers.value[peerId]?.isContact != true) return
         // Said once: a screen that is captured twice in a row is one thing to know.
         val last = _messages.value[peerId].orEmpty().lastOrNull { it.outgoing }
         if (last != null && last.capture == what && now() - last.timestamp < CAPTURE_QUIET_MS) return
         if (file(peerId, "", capture = what)) scope.launch { flush(peerId, connect = true) }
+    }
+
+    /** As [postCapture], in a group: each of the others is told, and it is written for all. */
+    private fun postGroupCapture(groupId: String, what: Capture) {
+        val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return
+        val to = others(group)
+        // Alone in it: nobody whose words were on the screen.
+        if (to.isEmpty()) return
+        val last = _messages.value[groupId].orEmpty().lastOrNull { it.outgoing }
+        if (last != null && last.capture == what && now() - last.timestamp < CAPTURE_QUIET_MS) return
+        val time = now()
+        append(ChatMessage(
+            id = UUID.randomUUID().toString(),
+            peerId = groupId,
+            text = "",
+            timestamp = time,
+            outgoing = true,
+            status = ChatMessage.Status.SENDING,
+            encrypted = true,
+            timer = group.timer,
+            expiresAt = listOfNotNull(group.timer?.sentMs, group.timer?.seenMs).minOrNull()?.let { time + it },
+            capture = what,
+            waiting = to,
+        ))
+        for (peerId in to) scope.launch { flushGroups(peerId, connect = true) }
     }
 
     /** Puts a new outgoing message at the end of the conversation; false if it may not go. */
@@ -1574,6 +1600,13 @@ class P2pNode(
                     is Frame.GroupSeen -> rosterSeen(peerId, frame.id, frame.rev)
                     is Frame.GroupJoin -> joined(link, frame)
                     is Frame.GroupText -> if (receiveGroup(peerId, frame)) link.send(Frame.GroupAck(frame.group, frame.msgId))
+                    is Frame.GroupCaptured -> {
+                        val line = Frame.GroupText(frame.group, frame.msgId, "", frame.timestamp, timer = frame.timer)
+                        if (receiveGroup(peerId, line, frame.what)) {
+                            note("${label(peerId)} captured the screen")
+                            link.send(Frame.GroupAck(frame.group, frame.msgId))
+                        }
+                    }
                     is Frame.GroupAck -> groupDelivered(peerId, frame.group, frame.msgId)
                     is Frame.GroupDelete -> {
                         val theirs = { message: ChatMessage -> message.author == peerId && !message.isLine }
@@ -2534,6 +2567,11 @@ class P2pNode(
                 if (!message.outgoing || peerId !in message.waiting) continue
                 // Handed to this link a moment ago: its answer may still be on its way.
                 if (inHand("$peerId/${message.id}", time, over)) continue
+                val capture = message.capture
+                if (capture != null) {
+                    frames += Frame.GroupCaptured(group.id, message.id, message.timestamp, message.timer, capture)
+                    continue
+                }
                 // Who wrote what it answers: this device, or whoever it has it from.
                 val answered = message.reply
                 val by = when {
@@ -2750,7 +2788,7 @@ class P2pNode(
     }
 
     /** Something written in a group arrives from [peerId]; returns whether it is kept. */
-    private fun receiveGroup(peerId: String, frame: Frame.GroupText): Boolean {
+    private fun receiveGroup(peerId: String, frame: Frame.GroupText, capture: Capture? = null): Boolean {
         val group = _groups.value[frame.group]?.takeIf { it.isLive } ?: return false
         if (group.member(peerId) == null) return false
         _messages.update { all ->
@@ -2770,6 +2808,7 @@ class P2pNode(
                 // Counted from its arrival, by this device's clock alone; or from when it is seen.
                 expiresAt = frame.timer?.sentMs?.let { latest + it },
                 seen = false,
+                capture = capture,
                 once = if (frame.once) Once() else null,
                 // Theirs to whoever reads it, unless it is one written here.
                 reply = frame.reply?.let { Reply(it, outgoing = frame.replyBy == id) },
@@ -2837,6 +2876,7 @@ class P2pNode(
 
     private val Frame.isOfGroups: Boolean
         get() = this is Frame.Group || this is Frame.GroupSeen || this is Frame.GroupJoin || this is Frame.GroupText ||
+            this is Frame.GroupCaptured ||
             this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted ||
             this is Frame.GroupReact || this is Frame.GroupReacted || this is Frame.GroupEdit || this is Frame.GroupEdited
 

@@ -322,6 +322,28 @@ class GroupTest {
         assertTrue(bob.deletions.value.isEmpty())
     }
 
+    @Test
+    fun `a screen captured while a group was on it is said to all of them, once`(): Unit = runBlocking {
+        val groupId = trio()
+        bob.postCapture(groupId, Capture.SCREENSHOT)
+        // Twice in a row is one thing to know.
+        bob.postCapture(groupId, Capture.SCREENSHOT)
+        for (node in listOf(alice, carol)) {
+            val line = withTimeout(5_000) { node.messages.first { all -> all[groupId].orEmpty().any { it.capture != null } } }[groupId]!!.single()
+            assertEquals(Capture.SCREENSHOT, line.capture)
+            assertEquals(bob.id, line.author)
+            assertFalse(line.outgoing)
+        }
+        val own = withTimeout(5_000) {
+            bob.messages.first { all -> all[groupId].orEmpty().any { it.status == ChatMessage.Status.DELIVERED } }
+        }[groupId]!!.single()
+        assertEquals(Capture.SCREENSHOT, own.capture)
+        // Not his to take back from the others.
+        bob.deleteMessage(groupId, own.id, outgoing = true)
+        delay(500)
+        assertEquals(1, alice.messages.value[groupId]!!.count { it.capture != null })
+    }
+
     private suspend fun P2pNode.awaitWords(groupId: String, texts: List<String>) = withTimeout(5_000) {
         messages.first { all -> all[groupId].orEmpty().filterNot { it.isLine }.map { it.text } == texts }[groupId].orEmpty().filterNot { it.isLine }
     }

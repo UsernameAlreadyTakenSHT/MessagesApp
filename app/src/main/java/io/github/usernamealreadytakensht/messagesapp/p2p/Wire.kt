@@ -126,7 +126,13 @@ sealed interface Frame {
         val once: Boolean = false,
     ) : Frame
 
-    /** In answer to a [GroupText]: it arrived. */
+    /**
+     * The screen of whoever sends this was captured while the group was on it, see [Captured]:
+     * said to each of the others, and answered like a [GroupText].
+     */
+    data class GroupCaptured(val group: String, val msgId: String, val timestamp: Long, val timer: MessageTimer?, val what: Capture) : Frame
+
+    /** In answer to a [GroupText] or a [GroupCaptured]: it arrived. */
     data class GroupAck(val group: String, val msgId: String) : Frame
 
     /** Whoever wrote the message [msgId] of a group deleted it; [quiet] as for a [Delete]. */
@@ -271,6 +277,12 @@ object Wire {
                 frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
                 if (frame.reply != null && frame.replyBy != null) json.put("re", frame.reply).put("re_by", frame.replyBy)
             }
+            is Frame.GroupCaptured -> {
+                json.put("t", "gcap").put("g", frame.group).put("id", frame.msgId).put("ts", frame.timestamp)
+                    .put("what", frame.what.name.lowercase())
+                frame.timer?.sentMs?.let { json.put("ttl", it) }
+                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+            }
             is Frame.GroupAck -> json.put("t", "gack").put("g", frame.group).put("id", frame.msgId)
             is Frame.GroupDelete -> json.put("t", "gdel").put("g", frame.group).put("id", frame.msgId).put("q", frame.quiet)
             is Frame.GroupDeleted -> json.put("t", "gdeleted").put("g", frame.group).put("id", frame.msgId)
@@ -332,7 +344,7 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
-                "group", "gseen", "gjoin", "gtext", "gtimed", "gonce", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
+                "group", "gseen", "gjoin", "gtext", "gtimed", "gonce", "gcap", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
                     val group = json.getString("g")
                     // Not the id of a group: nothing to do with it.
                     if (!Groups.isId(group)) return Frame.Unknown(type)
@@ -355,6 +367,10 @@ object Wire {
                                 type == "gonce",
                             )
                         }
+                        "gcap" -> Frame.GroupCaptured(
+                            group, json.getString("id").take(MAX_ID_LENGTH), json.getLong("ts"), timer(json),
+                            Capture.entries.firstOrNull { it.name.lowercase() == json.optString("what") } ?: return Frame.Unknown(type),
+                        )
                         "gack" -> Frame.GroupAck(group, json.getString("id"))
                         "gdel" -> Frame.GroupDelete(group, json.getString("id"), json.optBoolean("q"))
                         "gedit" -> Frame.GroupEdit(group, json.getString("id").take(MAX_ID_LENGTH), json.getString("text"))

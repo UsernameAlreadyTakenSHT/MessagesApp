@@ -54,6 +54,8 @@ class WireTest {
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "b", "hello you", 1_766_500_000_456, reply = "a", replyBy = "c".repeat(32)),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "c", "soon gone", 1_766_500_000_789, timer = MessageTimer(60_000, null)),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "d", "look once", 1_766_500_000_790, once = true),
+            Frame.GroupCaptured("g:3f0c2a1e-0000-4000-8000-000000000001", "f", 1_766_500_000_792, MessageTimer(60_000, 5_000), Capture.RECORDING_BLOCKED),
+            Frame.GroupCaptured("g:3f0c2a1e-0000-4000-8000-000000000001", "g", 1_766_500_000_793, null, Capture.SCREENSHOT),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "e", "look once, soon", 1_766_500_000_791, timer = MessageTimer(null, 5_000), once = true),
             Frame.GroupAck("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.GroupDelete("g:3f0c2a1e-0000-4000-8000-000000000001", "a", quiet = true),
