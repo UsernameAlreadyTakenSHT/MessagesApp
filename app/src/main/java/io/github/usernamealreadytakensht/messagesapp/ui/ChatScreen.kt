@@ -619,16 +619,15 @@ internal fun Conversation(
                         } else if (message.timerNote) {
                             TimerLine(message, talk.nameOf(message))
                         } else if (message.movedNote) {
-                            Line(stringResource(R.string.moved_line, talk.nameOf(message)), message, onHold = { onDelete(message) })
+                            Line(stringResource(R.string.moved_line, talk.nameOf(message)), message, onDelete = { onDelete(message) })
                         } else if (message.call != null) {
-                            Line(callLine(message.outgoing, message.call), message, onHold = { onDelete(message) })
+                            Line(callLine(message.outgoing, message.call), message, onDelete = { onDelete(message) })
                         } else if (message.deleted) {
-                            // Held, the line goes too, from this device alone.
                             Line(
                                 if (message.outgoing) stringResource(R.string.deleted_line_own)
                                 else stringResource(R.string.deleted_line, talk.nameOf(message)),
                                 message,
-                                onHold = { onDelete(message) },
+                                onDelete = { onDelete(message) },
                             )
                         } else {
                             // Someone who only asked is told nothing: there, a message cannot be
@@ -782,24 +781,39 @@ private fun TimerLine(message: ChatMessage, peerName: String) {
 
 /** What a line says and when, with the mark of what goes in time if it does. */
 @Composable
-internal fun Line(what: String, message: ChatMessage, onHold: (() -> Unit)? = null) {
+internal fun Line(what: String, message: ChatMessage, onDelete: (() -> Unit)? = null) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .then(if (onHold == null) Modifier else Modifier.combinedClickable(onLongClick = onHold, onClick = {}))
-            .padding(horizontal = 24.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            stringResource(R.string.capture_line, what, timeFormat.format(Date(message.timestamp))),
-            Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (message.timer != null) TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(12.dp))
+    // Held, a line that can go asks first: it goes from this device alone, and nobody is told.
+    var menuOpen by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (onDelete == null) Modifier else Modifier.combinedClickable(onLongClick = { menuOpen = true }, onClick = {}))
+                .padding(horizontal = 24.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.capture_line, what, timeFormat.format(Date(message.timestamp))),
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (message.timer != null) TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(12.dp))
+        }
+        if (onDelete != null) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.message_delete)) },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
+                )
+            }
+        }
     }
 }
 
