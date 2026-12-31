@@ -212,6 +212,21 @@ sealed interface Frame {
     /** The call [id] is over, or will not be: [why] says which. */
     data class CallEnd(val id: String, val why: Call.End) : Frame
 
+    /** Asks whoever gets it into the live session [id], where what is said goes after [ttlMs]. */
+    data class SessionAsk(val id: String, val ttlMs: Long) : Frame
+
+    /** In answer to a [SessionAsk]: yes. */
+    data class SessionJoin(val id: String) : Frame
+
+    /** Something said in the live session [id]: kept in memory alone, and not for long. */
+    data class SessionSay(val id: String, val msgId: String, val text: String) : Frame {
+        /** Never what was said. */
+        override fun toString(): String = "SessionSay($id, $msgId)"
+    }
+
+    /** The live session [id] is over, or will not be: [why] says which. */
+    data class SessionEnd(val id: String, val why: LiveSession.End) : Frame
+
     /**
      * What the microphone took, in the call that is open on the link it comes over: packets
      * of sound, in the order they were made. Bytes, like a [Chunk]: sound is much, and often.
@@ -337,6 +352,10 @@ object Wire {
             is Frame.CallAccept -> json.put("t", "call_ok").put("id", frame.id).put("n", frame.nonce)
             is Frame.CallOpen -> json.put("t", "call_go").put("id", frame.id).put("n", frame.nonce)
             is Frame.CallEnd -> json.put("t", "call_end").put("id", frame.id).put("why", frame.why.name.lowercase())
+            is Frame.SessionAsk -> json.put("t", "sess").put("id", frame.id).put("ttl", frame.ttlMs)
+            is Frame.SessionJoin -> json.put("t", "sess_ok").put("id", frame.id)
+            is Frame.SessionSay -> json.put("t", "sess_say").put("id", frame.id).put("m", frame.msgId).put("text", frame.text)
+            is Frame.SessionEnd -> json.put("t", "sess_end").put("id", frame.id).put("why", frame.why.name.lowercase())
             Frame.MovedSeen -> json.put("t", "moved_seen")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
@@ -438,6 +457,16 @@ object Wire {
                     json.getString("id").take(MAX_ID_LENGTH),
                     // Why matters little: over is over.
                     Call.End.entries.firstOrNull { it.name.lowercase() == json.optString("why") } ?: Call.End.HUNG_UP,
+                )
+                "sess" -> Frame.SessionAsk(json.getString("id").take(MAX_ID_LENGTH), json.optLong("ttl"))
+                "sess_ok" -> Frame.SessionJoin(json.getString("id").take(MAX_ID_LENGTH))
+                "sess_say" -> Frame.SessionSay(
+                    json.getString("id").take(MAX_ID_LENGTH), json.getString("m").take(MAX_ID_LENGTH),
+                    json.optString("text").take(P2pNode.MAX_TEXT),
+                )
+                "sess_end" -> Frame.SessionEnd(
+                    json.getString("id").take(MAX_ID_LENGTH),
+                    LiveSession.End.entries.firstOrNull { it.name.lowercase() == json.optString("why") } ?: LiveSession.End.CLOSED,
                 )
                 "moved_seen" -> Frame.MovedSeen
                 "ping" -> Frame.Ping

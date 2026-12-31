@@ -172,6 +172,35 @@ class P2pNode(
         ))
     }
 
+    private val sessions = SessionDesk(scope, now)
+
+    /** The live session this device is in, is asked into, or has just seen the end of; null for none. */
+    val session: StateFlow<LiveSession?> get() = sessions.session
+
+    /**
+     * Asks the contact [peerId] into a live session where what is said goes after [ttlMs];
+     * false if it is no contact, a session is on already, or [ttlMs] is none of
+     * [LiveSession.TTLS]. Only over a link that is up: nothing of it waits for later.
+     */
+    fun openSession(peerId: String, ttlMs: Long): Boolean {
+        if (_peers.value[peerId]?.isContact != true) return false
+        val id = sessions.reserve(peerId, ttlMs) ?: return false
+        scope.launch {
+            val link = linkFor(peerId)
+            if (link == null || link.isClosed) sessions.over(id, LiveSession.End.UNREACHABLE) else sessions.ask(id, link)
+        }
+        return true
+    }
+
+    /** Says yes to the live session that is asked for here. */
+    fun joinSession() = sessions.join()
+
+    /** Says [text] in the live session that is open: in memory alone, here and there. */
+    fun sayInSession(text: String): Boolean = sessions.say(text)
+
+    /** Leaves the live session, says no to the one asked for, or takes off the screen how the last ended. */
+    fun closeSession() = sessions.close()
+
     /** The call this device is in, rings for, or has just seen the end of; null for none. */
     val call: StateFlow<Call?> get() = calls.call
 
@@ -1800,6 +1829,9 @@ class P2pNode(
                     is Frame.CallRing, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd, is Frame.CallSound ->
                         if (known?.isContact == true) calls.heard(link, frame)
 
+                    is Frame.SessionAsk, is Frame.SessionJoin, is Frame.SessionSay, is Frame.SessionEnd ->
+                        if (known?.isContact == true) sessions.heard(link, frame)
+
                     is Frame.Live -> {
                         // Only from a contact: someone who only asked shows nothing here.
                         if (_peers.value[peerId]?.isContact == true) {
@@ -1822,6 +1854,7 @@ class P2pNode(
             note("Link to ${label(peerId)} by ${link.transport} ended: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             link.close()
+            sessions.linkEnded(link)
             calls.linkEnded(link)?.let { asked ->
                 // Asked for and not answered yet: asked again over the link that took this one's place.
                 scope.launch {
