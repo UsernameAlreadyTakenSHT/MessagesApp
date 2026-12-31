@@ -2,6 +2,8 @@ package io.github.usernamealreadytakensht.messagesapp.p2p
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -147,7 +149,40 @@ internal class CallDesk(
         var wait: Job? = null,
         /** Yes was said here while the link was down: to be said as soon as the call is asked again. */
         var answered: Boolean = false,
-    )
+    ) {
+        /**
+         * What the microphone took and has yet to leave. A link that is slow for a moment
+         * does not make the voice late for good: past a second of it, the oldest goes.
+         */
+        val outbox = Channel<Frame.CallSound>(OUTBOX_FRAMES, BufferOverflow.DROP_OLDEST)
+        var pump: Job? = null
+    }
+
+    /** Told what the other side's microphone took, as it arrives, while a call is open. */
+    @Volatile
+    var onSound: ((List<ByteArray>) -> Unit)? = null
+
+    /** Whether the two hear each other right now, [peerId] being the other. */
+    fun talksWith(peerId: String): Boolean = _call.value?.let { it.peerId == peerId && it.state == Call.State.OPEN } == true
+
+    /** Says [packets], what the microphone took, in the call that is open; lost if there is none. */
+    @Synchronized
+    fun say(packets: List<ByteArray>) {
+        val mine = live ?: return
+        if (_call.value?.state == Call.State.OPEN) mine.outbox.trySend(Frame.CallSound(packets))
+    }
+
+    /** Sends [first] if there is one, then what [say] hands over, in order, until the call is over. */
+    private fun Live.pump(link: PeerLink, first: Frame?) {
+        pump = scope.launch {
+            try {
+                first?.let { link.send(it) }
+                for (sound in outbox) link.send(sound)
+            } catch (_: IOException) {
+                // The link is going down, and the call with it.
+            }
+        }
+    }
 
     private var live: Live? = null
 
@@ -234,6 +269,8 @@ internal class CallDesk(
         val mine = live?.takeIf { it.id == id } ?: return
         val call = _call.value ?: return
         mine.wait?.cancel()
+        mine.pump?.cancel()
+        mine.outbox.close()
         mine.nonce?.fill(0)
         live = null
         val last = call.copy(state = Call.State.OVER, end = end)
@@ -309,8 +346,8 @@ internal class CallDesk(
                     state = Call.State.OPEN, startedAt = now(),
                     code = CallCode.of(link.binding, frame.id, callerNonce = nonce, calleeNonce = theirs),
                 )
-                // Only now, once theirs is known, is ours said: see [CallCode].
-                send(link, Frame.CallOpen(frame.id, Keys.encode(nonce)))
+                // Only now, once theirs is known, is ours said: see [CallCode]. Voices come after.
+                mine.pump(link, Frame.CallOpen(frame.id, Keys.encode(nonce)))
             }
 
             is Frame.CallOpen -> {
@@ -328,7 +365,11 @@ internal class CallDesk(
                     state = Call.State.OPEN, startedAt = now(),
                     code = CallCode.of(link.binding, frame.id, callerNonce = theirs, calleeNonce = mine.nonce!!),
                 )
+                mine.pump(link, null)
             }
+
+            // Only in a call that is open, and over the link it is on.
+            is Frame.CallSound -> if (mine != null && mine.link === link && call?.state == Call.State.OPEN) onSound?.invoke(frame.packets)
 
             is Frame.CallEnd -> {
                 if (mine == null || call == null || mine.id != frame.id || mine.link !== link) return
@@ -357,6 +398,12 @@ internal class CallDesk(
 
         /** How long a call asked for over a link that went down waits to be asked again over the next. */
         const val REPLACED_MS = 5_000L
+
+        /** How many frames of sound wait for a slow link before the oldest is let go: about a second. */
+        private const val OUTBOX_FRAMES = 12
+
+        /** How often a file that waits for a call to be over looks again. */
+        const val PAUSE_MS = 500L
         private const val COMMIT_BYTES = 32
     }
 }

@@ -85,8 +85,18 @@ class WireTest {
             Frame.CallOpen("call-1", "bm9uY2U"),
             Frame.CallEnd("call-1", Call.End.BUSY),
             Frame.CallEnd("call-1", Call.End.HUNG_UP),
+            Frame.CallSound(listOf(byteArrayOf(1, 2, 3), ByteArray(0), ByteArray(Wire.MAX_SOUND_BYTES) { it.toByte() })),
+            Frame.CallSound(emptyList()),
         )
         for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
+        // Sound that says it is longer than it is, or than sound gets, is no frame.
+        for (bad in listOf(byteArrayOf(2, 0), byteArrayOf(2, 0, 5, 1), byteArrayOf(2, 0x7f, 0x7f) + ByteArray(40))) {
+            try {
+                Wire.decode(bad)
+                fail("Decoded ${bad.size} bytes of bad sound")
+            } catch (_: IOException) {
+            }
+        }
         // An end said in words this version does not know is an end all the same.
         assertEquals(Frame.CallEnd("c", Call.End.HUNG_UP), Wire.decode("""{"t":"call_end","id":"c","why":"bored"}""".toByteArray()))
         // A name is only a name: no path in it, and nothing that makes its ending read as another.

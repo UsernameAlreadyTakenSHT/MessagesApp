@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +81,65 @@ class CallTest {
         val next = bob.awaitCall { it?.state == Call.State.OPEN }!!
         assertEquals(next.code, alice.awaitCall { it?.state == Call.State.OPEN }!!.code)
         assertNotEquals(hers.id, next.id)
+    }
+
+    @Test
+    fun `what one says in a call is heard by the other in order, and nothing is heard outside of one`(): Unit = runBlocking {
+        befriend(alice, bob)
+        val atBob = CopyOnWriteArrayList<Byte>()
+        val atAlice = CopyOnWriteArrayList<Byte>()
+        bob.onCallSound = { packets -> packets.forEach { atBob += it[0] } }
+        alice.onCallSound = { packets -> packets.forEach { atAlice += it[0] } }
+        // No call: said to nobody.
+        alice.sayInCall(listOf(byteArrayOf(99)))
+        alice.call(bob.id)
+        bob.awaitCall { it?.state == Call.State.RINGING }
+        alice.sayInCall(listOf(byteArrayOf(98)))
+        bob.answerCall()
+        alice.awaitCall { it?.state == Call.State.OPEN }
+        bob.awaitCall { it?.state == Call.State.OPEN }
+
+        for (i in 1..8) alice.sayInCall(listOf(byteArrayOf(i.toByte()), byteArrayOf((i + 50).toByte())))
+        bob.sayInCall(listOf(byteArrayOf(7)))
+        withTimeout(5_000) { while (atBob.size < 16 || atAlice.isEmpty()) delay(20) }
+        assertEquals((1..8).flatMap { listOf(it.toByte(), (it + 50).toByte()) }, atBob.toList())
+        assertEquals(listOf<Byte>(7), atAlice.toList())
+
+        bob.endCall()
+        alice.awaitCall { it?.isOver == true }
+        alice.sayInCall(listOf(byteArrayOf(97)))
+        delay(300)
+        assertEquals(16, atBob.size)
+    }
+
+    @Test
+    fun `a call leaves a line on each side, and one that was not taken is something to come and see`(): Unit = runBlocking {
+        befriend(alice, bob)
+        alice.call(bob.id)
+        bob.awaitCall { it?.state == Call.State.RINGING }
+        bob.answerCall()
+        alice.awaitCall { it?.state == Call.State.OPEN }
+        bob.awaitCall { it?.state == Call.State.OPEN }
+        alice.endCall()
+        bob.awaitCall { it?.isOver == true }
+        val hers = alice.messages.value[bob.id]!!.single()
+        val his = bob.messages.value[alice.id]!!.single()
+        assertTrue(hers.isLine && hers.outgoing && hers.call!!.lastedMs != null)
+        assertTrue(his.isLine && !his.outgoing && his.seen && his.call!!.lastedMs != null)
+
+        // Given up before an answer: missed there, and marked as not seen.
+        alice.call(bob.id)
+        bob.awaitCall { it?.state == Call.State.RINGING }
+        alice.endCall()
+        bob.awaitCall { it?.isOver == true }
+        val missed = bob.messages.value[alice.id]!!.last()
+        assertEquals(CallNote(Call.End.MISSED), missed.call)
+        assertFalse(missed.seen)
+        assertEquals(CallNote(Call.End.HUNG_UP), alice.messages.value[bob.id]!!.last().call)
+        // A line of this device alone: deleted here, nobody is told.
+        bob.deleteMessage(alice.id, missed.id, outgoing = false)
+        assertEquals(1, bob.messages.value[alice.id]!!.size)
+        assertTrue(bob.deletions.value[alice.id].isNullOrEmpty())
     }
 
     @Test

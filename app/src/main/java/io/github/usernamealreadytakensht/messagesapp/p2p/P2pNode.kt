@@ -132,7 +132,45 @@ class P2pNode(
     /** Every peer that is a contact, visible, connected, or has a conversation, by id. */
     val peers: StateFlow<Map<String, PeerInfo>> = _peers.asStateFlow()
 
-    private val calls = CallDesk(scope, now) { note("Call with ${label(it.peerId)} over: ${it.end}") }
+    private val calls = CallDesk(scope, now, ::noteCall)
+
+    /** Told what the contact's microphone took, as it arrives, while a call is open. */
+    var onCallSound: ((List<ByteArray>) -> Unit)?
+        get() = calls.onSound
+        set(value) {
+            calls.onSound = value
+        }
+
+    /** Says [packets], what this device's microphone took, in the call that is open; lost if there is none. */
+    fun sayInCall(packets: List<ByteArray>) = calls.say(packets)
+
+    /**
+     * Leaves a line in the conversation for a call that is over: each device writes its own,
+     * and it goes in time like the rest. Nothing for a call that could not even be asked for.
+     */
+    private fun noteCall(call: Call) {
+        val end = call.end ?: return
+        note("Call with ${label(call.peerId)} over: $end")
+        if (end == Call.End.UNREACHABLE) return
+        val time = now()
+        val lasted = call.startedAt?.let { (time - it).coerceAtLeast(0) }
+        val timer = _peers.value[call.peerId]?.timer
+        val left = if (call.outgoing) listOfNotNull(timer?.sentMs, timer?.seenMs).minOrNull() else timer?.sentMs
+        append(ChatMessage(
+            id = UUID.randomUUID().toString(),
+            peerId = call.peerId,
+            text = "",
+            timestamp = time,
+            outgoing = call.outgoing,
+            status = if (call.outgoing) ChatMessage.Status.DELIVERED else ChatMessage.Status.RECEIVED,
+            encrypted = null,
+            timer = timer,
+            expiresAt = left?.let { time + it },
+            // One that was not taken is something to come and see.
+            seen = call.outgoing || lasted != null || end == Call.End.DECLINED,
+            call = CallNote(end, lasted),
+        ))
+    }
 
     /** The call this device is in, rings for, or has just seen the end of; null for none. */
     val call: StateFlow<Call?> get() = calls.call
@@ -1759,7 +1797,7 @@ class P2pNode(
                     is Frame.Reacted -> reactionTold(peerId, frame.msgId, frame.mine, frame.emoji)
 
                     // Only from a contact: nobody else gets to ask.
-                    is Frame.CallRing, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd ->
+                    is Frame.CallRing, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd, is Frame.CallSound ->
                         if (known?.isContact == true) calls.heard(link, frame)
 
                     is Frame.Live -> {
@@ -2146,6 +2184,8 @@ class P2pNode(
         var offset = from
         try {
             while (offset < attachment.size && !link.isClosed) {
+                // A voice does not wait behind a file: the file waits for the call to be over.
+                while (calls.talksWith(peerId) && !link.isClosed) delay(CallDesk.PAUSE_MS)
                 // Deleted while it was leaving: the rest stays here.
                 if (message() == null) return
                 val length = minOf(Attachment.CHUNK_BYTES.toLong(), attachment.size - offset).toInt()

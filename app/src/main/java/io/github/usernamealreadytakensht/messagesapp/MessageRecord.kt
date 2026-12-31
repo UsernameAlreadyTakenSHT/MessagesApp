@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Call
+import io.github.usernamealreadytakensht.messagesapp.p2p.CallNote
 import org.json.JSONArray
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
@@ -38,6 +40,7 @@ internal object MessageRecord {
         if (message.timerNote) json.put("tn", true)
         if (message.deleted) json.put("dl", true)
         if (message.movedNote) json.put("mv", true)
+        message.call?.let { call -> json.put("cl", JSONObject().put("e", call.end.name).also { if (call.lastedMs != null) it.put("ms", call.lastedMs) }) }
         message.author?.let { json.put("au", it) }
         if (message.waiting.isNotEmpty()) json.put("wt", JSONArray(message.waiting))
         if (message.reactions.isNotEmpty()) json.put("rs", JSONObject(message.reactions))
@@ -82,6 +85,13 @@ internal object MessageRecord {
             timerNote = json.optBoolean("tn"),
             deleted = json.optBoolean("dl"),
             movedNote = json.optBoolean("mv"),
+            call = json.optJSONObject("cl")?.let { call ->
+                // An end this version has no word for is an end all the same.
+                CallNote(
+                    Call.End.entries.firstOrNull { it.name == call.optString("e") } ?: Call.End.HUNG_UP,
+                    if (call.has("ms")) call.getLong("ms") else null,
+                )
+            },
             author = json.optString("au").ifEmpty { null },
             waiting = json.optJSONArray("wt")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
             reactions = json.optJSONObject("rs")?.let { put ->

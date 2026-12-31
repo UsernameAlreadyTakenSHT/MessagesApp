@@ -91,7 +91,8 @@ class NodeService : Service() {
         app.node.messages.collect { all ->
             // Told apart one by one: counting them would miss one that arrives as another goes.
             val received = HashSet<Pair<String, String>>()
-            for ((peerId, messages) in all) for (message in messages) if (!message.outgoing) received += peerId to message.id
+            // A call is said on the screen or not at all: the line it leaves is no news to announce.
+            for ((peerId, messages) in all) for (message in messages) if (!message.outgoing && message.call == null) received += peerId to message.id
             // What was already there when the service started is not news.
             val before = known
             known = received

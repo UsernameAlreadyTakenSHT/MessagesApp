@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Call
+import io.github.usernamealreadytakensht.messagesapp.p2p.CallNote
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.Capture
@@ -67,6 +69,8 @@ class MessageRecordTest {
         for (message in listOf(
             base.copy(text = "", timerNote = true, timer = MessageTimer(60_000, 5_000), encrypted = null),
             base.copy(text = "", timerNote = true, encrypted = null),
+            base.copy(text = "", encrypted = null, call = CallNote(Call.End.HUNG_UP, 65_000)),
+            base.copy(text = "", encrypted = null, outgoing = false, seen = false, call = CallNote(Call.End.MISSED)),
             base.copy(edited = true),
             base.copy(unedited = "helo"),
             base.copy(edited = true, unedited = ""),

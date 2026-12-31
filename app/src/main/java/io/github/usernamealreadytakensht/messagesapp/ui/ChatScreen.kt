@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Call
+import io.github.usernamealreadytakensht.messagesapp.p2p.CallNote
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -602,6 +604,8 @@ internal fun Conversation(
                             TimerLine(message, talk.nameOf(message))
                         } else if (message.movedNote) {
                             Line(stringResource(R.string.moved_line, talk.nameOf(message)), message, onHold = { onDelete(message) })
+                        } else if (message.call != null) {
+                            Line(callLine(message.outgoing, message.call), message, onHold = { onDelete(message) })
                         } else if (message.deleted) {
                             // Held, the line goes too, from this device alone.
                             Line(
@@ -781,6 +785,19 @@ internal fun Line(what: String, message: ChatMessage, onHold: (() -> Unit)? = nu
         )
         if (message.timer != null) TimerMark(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(12.dp))
     }
+}
+
+/** What a line says of a call that is over: how long it lasted, or why there was none. */
+@Composable
+private fun callLine(outgoing: Boolean, call: CallNote): String = when {
+    call.lastedMs != null -> stringResource(R.string.call_line_lasted, clock(call.lastedMs))
+    call.end == Call.End.UNSAFE -> stringResource(R.string.call_line_unsafe)
+    call.end == Call.End.DECLINED -> stringResource(R.string.call_line_declined)
+    !outgoing -> stringResource(R.string.call_line_missed)
+    call.end == Call.End.BUSY -> stringResource(R.string.call_line_busy)
+    call.end == Call.End.NO_ANSWER -> stringResource(R.string.call_line_no_answer)
+    call.end == Call.End.LOST -> stringResource(R.string.call_line_lost)
+    else -> stringResource(R.string.call_line_cancelled)
 }
 
 /** How much of an attachment has left or arrived, out of a hundred. */

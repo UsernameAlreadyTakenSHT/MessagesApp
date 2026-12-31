@@ -234,6 +234,14 @@
     <string name="info_received_all">Received by everyone</string>
     <string name="info_waiting">Not received yet: %1$s</string>
     <string name="moved_line">%1$s moved to another phone</string>
+    <string name="call_line_lasted">Call, %1$s</string>
+    <string name="call_line_missed">Missed call</string>
+    <string name="call_line_no_answer">Call not answered</string>
+    <string name="call_line_declined">Call declined</string>
+    <string name="call_line_busy">Call: busy</string>
+    <string name="call_line_lost">Call lost</string>
+    <string name="call_line_cancelled">Call cancelled</string>
+    <string name="call_line_unsafe">Call stopped: not secure</string>
     <string name="deleted_line_own">You deleted a message</string>
     <string name="deleted_line">%1$s deleted a message</string>
     <string name="message_delete_body_theirs">It is deleted from this phone only.</string>

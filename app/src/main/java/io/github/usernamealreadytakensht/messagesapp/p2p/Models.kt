@@ -102,6 +102,9 @@ data class MessageTimer(val sentMs: Long? = null, val seenMs: Long? = null) {
  */
 data class Retention(val maxAgeMs: Long? = null, val maxCount: Int? = null)
 
+/** What is kept of a call: how it ended, and how long the two heard each other, or null if they never did. */
+data class CallNote(val end: Call.End, val lastedMs: Long? = null)
+
 /**
  * Something done here to a message that the peer has not been told about yet: its id, and
  * whether this device was the one that wrote it. The message was deleted; or, with [opened],
@@ -235,9 +238,11 @@ data class ChatMessage(
     val reactedAt: Long = 0,
     /** In a group, who of the others has yet to be told that what it says was changed. */
     val editWaiting: Set<String> = emptySet(),
+    /** Not something written: there was a call, made here if [outgoing], and this is how it went. */
+    val call: CallNote? = null,
 ) {
     /** Whether it is a line that says something happened, and not something someone wrote. */
-    val isLine: Boolean get() = capture != null || timerNote || deleted || movedNote
+    val isLine: Boolean get() = capture != null || timerNote || deleted || movedNote || call != null
 
     /**
      * What is left in the place of a message its writer deleted: that there was one, when, and

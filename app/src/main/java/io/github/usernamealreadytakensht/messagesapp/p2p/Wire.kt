@@ -213,6 +213,17 @@ sealed interface Frame {
     data class CallEnd(val id: String, val why: Call.End) : Frame
 
     /**
+     * What the microphone took, in the call that is open on the link it comes over: packets
+     * of sound, in the order they were made. Bytes, like a [Chunk]: sound is much, and often.
+     */
+    class CallSound(val packets: List<ByteArray>) : Frame {
+        override fun equals(other: Any?): Boolean =
+            other is CallSound && packets.size == other.packets.size && packets.indices.all { packets[it].contentEquals(other.packets[it]) }
+
+        override fun hashCode(): Int = packets.fold(0) { hash, packet -> 31 * hash + packet.contentHashCode() }
+    }
+
+    /**
      * In answer to a link that came with the proof of a move, see [Succession]: it was taken,
      * and need not be shown to this contact again.
      */
@@ -281,6 +292,13 @@ object Wire {
                     .put(CHUNK_MARK).put(id.size.toByte()).put(id).putLong(frame.offset).put(frame.data).array()
             }
 
+            is Frame.CallSound -> {
+                require(frame.packets.size <= MAX_SOUND_PACKETS && frame.packets.all { it.size <= MAX_SOUND_BYTES }) { "Too much sound for a frame" }
+                val buffer = ByteBuffer.allocate(1 + frame.packets.sumOf { 2 + it.size }).put(SOUND_MARK)
+                for (packet in frame.packets) buffer.putShort(packet.size.toShort()).put(packet)
+                return buffer.array()
+            }
+
             is Frame.Ack -> json.put("t", "ack").put("id", frame.msgId)
             is Frame.Delete -> json.put("t", "del").put("id", frame.msgId).put("mine", frame.mine).apply { if (frame.quiet) put("q", true) }
             is Frame.Deleted -> json.put("t", "deleted").put("id", frame.msgId).put("mine", frame.mine)
@@ -334,6 +352,7 @@ object Wire {
     @Throws(IOException::class)
     fun decode(bytes: ByteArray): Frame {
         if (bytes.isNotEmpty() && bytes[0] == CHUNK_MARK) return chunk(bytes)
+        if (bytes.isNotEmpty() && bytes[0] == SOUND_MARK) return sound(bytes)
         try {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             return when (val type = json.getString("t")) {
@@ -440,6 +459,24 @@ object Wire {
         if (offset < 0) throw IOException("Malformed frame")
         return Frame.Chunk(String(bytes, 2, idLength, Charsets.UTF_8), offset, ByteArray(buffer.remaining()).also(buffer::get))
     }
+
+    /** A [Frame.CallSound]: the mark, then each packet with its length ahead. */
+    private fun sound(bytes: ByteArray): Frame.CallSound {
+        val buffer = ByteBuffer.wrap(bytes, 1, bytes.size - 1)
+        val packets = ArrayList<ByteArray>()
+        while (buffer.hasRemaining()) {
+            if (buffer.remaining() < 2 || packets.size == MAX_SOUND_PACKETS) throw IOException("Malformed frame")
+            val length = buffer.getShort().toInt() and 0xffff
+            if (length > MAX_SOUND_BYTES || length > buffer.remaining()) throw IOException("Malformed frame")
+            packets += ByteArray(length).also(buffer::get)
+        }
+        return Frame.CallSound(packets)
+    }
+
+    /** How many packets of sound one frame carries at most, and how long each can be: the longest Opus makes. */
+    const val MAX_SOUND_PACKETS = 16
+    const val MAX_SOUND_BYTES = 1275
+    private const val SOUND_MARK: Byte = 2
 
     /** Room for 32 bytes in base64, and no more. */
     private const val MAX_NONCE_LENGTH = 64
