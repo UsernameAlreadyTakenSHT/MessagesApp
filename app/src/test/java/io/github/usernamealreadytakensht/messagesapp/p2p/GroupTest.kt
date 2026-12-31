@@ -204,6 +204,43 @@ class GroupTest {
         assertNull(bob.awaitTexts(groupId, listOf("who is in?", "me", "me too", "to nothing")).last().reply)
     }
 
+    private suspend fun P2pNode.awaitMessage(groupId: String, text: String, predicate: (ChatMessage) -> Boolean) = withTimeout(5_000) {
+        messages.first { all -> all[groupId].orEmpty().any { it.text == text && predicate(it) } }[groupId]!!.first { it.text == text }
+    }
+
+    @Test
+    fun `each of a group puts an emoji of their own on a message, and all of them see whose`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.postGroup(groupId, "lunch?")
+        val atBob = bob.awaitTexts(groupId, listOf("lunch?")).last()
+        val atCarol = carol.awaitTexts(groupId, listOf("lunch?")).last()
+
+        bob.react(groupId, atBob.id, outgoing = false, emoji = "\uD83D\uDC4D")
+        carol.react(groupId, atCarol.id, outgoing = false, emoji = "\u2764")
+        val up = "\uD83D\uDC4D"
+        assertEquals(mapOf(bob.id to up, carol.id to "\u2764"), alice.awaitMessage(groupId, "lunch?") { it.reactions.size == 2 }.reactions)
+        // Bob and Carol, who never met, know of each other's.
+        assertEquals(mapOf(carol.id to "\u2764"), bob.awaitMessage(groupId, "lunch?") { it.reactions.isNotEmpty() }.reactions)
+        assertEquals(mapOf(bob.id to up), carol.awaitMessage(groupId, "lunch?") { it.reactions.isNotEmpty() }.reactions)
+        // Everyone was told: nothing is owed.
+        assertEquals(up, bob.awaitMessage(groupId, "lunch?") { it.reactionWaiting.isEmpty() }.reaction)
+
+        // Alice puts one on her own; Bob changes his, Carol takes hers off.
+        val own = alice.messages.value[groupId]!!.last()
+        alice.react(groupId, own.id, outgoing = true, emoji = up)
+        bob.react(groupId, atBob.id, outgoing = false, emoji = "\uD83D\uDE02")
+        carol.react(groupId, atCarol.id, outgoing = false, emoji = null)
+        val laugh = "\uD83D\uDE02"
+        val seen = alice.awaitMessage(groupId, "lunch?") { it.reactions == mapOf(bob.id to laugh) }
+        assertEquals(up, seen.reaction)
+        assertEquals(mapOf(alice.id to up, bob.id to laugh), carol.awaitMessage(groupId, "lunch?") { it.reactions.size == 2 && it.reactions[bob.id] == laugh }.reactions)
+        assertEquals(mapOf(alice.id to up), bob.awaitMessage(groupId, "lunch?") { it.reactions.size == 1 && alice.id in it.reactions }.reactions)
+
+        // Words are not written on a message this way, and nobody outside puts anything.
+        bob.react(groupId, atBob.id, outgoing = false, emoji = "hello")
+        assertEquals(laugh, bob.messages.value[groupId]!!.last().reaction)
+    }
+
     @Test
     fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
         val groupId = trio()

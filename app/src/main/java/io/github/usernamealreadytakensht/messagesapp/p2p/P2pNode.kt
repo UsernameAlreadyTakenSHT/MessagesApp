@@ -849,6 +849,7 @@ class P2pNode(
      * [outgoing] says which of the two wrote the message.
      */
     fun react(peerId: String, msgId: String, outgoing: Boolean, emoji: String?) {
+        if (Groups.isId(peerId)) return reactGroup(peerId, msgId, outgoing, emoji)
         // Someone who only asked to be a contact is told nothing, this included.
         if (_peers.value[peerId]?.isContact != true) return
         val clean = Reaction.clean(emoji)
@@ -1575,6 +1576,10 @@ class P2pNode(
                         link.send(Frame.GroupDeleted(frame.group, frame.msgId))
                     }
                     is Frame.GroupDeleted -> settle(peerId, Deletion(frame.msgId, outgoing = true, group = frame.group))
+                    is Frame.GroupReact -> if (groupReacted(peerId, frame)) {
+                        link.send(Frame.GroupReacted(frame.group, frame.msgId, frame.by, frame.emoji))
+                    }
+                    is Frame.GroupReacted -> groupReactionTold(peerId, frame)
 
                     is Frame.Text -> {
                         // What is not kept is not confirmed: its sender will offer it again.
@@ -2068,12 +2073,16 @@ class P2pNode(
                 listOfNotNull(line.takeIf { was?.isContact == true })
             (if (known && moved.isNotEmpty()) (all - old) + (new to moved) else all - old).mapValues { (key, conversation) ->
                 // In the groups, what it wrote is its own still, and what waits for it waits still.
-                if (!Groups.isId(key) || conversation.none { it.author == old || old in it.waiting }) return@mapValues conversation
+                fun of(message: ChatMessage) =
+                    message.author == old || old in message.waiting || old in message.reactions || old in message.reactionWaiting
+                if (!Groups.isId(key) || conversation.none(::of)) return@mapValues conversation
                 conversation.map { message ->
-                    if (message.author != old && old !in message.waiting) return@map message
+                    if (!of(message)) return@map message
                     message.copy(
                         author = if (message.author == old) new else message.author,
                         waiting = if (old in message.waiting) message.waiting - old + new else message.waiting,
+                        reactions = message.reactions[old]?.let { message.reactions - old + (new to it) } ?: message.reactions,
+                        reactionWaiting = if (old in message.reactionWaiting) message.reactionWaiting - old + new else message.reactionWaiting,
                     )
                 }
             }
@@ -2108,7 +2117,10 @@ class P2pNode(
     private val groupAddresses = ConcurrentHashMap<String, String>()
 
     /** When a message of a group was last handed to the link to a peer, by "peer/message". */
-    private val groupHanded = ConcurrentHashMap<String, Long>()
+    private val groupHanded = ConcurrentHashMap<String, Handed>()
+
+    /** When something was handed to a link, and to which: another link knows nothing of it. */
+    private class Handed(val at: Long, val link: PeerLink)
     private val groupOutboxes = ConcurrentHashMap<String, Mutex>()
     private val memberDialing: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val memberDialedAt = ConcurrentHashMap<String, Long>()
@@ -2266,6 +2278,76 @@ class P2pNode(
         return true
     }
 
+    /** Who of [group] is told what is written and done in it: the others who said yes. */
+    private fun others(group: Group): Set<String> {
+        val blocked = _blocked.value
+        return group.members.filter { it.id != id && it.joined && it.id !in blocked }.mapTo(HashSet()) { it.id }
+    }
+
+    /** As [react], in a group: each of the others is told, as soon as it can be. */
+    private fun reactGroup(groupId: String, msgId: String, outgoing: Boolean, emoji: String?) {
+        val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return
+        val clean = Reaction.clean(emoji)
+        if (emoji != null && clean == null) return
+        val to = others(group)
+        var changed = false
+        _messages.update { all ->
+            changed = false
+            val conversation = all[groupId] ?: return@update all
+            val next = conversation.map { message ->
+                val asked = message.id == msgId && message.outgoing == outgoing && !message.isLine
+                if (!asked || message.reaction == clean) return@map message
+                changed = true
+                message.copy(reaction = clean, reactionWaiting = to, reactedAt = now())
+            }
+            if (changed) all + (groupId to next) else all
+        }
+        if (!changed) return
+        for (peerId in to) {
+            // What was handed a moment ago said something else: this one does not wait its turn.
+            groupHanded.remove("$peerId/r/$msgId")
+            scope.launch { flushGroups(peerId, connect = true) }
+        }
+    }
+
+    /**
+     * [peerId] put an emoji on a message of a group, or took off what it had put. Returns
+     * whether that is known here now: not when the message itself has yet to arrive, in which
+     * case [peerId] says it again later.
+     */
+    private fun groupReacted(peerId: String, frame: Frame.GroupReact): Boolean {
+        val group = _groups.value[frame.group]?.takeIf { it.isLive } ?: return false
+        if (group.member(peerId) == null) return false
+        val own = frame.by == id
+        fun meant(message: ChatMessage) = message.id == frame.msgId && message.outgoing == own && (own || message.author == frame.by)
+        var known = false
+        _messages.update { all ->
+            val conversation = all[group.id].orEmpty()
+            val message = conversation.firstOrNull(::meant)
+            // Deleted here: nothing to put it on, and no reason to hear of it again.
+            known = message != null || frame.msgId in _gone.value[group.id].orEmpty()
+            if (message == null || message.isLine || message.reactions[peerId] == frame.emoji) return@update all
+            all + (group.id to conversation.map {
+                if (!meant(it)) it
+                else it.copy(reactions = if (frame.emoji == null) it.reactions - peerId else it.reactions + (peerId to frame.emoji))
+            })
+        }
+        return known
+    }
+
+    /** [peerId] knows what stands on a message of a group from here: unless it changed since. */
+    private fun groupReactionTold(peerId: String, frame: Frame.GroupReacted) {
+        groupHanded.remove("$peerId/r/${frame.msgId}")
+        val own = frame.by == id
+        fun told(message: ChatMessage) =
+            message.id == frame.msgId && message.outgoing == own && peerId in message.reactionWaiting && message.reaction == frame.emoji
+        _messages.update { all ->
+            val conversation = all[frame.group] ?: return@update all
+            if (conversation.none(::told)) return@update all
+            all + (frame.group to conversation.map { if (told(it)) it.copy(reactionWaiting = it.reactionWaiting - peerId) else it })
+        }
+    }
+
     /** Whether [peerId] and this device have a group to talk about. */
     private fun sharesGroup(peerId: String) = _groups.value.values.any { group ->
         (group.isLive && group.member(peerId) != null) || (group.admin == id && peerId in group.gone) ||
@@ -2309,7 +2391,7 @@ class P2pNode(
     }
 
     /** Everything about groups that [peerId] is owed right now, in the order it is to be said. */
-    private fun groupFrames(peerId: String): List<Frame> {
+    private fun groupFrames(peerId: String, over: PeerLink? = null): List<Frame> {
         val groups = _groups.value
         if (groups.isEmpty() || peerId in _blocked.value) return emptyList()
         val frames = ArrayList<Frame>()
@@ -2333,10 +2415,17 @@ class P2pNode(
             if (!group.isLive || group.member(peerId) == null) continue
             val conversation = _messages.value[group.id].orEmpty()
             for (message in conversation) {
+                // What was put on a message is said to whoever has the message: of one written
+                // here, once it arrived there.
+                if (peerId in message.reactionWaiting && !(message.outgoing && peerId in message.waiting)) {
+                    val by = if (message.outgoing) id else message.author
+                    if (by != null && !inHand("$peerId/r/${message.id}", time, over)) {
+                        frames += Frame.GroupReact(group.id, message.id, by, message.reaction)
+                    }
+                }
                 if (!message.outgoing || peerId !in message.waiting) continue
                 // Handed to this link a moment ago: its answer may still be on its way.
-                val handed = groupHanded["$peerId/${message.id}"]
-                if (handed != null && time - handed < GROUP_RESEND_MS) continue
+                if (inHand("$peerId/${message.id}", time, over)) continue
                 // Who wrote what it answers: this device, or whoever it has it from.
                 val answered = message.reply
                 val by = when {
@@ -2353,15 +2442,26 @@ class P2pNode(
         return frames
     }
 
+    /**
+     * Whether what goes by [key] was handed a moment ago to the link that is to carry it now,
+     * [over], or to any when that is not known: its answer may still be on its way.
+     */
+    private fun inHand(key: String, time: Long, over: PeerLink?): Boolean {
+        val handed = groupHanded[key] ?: return false
+        return time - handed.at < GROUP_RESEND_MS && (over == null || handed.link === over)
+    }
+
     /** Sends [peerId] what it is owed about groups. With [connect], dials first if no link is up. */
     private suspend fun flushGroups(peerId: String, connect: Boolean) {
         groupOutboxes.computeIfAbsent(peerId) { Mutex() }.withLock {
-            if (groupFrames(peerId).isEmpty()) return
-            val link = linkFor(peerId) ?: run {
+            // What was handed to a link that another took the place of is owed still.
+            val live = linkFor(peerId)
+            if (groupFrames(peerId, live).isEmpty()) return
+            val link = live ?: run {
                 if (connect) reachMember(peerId)
                 linkFor(peerId)
             } ?: return
-            for (frame in groupFrames(peerId)) {
+            for (frame in groupFrames(peerId, link)) {
                 try {
                     link.send(frame)
                 } catch (_: FrameTooLarge) {
@@ -2369,7 +2469,8 @@ class P2pNode(
                 } catch (_: IOException) {
                     return
                 }
-                if (frame is Frame.GroupText) groupHanded["$peerId/${frame.msgId}"] = now()
+                if (frame is Frame.GroupText) groupHanded["$peerId/${frame.msgId}"] = Handed(now(), link)
+                if (frame is Frame.GroupReact) groupHanded["$peerId/r/${frame.msgId}"] = Handed(now(), link)
             }
         }
     }
@@ -2582,14 +2683,24 @@ class P2pNode(
             val time = now()
             var changed = false
             val next = all.mapValues { (key, conversation) ->
-                if (!Groups.isId(key) || conversation.none { it.outgoing && it.waiting.isNotEmpty() }) return@mapValues conversation
+                if (!Groups.isId(key) || conversation.none { (it.outgoing && it.waiting.isNotEmpty()) || it.reactionWaiting.isNotEmpty() }) {
+                    return@mapValues conversation
+                }
                 val members = groups[key]?.members?.mapTo(HashSet()) { it.id }.orEmpty()
                 conversation.map { message ->
-                    if (!message.outgoing || message.waiting.isEmpty()) return@map message
-                    val left = if (time - message.timestamp > Groups.WAIT_MS) emptySet() else message.waiting.filterTo(HashSet()) { it in members }
-                    if (left.size == message.waiting.size) return@map message
-                    changed = true
-                    message.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else message.status)
+                    var next = message
+                    if (message.outgoing && message.waiting.isNotEmpty()) {
+                        val left = if (time - message.timestamp > Groups.WAIT_MS) emptySet() else message.waiting.filterTo(HashSet()) { it in members }
+                        if (left.size != message.waiting.size) {
+                            next = next.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else message.status)
+                        }
+                    }
+                    if (message.reactionWaiting.isNotEmpty()) {
+                        val left = if (time - message.reactedAt > Groups.WAIT_MS) emptySet() else message.reactionWaiting.filterTo(HashSet()) { it in members }
+                        if (left.size != message.reactionWaiting.size) next = next.copy(reactionWaiting = left)
+                    }
+                    if (next !== message) changed = true
+                    next
                 }
             }
             if (changed) next else all
@@ -2598,7 +2709,8 @@ class P2pNode(
 
     private val Frame.isOfGroups: Boolean
         get() = this is Frame.Group || this is Frame.GroupSeen || this is Frame.GroupJoin || this is Frame.GroupText ||
-            this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted
+            this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted ||
+            this is Frame.GroupReact || this is Frame.GroupReacted
 
     private fun append(message: ChatMessage) {
         _messages.update { all -> all + (message.peerId to all[message.peerId].orEmpty() + message) }

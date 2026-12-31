@@ -40,6 +40,8 @@ internal object MessageRecord {
         if (message.movedNote) json.put("mv", true)
         message.author?.let { json.put("au", it) }
         if (message.waiting.isNotEmpty()) json.put("wt", JSONArray(message.waiting))
+        if (message.reactions.isNotEmpty()) json.put("rs", JSONObject(message.reactions))
+        if (message.reactionWaiting.isNotEmpty()) json.put("rw", JSONArray(message.reactionWaiting)).put("ra", message.reactedAt)
         if (message.edited) json.put("ed", true)
         message.unedited?.let { json.put("ue", it) }
         message.attachment?.let {
@@ -81,6 +83,11 @@ internal object MessageRecord {
             movedNote = json.optBoolean("mv"),
             author = json.optString("au").ifEmpty { null },
             waiting = json.optJSONArray("wt")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
+            reactions = json.optJSONObject("rs")?.let { put ->
+                put.keys().asSequence().mapNotNull { who -> Reaction.clean(put.optString(who))?.let { who to it } }.toMap()
+            }.orEmpty(),
+            reactionWaiting = json.optJSONArray("rw")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
+            reactedAt = json.optLong("ra"),
             edited = json.optBoolean("ed"),
             unedited = if (json.has("ue")) json.getString("ue") else null,
             attachment = json.optJSONObject("m")?.let {

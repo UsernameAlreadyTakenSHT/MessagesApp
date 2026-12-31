@@ -228,6 +228,11 @@ data class ChatMessage(
     val author: String? = null,
     /** In a group, who of the others has yet to say that it arrived. */
     val waiting: Set<String> = emptySet(),
+    /** In a group, the emoji each of the others put on it, by who put it. */
+    val reactions: Map<String, String> = emptyMap(),
+    /** In a group, who of the others has yet to be told what [reaction] became, at [reactedAt]. */
+    val reactionWaiting: Set<String> = emptySet(),
+    val reactedAt: Long = 0,
 ) {
     /** Whether it is a line that says something happened, and not something someone wrote. */
     val isLine: Boolean get() = capture != null || timerNote || deleted || movedNote
@@ -239,6 +244,7 @@ data class ChatMessage(
     fun entombed(): ChatMessage = copy(
         text = "", attachment = null, once = null, reply = null, reaction = null, peerReaction = null,
         reactionOwed = false, edited = false, unedited = null, deleted = true,
+        reactions = emptyMap(), reactionWaiting = emptySet(), reactedAt = 0,
         status = if (outgoing) Status.DELIVERED else status,
     )
 

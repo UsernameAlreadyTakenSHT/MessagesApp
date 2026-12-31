@@ -122,6 +122,14 @@ sealed interface Frame {
 
     data class GroupDeleted(val group: String, val msgId: String) : Frame
 
+    /**
+     * Whoever sends it put [emoji] on the message [msgId] of a group, which [by] wrote; null
+     * takes off what it had put. Answered by a [GroupReacted] that says the same.
+     */
+    data class GroupReact(val group: String, val msgId: String, val by: String, val emoji: String?) : Frame
+
+    data class GroupReacted(val group: String, val msgId: String, val by: String, val emoji: String?) : Frame
+
     data class Edit(val msgId: String, val text: String) : Frame
 
     /** In answer to an [Edit] with the same fields: whether the message now says so, or [done] is false. */
@@ -250,6 +258,8 @@ object Wire {
             Frame.MovedSeen -> json.put("t", "moved_seen")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
+            is Frame.GroupReact -> json.put("t", "greact").put("g", frame.group).put("id", frame.msgId).put("by", frame.by).put("emoji", frame.emoji ?: "")
+            is Frame.GroupReacted -> json.put("t", "greacted").put("g", frame.group).put("id", frame.msgId).put("by", frame.by).put("emoji", frame.emoji ?: "")
             is Frame.Unknown -> json.put("t", frame.type)
         }
         return json.toString().toByteArray(Charsets.UTF_8)
@@ -295,7 +305,7 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
-                "group", "gseen", "gjoin", "gtext", "gack", "gdel", "gdeleted" -> {
+                "group", "gseen", "gjoin", "gtext", "gack", "gdel", "gdeleted", "greact", "greacted" -> {
                     val group = json.getString("g")
                     // Not the id of a group: nothing to do with it.
                     if (!Groups.isId(group)) return Frame.Unknown(type)
@@ -317,6 +327,12 @@ object Wire {
                         }
                         "gack" -> Frame.GroupAck(group, json.getString("id"))
                         "gdel" -> Frame.GroupDelete(group, json.getString("id"), json.optBoolean("q"))
+                        "greact" -> Frame.GroupReact(
+                            group, json.getString("id").take(MAX_ID_LENGTH), json.getString("by").take(MAX_ID_LENGTH), Reaction.clean(json.optString("emoji")),
+                        )
+                        "greacted" -> Frame.GroupReacted(
+                            group, json.getString("id").take(MAX_ID_LENGTH), json.getString("by").take(MAX_ID_LENGTH), Reaction.clean(json.optString("emoji")),
+                        )
                         else -> Frame.GroupDeleted(group, json.getString("id"))
                     }
                 }
