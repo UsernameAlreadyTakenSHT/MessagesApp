@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Once
+import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import io.github.usernamealreadytakensht.messagesapp.MediaFiles
 import io.github.usernamealreadytakensht.messagesapp.p2p.Transfer
 import java.io.File
@@ -99,7 +101,7 @@ fun GroupScreen(
     transfers: Map<String, Transfer>,
     newCaptureFile: () -> File,
     onExpectReturn: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, Once?, Reply?) -> Unit,
     onDelete: (ChatMessage) -> Unit,
     onJoin: () -> Unit,
     onLeave: () -> Unit,
@@ -114,9 +116,9 @@ fun GroupScreen(
     val nameOf = { id: String -> known[id]?.takeIf { it.isContact }?.shownName ?: group.member(id)?.name ?: id.take(8) }
     val talk = Talk(group.id, group.name, group = true, nameOf = { message -> message.author?.let(nameOf) ?: group.name })
 
-    Conversation(
+    Exchange(
         talk,
-        Abilities.WORDS,
+        Abilities.GROUP,
         {
             ConversationTitle(
                 group.name, connected = false,
@@ -126,20 +128,17 @@ fun GroupScreen(
                 Text(group.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
-        messages, media, transfers, newCaptureFile, onExpectReturn,
-        onSend = { text, _ -> onSend(text) },
-        onCamera = {},
-        onVoice = { _, _, _ -> },
-        onPickMedia = { _, _ -> },
-        onPickFile = { _, _ -> },
+        messages, onSend, media, transfers, newCaptureFile, onExpectReturn,
+        onSendPicture = { _, _, _, _, _ -> },
+        onSendRecording = { _, _, _, _, _ -> },
+        onSendFromPhone = { _, _, _ -> },
+        onSendFile = { _, _, _ -> },
         onSaveFile = { _, _ -> },
         veil = false,
         onUnveil = {},
         liveText = null,
         liveShown = false,
         onLive = {},
-        answering = null,
-        onAnswer = {},
         onOpenOnce = { null },
         onSpendOnce = {},
         onDelete = onDelete,

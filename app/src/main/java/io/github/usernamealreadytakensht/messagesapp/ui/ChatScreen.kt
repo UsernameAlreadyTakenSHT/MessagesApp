@@ -196,14 +196,6 @@ fun ChatScreen(
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
-    var cameraOpen by rememberSaveable { mutableStateOf(false) }
-    // Which message the next one answers, whatever it is made of. None once it left. Whether
-    // it is looked at once is asked where each kind is made: once taken, chosen or written.
-    var answering by rememberSaveable(peer.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
-    val reply = answering?.let { Reply(it.first, it.second) }
-    fun sent() {
-        answering = null
-    }
     // The contact's page takes the place of the conversation, which keeps what was being typed
     // and where it was scrolled to for the way back.
     val kept = rememberSaveableStateHolder()
@@ -216,7 +208,83 @@ fun ChatScreen(
             onClear = onClear,
             onBack = { contactOpen = false },
         )
-    } else if (cameraOpen) {
+    } else {
+        kept.SaveableStateProvider("exchange") {
+            Exchange(
+                Talk(peer.id, peer.shownName, peer.isRequest, peer.state == LinkState.CONNECTED, nameOf = { peer.shownName }),
+                Abilities.ALL,
+                {
+                    ConversationTitle(peer.shownName, peer.state == LinkState.CONNECTED, stateLabel(peer, torOn), peer.timer) {
+                        PeerName(peer, MaterialTheme.typography.titleMedium)
+                    }
+                },
+                messages, onSend, media, transfers, newCaptureFile, onExpectReturn,
+                onSendPicture, onSendRecording, onSendFromPhone, onSendFile, onSaveFile,
+                veil = peer.veil ?: usualVeil,
+                onUnveil = onUnveil,
+                liveText = liveText,
+                liveShown = liveShown,
+                onLive = onLive,
+                onOpenOnce = onOpenOnce,
+                onSpendOnce = onSpendOnce,
+                onDelete = onDelete,
+                onEdit = onEdit,
+                onReact = onReact,
+                footer = if (peer.isRequest) ({ RequestBar(peer.shownName, namesake, onAccept, onBlock) }) else null,
+                onBack = onBack,
+            ) {
+                contactOpen = true
+            }
+        }
+    }
+}
+
+/**
+ * A conversation and what is opened from it to make a message: the camera. The same for one
+ * person and for a group.
+ */
+@Composable
+internal fun Exchange(
+    talk: Talk,
+    can: Abilities,
+    title: @Composable () -> Unit,
+    messages: List<ChatMessage>,
+    onSend: (String, Once?, Reply?) -> Unit,
+    media: MediaFiles,
+    transfers: Map<String, Transfer>,
+    newCaptureFile: () -> File,
+    onExpectReturn: () -> Unit,
+    onSendPicture: (jpeg: ByteArray, width: Int, height: Int, Once?, Reply?) -> Unit,
+    onSendRecording: (File, Attachment.Kind, durationMs: Long, Once?, Reply?) -> Unit,
+    onSendFromPhone: (Uri, Once?, Reply?) -> Unit,
+    onSendFile: (Uri, Reply?, anonymize: Boolean) -> Unit,
+    onSaveFile: (Attachment, to: Uri) -> Unit,
+    veil: Boolean,
+    onUnveil: (ChatMessage) -> Unit,
+    liveText: String?,
+    liveShown: Boolean,
+    onLive: (String) -> Unit,
+    onOpenOnce: (ChatMessage) -> ChatMessage?,
+    onSpendOnce: (ChatMessage) -> Unit,
+    onDelete: (ChatMessage) -> Unit,
+    onEdit: (ChatMessage, String) -> Boolean,
+    onReact: (ChatMessage, emoji: String?) -> Unit,
+    footer: (@Composable () -> Unit)?,
+    onBack: () -> Unit,
+    onOpenDetails: () -> Unit,
+) {
+    var cameraOpen by rememberSaveable { mutableStateOf(false) }
+    // Which message the next one answers, whatever it is made of. None once it left. Whether
+    // it is looked at once is asked where each kind is made: once taken, chosen or written.
+    var answering by rememberSaveable(talk.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val reply = answering?.let { Reply(it.first, it.second) }
+    fun sent() {
+        answering = null
+    }
+    // The camera takes the place of the conversation, which keeps what was being typed and
+    // where it was scrolled to for the way back.
+    val kept = rememberSaveableStateHolder()
+    if (cameraOpen) {
         BackHandler { cameraOpen = false }
         CameraScreen(
             newFile = newCaptureFile,
@@ -234,13 +302,7 @@ fun ChatScreen(
     } else {
         kept.SaveableStateProvider("conversation") {
             Conversation(
-                Talk(peer.id, peer.shownName, peer.isRequest, peer.state == LinkState.CONNECTED, nameOf = { peer.shownName }),
-                Abilities.ALL,
-                {
-                    ConversationTitle(peer.shownName, peer.state == LinkState.CONNECTED, stateLabel(peer, torOn), peer.timer) {
-                        PeerName(peer, MaterialTheme.typography.titleMedium)
-                    }
-                },
+                talk, can, title,
                 messages, media, transfers, newCaptureFile, onExpectReturn,
                 onSend = { text, once ->
                     onSend(text, once, reply)
@@ -260,7 +322,7 @@ fun ChatScreen(
                     sent()
                 },
                 onSaveFile = onSaveFile,
-                veil = peer.veil ?: usualVeil,
+                veil = veil,
                 onUnveil = onUnveil,
                 liveText = liveText,
                 liveShown = liveShown,
@@ -272,11 +334,10 @@ fun ChatScreen(
                 onDelete = onDelete,
                 onEdit = onEdit,
                 onReact = onReact,
-                footer = if (peer.isRequest) ({ RequestBar(peer.shownName, namesake, onAccept, onBlock) }) else null,
+                footer = footer,
                 onBack = onBack,
-            ) {
-                contactOpen = true
-            }
+                onOpenContact = onOpenDetails,
+            )
         }
     }
 }
@@ -305,7 +366,8 @@ internal class Abilities(
 ) {
     companion object {
         val ALL = Abilities(reply = true, react = true, edit = true, once = true, attach = true, voice = true, live = true)
-        val WORDS = Abilities(reply = false, react = false, edit = false, once = false, attach = false, voice = false, live = false)
+        /** What a group can do so far: words, and answers to them. */
+        val GROUP = Abilities(reply = true, react = false, edit = false, once = false, attach = false, voice = false, live = false)
     }
 }
 

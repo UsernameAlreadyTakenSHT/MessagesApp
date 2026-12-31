@@ -94,13 +94,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renameGroup(groupId: String, name: String) = node.renameGroup(groupId, name)
 
-    /** Writes [text] in the group on screen. */
-    fun sendToGroup(text: String) {
-        val groupId = openPeerId ?: return
-        val trimmed = text.trim()
-        if (trimmed.isNotEmpty()) node.postGroup(groupId, trimmed)
-    }
-
     /** The peer whose conversation is on screen, or null on the peer list. */
     var openPeerId by mutableStateOf<String?>(null)
         private set

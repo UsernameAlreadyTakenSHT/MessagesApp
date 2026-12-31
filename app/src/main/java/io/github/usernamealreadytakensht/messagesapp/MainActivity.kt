@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
                         transfers = viewModel.transfers.collectAsState().value,
                         newCaptureFile = viewModel::captureFile,
                         onExpectReturn = viewModel::expectReturn,
-                        onSend = viewModel::sendToGroup,
+                        onSend = viewModel::send,
                         onDelete = viewModel::deleteMessage,
                         onJoin = { viewModel.joinGroup(openGroup.id) },
                         onLeave = { viewModel.leaveGroup(openGroup.id) },
