@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.LiveSession
 import io.github.usernamealreadytakensht.messagesapp.p2p.Call
 import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
 import io.github.usernamealreadytakensht.messagesapp.p2p.Group
@@ -114,6 +115,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (Groups.isId(peerId)) return
         // On the application's scope: a connection attempt outlives the screen that asked for it.
         app.scope.launch { node.connectTo(peerId) }
+    }
+
+    /** The live session there is, asked for or on, and how the last one ended until that is taken off. */
+    val session: StateFlow<LiveSession?> = node.session
+
+    fun openSession(peerId: String, ttlMs: Long) {
+        node.openSession(peerId, ttlMs)
+    }
+
+    fun joinSession() = node.joinSession()
+
+    fun closeSession() = node.closeSession()
+
+    fun sayInSession(text: String) {
+        node.sayInSession(text)
     }
 
     /** The call there is, asked for or on, and how the last one ended until that is taken off. */

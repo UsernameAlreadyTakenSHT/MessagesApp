@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.FilledTonalButton
+import io.github.usernamealreadytakensht.messagesapp.p2p.LiveSession
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.filled.Call
 import io.github.usernamealreadytakensht.messagesapp.p2p.Call
@@ -201,6 +204,7 @@ fun ChatScreen(
     onVerifyByCode: (scanned: String) -> Boolean?,
     canCall: Boolean,
     onCall: () -> Unit,
+    onOpenSession: (ttlMs: Long) -> Unit,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
@@ -240,6 +244,7 @@ fun ChatScreen(
                 onReact = onReact,
                 footer = if (peer.isRequest) ({ RequestBar(peer.shownName, namesake, onAccept, onBlock) }) else null,
                 onBack = onBack,
+                onSession = if (peer.isContact) onOpenSession else null,
                 actions = {
                     // Only someone who is there can be called: nothing rings later.
                     if (peer.isContact) {
@@ -288,6 +293,7 @@ internal fun Exchange(
     footer: (@Composable () -> Unit)?,
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
+    onSession: ((ttlMs: Long) -> Unit)? = null,
     onOpenDetails: () -> Unit,
 ) {
     var cameraOpen by rememberSaveable { mutableStateOf(false) }
@@ -354,6 +360,7 @@ internal fun Exchange(
                 footer = footer,
                 onBack = onBack,
                 actions = actions,
+                onSession = onSession,
                 onOpenContact = onOpenDetails,
             )
         }
@@ -460,6 +467,7 @@ internal fun Conversation(
     footer: (@Composable () -> Unit)?,
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit,
+    onSession: ((ttlMs: Long) -> Unit)?,
     onOpenContact: () -> Unit,
 ) {
     // The message whose words are being changed, if any: it is in the field until sent or given up.
@@ -713,6 +721,7 @@ internal fun Conversation(
                     can = can,
                     liveShown = liveShown,
                     onLive = onLive,
+                    onSession = onSession,
                     onPickMedia = onPickMedia,
                     onPickFile = onPickFile,
                     answered = answering?.let { asked -> messages.firstOrNull { it.id == asked.msgId && it.outgoing == asked.outgoing } },
@@ -1653,6 +1662,7 @@ private fun MessageInput(
     can: Abilities,
     liveShown: Boolean,
     onLive: (String) -> Unit,
+    onSession: ((ttlMs: Long) -> Unit)?,
     onPickMedia: (Uri, Once?) -> Unit,
     onPickFile: (Uri, anonymize: Boolean) -> Unit,
     answered: ChatMessage?,
@@ -1669,6 +1679,8 @@ private fun MessageInput(
     var onceChoice by rememberSaveable { mutableIntStateOf(ONCE_OFF) }
     // What can be sent besides words, and how: behind one button.
     var attachOpen by remember { mutableStateOf(false) }
+    // A live session is about to be asked for: how long what is said in it stays.
+    var sessionOpen by remember { mutableStateOf(false) }
     // The voice message being recorded, if any: it takes the place of the field.
     var recorder by remember { mutableStateOf<VoiceRecorder?>(null) }
     DisposableEffect(Unit) { onDispose { recorder?.cancel() } }
@@ -1816,80 +1828,120 @@ private fun MessageInput(
         )
     }
     if (onceChoice != ONCE_OFF && editing == null) OnceBar(onCancel = { onceChoice = ONCE_OFF })
+    if (sessionOpen && onSession != null) {
+        ModalBottomSheet(onDismissRequest = { sessionOpen = false }) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(stringResource(R.string.session_pick), style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (ttl in LiveSession.TTLS) {
+                        FilledTonalButton(
+                            onClick = {
+                                sessionOpen = false
+                                onSession(ttl)
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) { Text(sessionTime(ttl), maxLines = 1) }
+                    }
+                }
+            }
+        }
+    }
     if (attachOpen) {
         ModalBottomSheet(onDismissRequest = { attachOpen = false }) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 28.dp),
-            ) {
-                AttachTile(
-                    stringResource(R.string.attach_camera),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        emojiOpen = false
-                        onCamera()
-                    },
-                ) { Icon(MediaIcons.Camera, contentDescription = null, tint = it) }
-                AttachTile(
-                    stringResource(R.string.attach_voice),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            record()
-                        } else {
-                            onExpectReturn()
-                            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
-                ) { Icon(MediaIcons.Mic, contentDescription = null, tint = it) }
-                AttachTile(
-                    stringResource(R.string.attach_gallery),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        onExpectReturn()
-                        try {
-                            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                        } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) { Icon(MediaIcons.Image, contentDescription = null, tint = it) }
-                AttachTile(
-                    stringResource(R.string.attach_file),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        onExpectReturn()
-                        try {
-                            pickFile.launch(arrayOf("*/*"))
-                        } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) { Icon(MediaIcons.File, contentDescription = null, tint = it) }
-                AttachTile(
-                    stringResource(R.string.attach_live),
-                    Modifier.weight(1f),
-                    onClick = {
-                        attachOpen = false
-                        if (live) {
-                            stopLive()
-                        } else if (!connected) {
-                            // Nothing waits for later: there is nobody to show it to.
-                            Toast.makeText(context, R.string.live_needs_link, Toast.LENGTH_SHORT).show()
-                        } else {
-                            live = true
-                            onceChoice = ONCE_OFF
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 28.dp)) {
+                Row(Modifier.fillMaxWidth()) {
+                    AttachTile(
+                        stringResource(R.string.attach_camera),
+                        Modifier.weight(1f),
+                        onClick = {
+                            attachOpen = false
                             emojiOpen = false
-                            focus.requestFocus()
-                            keyboard?.show()
-                        }
-                    },
-                ) { Icon(MediaIcons.Eye, contentDescription = null, tint = it) }
+                            onCamera()
+                        },
+                    ) { Icon(MediaIcons.Camera, contentDescription = null, tint = it) }
+                    AttachTile(
+                        stringResource(R.string.attach_voice),
+                        Modifier.weight(1f),
+                        onClick = {
+                            attachOpen = false
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                record()
+                            } else {
+                                onExpectReturn()
+                                askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                    ) { Icon(MediaIcons.Mic, contentDescription = null, tint = it) }
+                    AttachTile(
+                        stringResource(R.string.attach_gallery),
+                        Modifier.weight(1f),
+                        onClick = {
+                            attachOpen = false
+                            onExpectReturn()
+                            try {
+                                pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    ) { Icon(MediaIcons.Image, contentDescription = null, tint = it) }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    AttachTile(
+                        stringResource(R.string.attach_file),
+                        Modifier.weight(1f),
+                        onClick = {
+                            attachOpen = false
+                            onExpectReturn()
+                            try {
+                                pickFile.launch(arrayOf("*/*"))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, R.string.import_failed, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    ) { Icon(MediaIcons.File, contentDescription = null, tint = it) }
+                    AttachTile(
+                        stringResource(R.string.attach_live),
+                        Modifier.weight(1f),
+                        onClick = {
+                            attachOpen = false
+                            if (live) {
+                                stopLive()
+                            } else if (!connected) {
+                                // Nothing waits for later: there is nobody to show it to.
+                                Toast.makeText(context, R.string.live_needs_link, Toast.LENGTH_SHORT).show()
+                            } else {
+                                live = true
+                                onceChoice = ONCE_OFF
+                                emojiOpen = false
+                                focus.requestFocus()
+                                keyboard?.show()
+                            }
+                        },
+                    ) { Icon(MediaIcons.Eye, contentDescription = null, tint = it) }
+                    if (onSession != null) {
+                        AttachTile(
+                            stringResource(R.string.attach_session),
+                            Modifier.weight(1f),
+                            onClick = {
+                                attachOpen = false
+                                if (connected) {
+                                    keyboard?.hide()
+                                    sessionOpen = true
+                                } else {
+                                    // Nothing waits for later: there is nobody to be in it with.
+                                    Toast.makeText(context, R.string.live_needs_link, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) { Icon(MediaIcons.Bolt, contentDescription = null, tint = it) }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }

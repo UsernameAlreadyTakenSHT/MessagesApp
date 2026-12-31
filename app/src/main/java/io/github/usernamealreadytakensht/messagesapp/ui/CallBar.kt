@@ -65,12 +65,16 @@ internal fun CallHost(
     onMuted: (Boolean) -> Unit,
     onLoud: (Boolean) -> Unit,
     onOpen: () -> Unit,
+    extra: (@Composable (top: Boolean) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         if (call != null) CallBar(call, name, muted, loud, onAnswer, onEnd, onDismiss, onMuted, onLoud, onOpen)
-        // The bar took the top of the screen: what is under it starts right below.
-        val top = if (call != null) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier
+        // Another bar under that of the call, or in its place: the first one has the top of the screen.
+        if (extra != null) extra(call == null)
+        // A bar took the top of the screen: what is under it starts right below.
+        val covered = call != null || extra != null
+        val top = if (covered) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier
         Box(Modifier.weight(1f).fillMaxWidth().then(top)) { content() }
     }
 }

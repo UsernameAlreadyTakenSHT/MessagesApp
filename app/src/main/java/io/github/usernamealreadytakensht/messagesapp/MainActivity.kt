@@ -1,5 +1,8 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.LiveSession
+import io.github.usernamealreadytakensht.messagesapp.ui.SessionBar
+import io.github.usernamealreadytakensht.messagesapp.ui.SessionScreen
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -130,6 +133,8 @@ class MainActivity : ComponentActivity() {
                 val screenSecurity by app.screenSecurity.collectAsState()
                 LaunchedEffect(lockKind, screenSecurity) { protectScreen(lockKind, screenSecurity) }
                 if (locked) {
+                    // Nothing of a live session waits behind the lock.
+                    LaunchedEffect(Unit) { app.leaveSession() }
                     LockScreen(
                         kind = lockKind,
                         waitMs = app.lock::waitMs,
@@ -181,6 +186,11 @@ class MainActivity : ComponentActivity() {
                 val openGroup = viewModel.openPeerId?.let { id -> groups.firstOrNull { it.id == id } }
 
                 val call by viewModel.call.collectAsState()
+                val session by viewModel.session.collectAsState()
+                // Asked into one, or told how the last one ended: a bar. In one: nothing but it.
+                val asked = session?.takeIf { it.isOver || (!it.outgoing && it.state == LiveSession.State.ASKED) }
+                val live = session?.takeIf { it.state == LiveSession.State.OPEN || (it.outgoing && it.state == LiveSession.State.ASKED) }
+                val nameOf = { id: String -> peers.firstOrNull { it.id == id }?.shownName.orEmpty() }
                 CallHost(
                     call = call,
                     name = call?.let { live -> peers.firstOrNull { it.id == live.peerId }?.shownName }.orEmpty(),
@@ -192,8 +202,14 @@ class MainActivity : ComponentActivity() {
                     onMuted = viewModel::setCallMuted,
                     onLoud = viewModel::setCallLoud,
                     onOpen = { call?.let { viewModel.openChat(it.peerId) } },
+                    extra = if (asked == null) null else { top ->
+                        SessionBar(asked, nameOf(asked.peerId), top, onJoin = viewModel::joinSession, onClose = viewModel::closeSession)
+                    },
                 ) {
-                    if (openGroup != null) {
+                    if (live != null) {
+                        BackHandler(onBack = viewModel::closeSession)
+                        SessionScreen(live, nameOf(live.peerId), onSay = viewModel::sayInSession, onClose = viewModel::closeSession)
+                    } else if (openGroup != null) {
                         BackHandler(onBack = viewModel::closeChat)
                         GroupScreen(
                             group = openGroup,
@@ -270,6 +286,7 @@ class MainActivity : ComponentActivity() {
                             onVerifyByCode = { viewModel.verifyByCode(openPeer.id, it) },
                         canCall = call?.isOver != false,
                         onCall = { withMicrophone { viewModel.call(openPeer.id) } },
+                        onOpenSession = { viewModel.openSession(openPeer.id, it) },
                             onBack = viewModel::closeChat,
                         )
                     } else if (viewModel.optionsOpen) {
@@ -467,6 +484,7 @@ class MainActivity : ComponentActivity() {
         // Turning the phone round is not leaving.
         if (!isChangingConfigurations) {
             app.leaveCall()
+            app.leaveSession()
             app.lock.onLeave()
         }
         app.onBackground()

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.LiveSession
 import io.github.usernamealreadytakensht.messagesapp.p2p.Call
 import android.provider.Settings
 import android.net.Uri
@@ -1240,6 +1241,16 @@ class MessagesApplication : Application() {
         if (!_hasProfile.value || !lock.unsealed.value) return
         val call = node.call.value ?: return
         if (!call.isOver && (call.outgoing || call.state != Call.State.RINGING)) node.endCall()
+    }
+
+    /**
+     * The app leaves the screen, or locks: a live session is on the screen alone, and is over.
+     * One that is only asked for here is left for whoever asked to give up.
+     */
+    fun leaveSession() {
+        if (!_hasProfile.value || !lock.unsealed.value) return
+        val session = node.session.value ?: return
+        if (!session.isOver && (session.outgoing || session.state == LiveSession.State.OPEN)) node.closeSession()
     }
 
     /** Whether the app is on screen, as opposed to only running behind its notification. */
