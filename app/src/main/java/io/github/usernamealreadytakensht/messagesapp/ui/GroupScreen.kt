@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import android.net.Uri
+import io.github.usernamealreadytakensht.messagesapp.p2p.Attachment
 import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Once
 import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
@@ -103,6 +105,11 @@ fun GroupScreen(
     newCaptureFile: () -> File,
     onExpectReturn: () -> Unit,
     onSend: (String, Once?, Reply?) -> Unit,
+    onSendPicture: (jpeg: ByteArray, width: Int, height: Int, Once?, Reply?) -> Unit,
+    onSendRecording: (File, Attachment.Kind, durationMs: Long, Once?, Reply?) -> Unit,
+    onSendFromPhone: (Uri, Once?, Reply?) -> Unit,
+    onSendFile: (Uri, Reply?, anonymize: Boolean) -> Unit,
+    onSaveFile: (Attachment, to: Uri) -> Unit,
     onOpenOnce: (ChatMessage) -> ChatMessage?,
     onSpendOnce: (ChatMessage) -> Unit,
     onDelete: (ChatMessage) -> Unit,
@@ -137,11 +144,11 @@ fun GroupScreen(
             }
         },
         messages, onSend, media, transfers, newCaptureFile, onExpectReturn,
-        onSendPicture = { _, _, _, _, _ -> },
-        onSendRecording = { _, _, _, _, _ -> },
-        onSendFromPhone = { _, _, _ -> },
-        onSendFile = { _, _, _ -> },
-        onSaveFile = { _, _ -> },
+        onSendPicture = onSendPicture,
+        onSendRecording = onSendRecording,
+        onSendFromPhone = onSendFromPhone,
+        onSendFile = onSendFile,
+        onSaveFile = onSaveFile,
         veil = veil,
         onUnveil = onUnveil,
         liveText = null,
