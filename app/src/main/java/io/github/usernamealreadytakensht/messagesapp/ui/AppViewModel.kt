@@ -94,6 +94,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renameGroup(groupId: String, name: String) = node.renameGroup(groupId, name)
 
+    /** How long what is written in a group made here stays, from now on. */
+    fun setGroupTimer(groupId: String, timer: MessageTimer?) = node.setGroupTimer(groupId, timer)
+
     /** The peer whose conversation is on screen, or null on the peer list. */
     var openPeerId by mutableStateOf<String?>(null)
         private set

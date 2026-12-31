@@ -332,7 +332,7 @@ class P2pNode(
      * [timer], here or by them. The line is this device's own, and goes as a message written
      * then would: on a time from being seen, one written here counts as seen at once.
      */
-    private fun noteTimer(peerId: String, timer: MessageTimer?, outgoing: Boolean) {
+    private fun noteTimer(peerId: String, timer: MessageTimer?, outgoing: Boolean, author: String? = null) {
         val time = now()
         val left = if (outgoing) listOfNotNull(timer?.sentMs, timer?.seenMs).minOrNull() else timer?.sentMs
         append(ChatMessage(
@@ -347,6 +347,7 @@ class P2pNode(
             expiresAt = left?.let { time + it },
             seen = outgoing,
             timerNote = true,
+            author = author,
         ))
     }
 
@@ -2197,6 +2198,26 @@ class P2pNode(
     }
 
     /**
+     * Chooses how long what is written in a group made here stays from now on, null for as
+     * long as anyone likes; the others are told with the list. What was already written keeps
+     * the time it was written with.
+     */
+    fun setGroupTimer(groupId: String, timer: MessageTimer?): Boolean {
+        var done = false
+        _groups.update { all ->
+            done = false
+            val group = all[groupId]?.takeIf { it.admin == id && it.isLive && it.timer != timer } ?: return@update all
+            done = true
+            all + (groupId to group.changed(timer = timer))
+        }
+        if (done) {
+            noteTimer(groupId, timer, outgoing = true)
+            tellGroup(groupId)
+        }
+        return done
+    }
+
+    /**
      * Says yes to a group this device was invited to. From then on the others of the group
      * can reach it, at an address made for that group alone, and learn its id and its name.
      */
@@ -2471,7 +2492,7 @@ class P2pNode(
                 if (peerId in group.gone) {
                     frames += Frame.Group(group.id, "", Groups.OVER, emptyList(), closed = true)
                 } else if (!group.closed && group.member(peerId) != null && peerId !in group.told) {
-                    frames += Frame.Group(group.id, group.name, group.rev, group.members)
+                    frames += Frame.Group(group.id, group.name, group.rev, group.members, timer = group.timer)
                 }
             } else if (group.admin == peerId) {
                 val own = group.member(id)
@@ -2611,10 +2632,12 @@ class P2pNode(
         var answer = false
         var over = false
         var fresh = false
+        var timed = false
         _groups.update { all ->
             answer = false
             over = false
             fresh = false
+            timed = false
             val known = all[frame.id]
             if (known != null) {
                 // A group made here is nobody else's to change.
@@ -2625,7 +2648,9 @@ class P2pNode(
                     return@update all - frame.id
                 }
                 if (frame.rev < known.rev || frame.name.isEmpty()) return@update all
-                all + (frame.id to known.copy(name = frame.name, members = frame.members, rev = frame.rev))
+                // Said in the conversation, for whoever reads it there.
+                timed = known.joined && known.timer != frame.timer
+                all + (frame.id to known.copy(name = frame.name, members = frame.members, rev = frame.rev, timer = frame.timer))
             } else {
                 answer = frame.closed
                 if (frame.closed) return@update all
@@ -2635,7 +2660,7 @@ class P2pNode(
                 if (!asked) return@update all
                 answer = true
                 fresh = true
-                all + (frame.id to Group(frame.id, frame.name, admin = peerId, members = frame.members, rev = frame.rev))
+                all + (frame.id to Group(frame.id, frame.name, admin = peerId, members = frame.members, rev = frame.rev, timer = frame.timer))
             }
         }
         if (over) {
@@ -2646,6 +2671,7 @@ class P2pNode(
             tellGroup(frame.id)
         }
         if (fresh) note("${label(peerId)} invites this device to a group")
+        if (timed) noteTimer(frame.id, frame.timer, outgoing = false, author = peerId)
         return answer
     }
 

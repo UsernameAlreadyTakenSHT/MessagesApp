@@ -46,6 +46,7 @@ class WireTest {
             Frame.Delete("a", false),
             Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "Trio", 3, listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), true), GroupMember("c".repeat(32), "Carol"))),
             Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "", 0, emptyList(), closed = true),
+            Frame.Group("g:3f0c2a1e-0000-4000-8000-000000000001", "Trio", 4, listOf(GroupMember("a".repeat(32), "Alice")), timer = MessageTimer(60_000, 5_000)),
             Frame.GroupSeen("g:3f0c2a1e-0000-4000-8000-000000000001", 3),
             Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", true, "b".repeat(56)),
             Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", false, null),

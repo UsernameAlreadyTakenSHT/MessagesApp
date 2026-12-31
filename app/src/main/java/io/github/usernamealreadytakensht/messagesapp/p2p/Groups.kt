@@ -24,6 +24,8 @@ data class GroupMember(val id: String, val name: String, val onion: String? = nu
  * @property closed made here and deleted, with members yet to be told. Shown nowhere.
  * @property told made here: who has heard of the list as it stands.
  * @property gone made here: who is no longer in it and has yet to be told.
+ * @property timer how long what is written in it stays, see [MessageTimer]: chosen by whoever
+ *   made the group, like the rest; null for as long as anyone likes.
  */
 data class Group(
     val id: String,
@@ -36,6 +38,7 @@ data class Group(
     val closed: Boolean = false,
     val told: Set<String> = emptySet(),
     val gone: Set<String> = emptySet(),
+    val timer: MessageTimer? = null,
 ) {
     /** Whether it is listed: an invitation or a group this device is in. */
     val isShown: Boolean get() = !left && !closed
@@ -53,9 +56,9 @@ data class Group(
         gone = if (old in gone) gone - old + new else gone,
     )
 
-    /** The list changed: one more time, of which nobody has heard yet. */
-    fun changed(members: List<GroupMember> = this.members, name: String = this.name): Group =
-        copy(members = members, name = name, rev = rev + 1, told = emptySet())
+    /** The list, the name or the timer changed: one more time, of which nobody has heard yet. */
+    fun changed(members: List<GroupMember> = this.members, name: String = this.name, timer: MessageTimer? = this.timer): Group =
+        copy(members = members, name = name, timer = timer, rev = rev + 1, told = emptySet())
 }
 
 object Groups {
@@ -95,6 +98,7 @@ object Groups {
                 JSONObject().put("id", group.id).put("name", group.name).put("admin", group.admin).put("rev", group.rev)
                     .put("joined", group.joined).put("left", group.left).put("closed", group.closed)
                     .put("told", JSONArray(group.told)).put("gone", JSONArray(group.gone))
+                    .put("ttl", group.timer?.sentMs ?: 0).put("ttl_seen", group.timer?.seenMs ?: 0)
                     .put("members", JSONArray().also { members -> group.members.forEach { members.put(member(it)) } })
             )
         }
@@ -120,6 +124,7 @@ object Groups {
                     id, cleanName(json.getString("name")) ?: continue, admin, members, json.optLong("rev", 1),
                     json.optBoolean("joined"), json.optBoolean("left"), json.optBoolean("closed"),
                     ids(json.optJSONArray("told")), ids(json.optJSONArray("gone")),
+                    MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen")),
                 )
             } catch (_: JSONException) {
                 continue

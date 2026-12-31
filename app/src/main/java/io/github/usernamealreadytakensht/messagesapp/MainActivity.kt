@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
                         onInvite = { viewModel.inviteToGroup(openGroup.id, it) },
                         onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
                         onRename = { viewModel.renameGroup(openGroup.id, it) },
+                        onSetTimer = { viewModel.setGroupTimer(openGroup.id, it) },
                         onBack = viewModel::closeChat,
                     )
                 } else if (openPeer != null) {

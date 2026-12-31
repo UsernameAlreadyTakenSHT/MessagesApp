@@ -228,6 +228,7 @@
     <string name="group_delete">Delete group</string>
     <string name="group_delete_title">Delete %1$s?</string>
     <string name="group_delete_body">The group ends for everyone.</string>
+    <string name="group_timer_admin">Set by the admin</string>
     <string name="moved_line">%1$s moved to another phone</string>
     <string name="deleted_line_own">You deleted a message</string>
     <string name="deleted_line">%1$s deleted a message</string>

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.MessageTimer
 import io.github.usernamealreadytakensht.messagesapp.p2p.Once
 import io.github.usernamealreadytakensht.messagesapp.p2p.Reply
 import io.github.usernamealreadytakensht.messagesapp.MediaFiles
@@ -108,6 +109,7 @@ fun GroupScreen(
     onInvite: (Set<String>) -> Unit,
     onRemove: (String) -> Unit,
     onRename: (String) -> Unit,
+    onSetTimer: (MessageTimer?) -> Unit,
     onBack: () -> Unit,
 ) {
     var membersOpen by rememberSaveable { mutableStateOf(false) }
@@ -123,7 +125,7 @@ fun GroupScreen(
             ConversationTitle(
                 group.name, connected = false,
                 state = pluralStringResource(R.plurals.group_members, group.members.size, group.members.size),
-                timer = null,
+                timer = group.timer,
             ) {
                 Text(group.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -160,6 +162,7 @@ fun GroupScreen(
             onInvite = onInvite,
             onRemove = onRemove,
             onRename = onRename,
+            onSetTimer = onSetTimer,
             onLeave = {
                 membersOpen = false
                 onLeave()
@@ -195,6 +198,7 @@ private fun Members(
     onInvite: (Set<String>) -> Unit,
     onRemove: (String) -> Unit,
     onRename: (String) -> Unit,
+    onSetTimer: (MessageTimer?) -> Unit,
     onLeave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -257,6 +261,10 @@ private fun Members(
                     Text(stringResource(R.string.group_add_members))
                 }
             }
+            // How long messages stay is whoever made the group's to choose, and everyone's to know.
+            SettingsHeader(stringResource(R.string.timer_title))
+            if (own) TimerRows(group.timer, onSetTimer)
+            else SettingsRow(timerSummary(group.timer), summary = stringResource(R.string.group_timer_admin))
             TextButton(onClick = { leaving = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
                 Text(
                     stringResource(if (own) R.string.group_delete else R.string.group_leave),

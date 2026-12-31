@@ -267,6 +267,34 @@ class GroupTest {
     }
 
     @Test
+    fun `how long messages stay in a group is chosen by whoever made it, and said to all`(): Unit = runBlocking {
+        val groupId = trio()
+        val timer = MessageTimer(sentMs = 3_600_000, seenMs = 30_000)
+        // Not Bob's to choose.
+        assertFalse(bob.setGroupTimer(groupId, timer))
+        assertTrue(alice.setGroupTimer(groupId, timer))
+        assertFalse(alice.setGroupTimer(groupId, timer))
+        for (node in listOf(bob, carol)) {
+            assertEquals(timer, node.awaitGroup(groupId) { it?.timer == timer }!!.timer)
+            // Written in the conversation, as Alice's doing.
+            val line = withTimeout(5_000) { node.messages.first { all -> all[groupId].orEmpty().any { it.timerNote } } }[groupId]!!.single()
+            assertEquals(timer, line.timer)
+            assertEquals(alice.id, line.author)
+            assertFalse(line.outgoing)
+        }
+        val own = alice.messages.value[groupId]!!.single()
+        assertTrue(own.timerNote && own.outgoing)
+
+        // Off again: another line, and nothing more for a list that only says the same.
+        assertTrue(alice.setGroupTimer(groupId, null))
+        bob.awaitGroup(groupId) { it?.timer == null }
+        withTimeout(5_000) { bob.messages.first { all -> all[groupId].orEmpty().count { it.timerNote } == 2 } }
+        assertTrue(alice.renameGroup(groupId, "Three"))
+        bob.awaitGroup(groupId) { it?.name == "Three" }
+        assertEquals(2, bob.messages.value[groupId]!!.count { it.timerNote })
+    }
+
+    @Test
     fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
         val groupId = trio()
         bob.postGroup(groupId, "hello")
@@ -408,6 +436,7 @@ class GroupTest {
             Groups.newId(), "Trio", "a".repeat(32),
             listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), joined = true), GroupMember("c".repeat(32), "Carol")),
             rev = 7, joined = true, told = setOf("c".repeat(32)), gone = setOf("d".repeat(32)),
+            timer = MessageTimer(sentMs = 3_600_000, seenMs = 30_000),
         )
         val others = listOf(group.copy(id = Groups.newId(), left = true), group.copy(id = Groups.newId(), closed = true, joined = false))
         assertEquals(listOf(group) + others, Groups.decode(Groups.encode(listOf(group) + others)))

@@ -89,8 +89,16 @@ sealed interface Frame {
     /**
      * Who is in the group [id] and what it is called, from whoever made it: [rev] counts the
      * times that changed. With [closed], the group is over for whoever receives this.
+     * [timer] is how long what is written in it stays from now on.
      */
-    data class Group(val id: String, val name: String, val rev: Long, val members: List<GroupMember>, val closed: Boolean = false) : Frame
+    data class Group(
+        val id: String,
+        val name: String,
+        val rev: Long,
+        val members: List<GroupMember>,
+        val closed: Boolean = false,
+        val timer: MessageTimer? = null,
+    ) : Frame
 
     /** In answer to a [Group]: it was read, as it stood at [rev]. */
     data class GroupSeen(val id: String, val rev: Long) : Frame
@@ -246,7 +254,7 @@ object Wire {
             is Frame.React -> json.put("t", "react").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Reacted -> json.put("t", "reacted").put("id", frame.msgId).put("mine", frame.mine).put("emoji", frame.emoji ?: "")
             is Frame.Group -> json.put("t", "group").put("g", frame.id).put("name", frame.name).put("rev", frame.rev)
-                .put("closed", frame.closed)
+                .put("closed", frame.closed).put("ttl", frame.timer?.sentMs ?: 0).put("ttl_seen", frame.timer?.seenMs ?: 0)
                 .put("m", JSONArray().also { members -> frame.members.forEach { members.put(Groups.member(it)) } })
             is Frame.GroupSeen -> json.put("t", "gseen").put("g", frame.id).put("rev", frame.rev)
             is Frame.GroupJoin -> json.put("t", "gjoin").put("g", frame.id).put("ok", frame.accept).put("onion", frame.onion.orEmpty())
@@ -323,7 +331,7 @@ object Wire {
                         "group" -> Frame.Group(
                             group, Groups.cleanName(json.optString("name")).orEmpty(), json.optLong("rev"),
                             Groups.members(json.optJSONArray("m") ?: JSONArray()) ?: return Frame.Unknown(type),
-                            json.optBoolean("closed"),
+                            json.optBoolean("closed"), timer(json),
                         )
                         "gseen" -> Frame.GroupSeen(group, json.optLong("rev"))
                         "gjoin" -> Frame.GroupJoin(group, json.optBoolean("ok"), json.optString("onion").takeIf(Onion::isValid))
