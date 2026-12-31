@@ -1,5 +1,9 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import io.github.usernamealreadytakensht.messagesapp.MediaFiles
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +28,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
 class GroupTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private fun P2pNode.withFiles() = MediaFiles(folder.newFolder()).also { attachments = it }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val nodes = CopyOnWriteArrayList<P2pNode>()
     private val servers = CopyOnWriteArrayList<ServerSocket>()
@@ -344,6 +353,43 @@ class GroupTest {
         assertEquals(1, alice.messages.value[groupId]!!.count { it.capture != null })
     }
 
+    @Test
+    fun `a picture put in a group reaches each of them whole, contact or not`(): Unit = runBlocking {
+        val groupId = trio()
+        val files = listOf(alice, bob, carol).associateWith { it.withFiles() }
+        val bytes = Random(13).nextBytes(2 * Attachment.CHUNK_BYTES + 99)
+        // Bob and Carol only know each other by the group: what leaves from Bob goes to both.
+        bob.post(groupId, "look")
+        val asked = alice.awaitWords(groupId, listOf("look")).single()
+        val sent = files[bob]!!.seal(bytes.inputStream(), Attachment.Kind.IMAGE, width = 4, height = 3)
+        bob.postMedia(groupId, sent)
+        for (node in listOf(alice, carol)) {
+            val got = node.awaitMessage(groupId) { it.attachment != null }
+            assertEquals(bob.id, got.author)
+            assertEquals(sent.copy(file = got.attachment!!.file, key = got.attachment!!.key), got.attachment)
+            assertTrue(bytes.contentEquals(files[node]!!.bytes(got.attachment!!)))
+        }
+        val own = bob.awaitMessage(groupId) { it.attachment != null && it.status == ChatMessage.Status.DELIVERED }
+        assertTrue(own.waiting.isEmpty())
+        // Nothing is on its way any more, anywhere.
+        for (node in listOf(alice, bob, carol)) withTimeout(5_000) { node.transfers.first { it.isEmpty() } }
+
+        // In answer to something, and to be looked at once: both are said with it.
+        val film = files[alice]!!.seal(Random(14).nextBytes(500).inputStream(), Attachment.Kind.VIDEO, durationMs = 3_000, width = 16, height = 9)
+        alice.postMedia(groupId, film, once = Once(), reply = Reply(asked.id, outgoing = false))
+        val closed = carol.awaitMessage(groupId) { it.attachment?.kind == Attachment.Kind.VIDEO }
+        assertEquals(Once(), closed.once)
+        assertEquals(Reply(asked.id, outgoing = false), closed.reply)
+        assertEquals(Reply(asked.id, outgoing = true), bob.awaitMessage(groupId) { it.attachment?.kind == Attachment.Kind.VIDEO }.reply)
+        // Its writer keeps what it was, and no longer where: everyone has it.
+        val kept = alice.awaitMessage(groupId) { it.attachment?.kind == Attachment.Kind.VIDEO && it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(film.copy(file = "", key = ""), kept.attachment)
+    }
+
+    private suspend fun P2pNode.awaitMessage(groupId: String, predicate: (ChatMessage) -> Boolean) = withTimeout(5_000) {
+        messages.first { all -> all[groupId].orEmpty().any(predicate) }[groupId]!!.first(predicate)
+    }
+
     private suspend fun P2pNode.awaitWords(groupId: String, texts: List<String>) = withTimeout(5_000) {
         messages.first { all -> all[groupId].orEmpty().filterNot { it.isLine }.map { it.text } == texts }[groupId].orEmpty().filterNot { it.isLine }
     }
@@ -369,7 +415,8 @@ class GroupTest {
         alice.setGroupTimer(groupId, seen)
         for (node in listOf(bob, carol)) node.awaitGroup(groupId) { it?.timer == seen }
         carol.post(groupId, "read me")
-        assertNotNull(carol.messages.value[groupId]!!.last().expiresAt)
+        // By what it says: the line about the new time may be written just after it.
+        assertNotNull(carol.messages.value[groupId]!!.first { it.text == "read me" }.expiresAt)
         assertNull(alice.awaitWords(groupId, listOf("read me")).single().expiresAt)
         assertNull(bob.awaitWords(groupId, listOf("read me")).single().expiresAt)
         alice.markSeen(groupId)

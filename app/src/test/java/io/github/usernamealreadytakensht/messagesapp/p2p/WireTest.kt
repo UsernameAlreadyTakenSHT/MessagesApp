@@ -56,6 +56,15 @@ class WireTest {
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "d", "look once", 1_766_500_000_790, once = true),
             Frame.GroupCaptured("g:3f0c2a1e-0000-4000-8000-000000000001", "f", 1_766_500_000_792, MessageTimer(60_000, 5_000), Capture.RECORDING_BLOCKED),
             Frame.GroupCaptured("g:3f0c2a1e-0000-4000-8000-000000000001", "g", 1_766_500_000_793, null, Capture.SCREENSHOT),
+            Frame.GroupMedia(
+                "g:3f0c2a1e-0000-4000-8000-000000000001",
+                Frame.Media("h", 1_766_500_000_794, MessageTimer(60_000, null), Attachment.Kind.VIDEO, 123_456, "ab".repeat(32), 9_000, 640, 480, name = "film.mp4", imported = true),
+            ),
+            Frame.GroupMedia(
+                "g:3f0c2a1e-0000-4000-8000-000000000001",
+                Frame.Media("i", 1_766_500_000_795, null, Attachment.Kind.IMAGE, 77, "cd".repeat(32), width = 4, height = 3, once = Once(), reply = Reply("a", outgoing = false)),
+                replyBy = "c".repeat(32),
+            ),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "e", "look once, soon", 1_766_500_000_791, timer = MessageTimer(null, 5_000), once = true),
             Frame.GroupAck("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.GroupDelete("g:3f0c2a1e-0000-4000-8000-000000000001", "a", quiet = true),

@@ -127,6 +127,14 @@ sealed interface Frame {
     ) : Frame
 
     /**
+     * A message with an attachment written in a group, announced to each of the others as a
+     * [Media] is, with [replyBy] as for a [GroupText]: only the id of what it answers counts in
+     * [media]. Its bytes are asked for and sent as any others, with [Want] and [Chunk], and a
+     * [GroupAck] says that they are all there.
+     */
+    data class GroupMedia(val group: String, val media: Media, val replyBy: String? = null) : Frame
+
+    /**
      * The screen of whoever sends this was captured while the group was on it, see [Captured]:
      * said to each of the others, and answered like a [GroupText].
      */
@@ -234,15 +242,15 @@ object Wire {
 
             is Frame.Media -> {
                 json.put("t", if (frame.once == null) "media" else "media_once")
-                    .put("id", frame.msgId).put("ts", frame.timestamp)
-                    .put("kind", frame.kind.name.lowercase()).put("size", frame.size).put("hash", frame.hash)
-                    .put("dur", frame.durationMs).put("w", frame.width).put("h", frame.height)
-                if (frame.name.isNotEmpty()) json.put("name", frame.name)
-                // Said only of what was not taken in the app, as nothing was before this was said.
-                if (frame.imported) json.put("src", "phone")
-                frame.timer?.sentMs?.let { json.put("ttl", it) }
-                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+                media(json, frame)
                 extras(json, frame.once, frame.reply)
+            }
+            is Frame.GroupMedia -> {
+                json.put("t", "gmedia").put("g", frame.group)
+                media(json, frame.media)
+                if (frame.media.once != null) json.put("once", true)
+                val reply = frame.media.reply
+                if (reply != null && frame.replyBy != null) json.put("re", reply.msgId).put("re_by", frame.replyBy)
             }
             is Frame.Opened -> json.put("t", "opened").put("id", frame.msgId)
             is Frame.Captured -> {
@@ -318,20 +326,8 @@ object Wire {
                 )
                 "timer" -> Frame.Timer(timer(json), json.getLong("at"))
                 "opened" -> Frame.Opened(json.getString("id"))
-                "media", "media_once" -> {
-                    val kind = Attachment.Kind.entries.firstOrNull { it.name.lowercase() == json.optString("kind") }
-                        // A kind of attachment from a newer version: nothing to do with it.
-                        ?: return Frame.Unknown(type)
-                    Frame.Media(
-                        json.getString("id"), json.getLong("ts"), timer(json), kind, json.getLong("size"),
-                        json.getString("hash").take(MAX_HASH_LENGTH),
-                        json.optLong("dur").coerceIn(0, Attachment.MAX_DURATION_MS),
-                        json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
-                        json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
-                        if (type == "media_once") Once.of(json.optLong("show")) else null, reply(json),
-                        Attachment.cleanName(json.optString("name")), json.optString("src") == "phone",
-                    )
-                }
+                "media", "media_once" ->
+                    media(json, if (type == "media_once") Once.of(json.optLong("show")) else null, reply(json)) ?: Frame.Unknown(type)
                 "captured" -> {
                     val what = Capture.entries.firstOrNull { it.name.lowercase() == json.optString("what") }
                         ?: return Frame.Unknown(type)
@@ -344,7 +340,7 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
-                "group", "gseen", "gjoin", "gtext", "gtimed", "gonce", "gcap", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
+                "group", "gseen", "gjoin", "gtext", "gtimed", "gonce", "gcap", "gmedia", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
                     val group = json.getString("g")
                     // Not the id of a group: nothing to do with it.
                     if (!Groups.isId(group)) return Frame.Unknown(type)
@@ -366,6 +362,13 @@ object Wire {
                                 if (type == "gtimed") timer(json) ?: return Frame.Unknown(type) else if (type == "gonce") timer(json) else null,
                                 type == "gonce",
                             )
+                        }
+                        "gmedia" -> {
+                            val by = json.optString("re_by").take(MAX_ID_LENGTH).ifEmpty { null }
+                            val answered = json.optString("re").take(MAX_ID_LENGTH).ifEmpty { null }?.takeIf { by != null }
+                            val media = media(json, if (json.optBoolean("once")) Once() else null, answered?.let { Reply(it, outgoing = false) })
+                                ?: return Frame.Unknown(type)
+                            Frame.GroupMedia(group, media.copy(msgId = media.msgId.take(MAX_ID_LENGTH)), by.takeIf { answered != null })
                         }
                         "gcap" -> Frame.GroupCaptured(
                             group, json.getString("id").take(MAX_ID_LENGTH), json.getLong("ts"), timer(json),
@@ -419,6 +422,32 @@ object Wire {
 
     /** More than a SHA-256 takes, written as text. */
     private const val MAX_HASH_LENGTH = 64
+
+    /** What a frame that announces an attachment says of it. */
+    private fun media(json: JSONObject, frame: Frame.Media) {
+        json.put("id", frame.msgId).put("ts", frame.timestamp)
+            .put("kind", frame.kind.name.lowercase()).put("size", frame.size).put("hash", frame.hash)
+            .put("dur", frame.durationMs).put("w", frame.width).put("h", frame.height)
+        if (frame.name.isNotEmpty()) json.put("name", frame.name)
+        // Said only of what was not taken in the app, as nothing was before this was said.
+        if (frame.imported) json.put("src", "phone")
+        frame.timer?.sentMs?.let { json.put("ttl", it) }
+        frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
+    }
+
+    /** The attachment a frame announces; null for a kind from a newer version, which is left alone. */
+    private fun media(json: JSONObject, once: Once?, reply: Reply?): Frame.Media? {
+        val kind = Attachment.Kind.entries.firstOrNull { it.name.lowercase() == json.optString("kind") } ?: return null
+        return Frame.Media(
+            json.getString("id"), json.getLong("ts"), timer(json), kind, json.getLong("size"),
+            json.getString("hash").take(MAX_HASH_LENGTH),
+            json.optLong("dur").coerceIn(0, Attachment.MAX_DURATION_MS),
+            json.optInt("w").coerceIn(0, Attachment.MAX_SIDE),
+            json.optInt("h").coerceIn(0, Attachment.MAX_SIDE),
+            once, reply,
+            Attachment.cleanName(json.optString("name")), json.optString("src") == "phone",
+        )
+    }
 
     /** What a message can have besides what it says: looked at once, and an answer to another. */
     private fun extras(json: JSONObject, once: Once?, reply: Reply?) {

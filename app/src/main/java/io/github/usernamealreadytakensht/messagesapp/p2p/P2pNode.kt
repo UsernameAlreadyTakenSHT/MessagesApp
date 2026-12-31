@@ -235,9 +235,17 @@ class P2pNode(
     val transfers: StateFlow<Map<String, Transfer>> = _transfers.asStateFlow()
 
     /** An attachment that is arriving: what was announced, where it is put, how much is there. */
-    private class Reception(val frame: Frame.Media, val incoming: AttachmentStore.Incoming, val startedAt: Long) {
+    private class Reception(
+        val frame: Frame.Media,
+        val incoming: AttachmentStore.Incoming,
+        val startedAt: Long,
+        val group: Frame.GroupMedia? = null,
+    ) {
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
         var have = 0L
+
+        /** The conversation it shows in while it arrives from [peerId]: theirs, or the group it is for. */
+        fun talk(peerId: String) = group?.group ?: peerId
     }
 
     /** What is arriving, by peer and message. Guards itself, and what it holds. */
@@ -265,7 +273,7 @@ class P2pNode(
         }
         if (dropped.isEmpty()) return
         dropped.values.forEach { it.incoming.discard() }
-        _transfers.update { all -> all - dropped.keys.map { Transfer.key(it.first, it.second, false) }.toSet() }
+        _transfers.update { all -> all - dropped.map { (key, reception) -> Transfer.key(reception.talk(key.first), key.second, false) }.toSet() }
     }
 
     private val _retention = MutableStateFlow(Retention())
@@ -1088,6 +1096,10 @@ class P2pNode(
      * peer asks for them.
      */
     fun postMedia(peerId: String, attachment: Attachment, once: Once? = null, reply: Reply? = null) {
+        if (Groups.isId(peerId)) {
+            postGroup(peerId, "", reply, once, attachment)
+            return
+        }
         if (file(peerId, "", attachment, once = once, reply = reply)) scope.launch { flush(peerId, connect = true) }
     }
 
@@ -1589,7 +1601,8 @@ class P2pNode(
             while (true) {
                 val frame = link.read()
                 val known = _peers.value[peerId]
-                val heard = frame.isOfGroups || frame == Frame.Ping || frame == Frame.MovedSeen
+                // The bytes of an attachment are only taken, or given, for one that was announced.
+                val heard = frame.isOfGroups || frame == Frame.Ping || frame == Frame.MovedSeen || frame is Frame.Want || frame is Frame.Chunk
                 if (known?.isContact != true && known?.isRequest != true && !heard) {
                     // Someone met in a group is listened to about the group. Writing outside
                     // of it is asking to be a contact, where that is taken.
@@ -1637,8 +1650,9 @@ class P2pNode(
                     }
 
                     is Frame.Media -> offer(link, frame)
+                    is Frame.GroupMedia -> offer(link, frame.media, frame)
                     is Frame.Want -> startUpload(link, frame)
-                    is Frame.Chunk -> if (take(peerId, frame)) link.send(Frame.Ack(frame.msgId))
+                    is Frame.Chunk -> take(peerId, frame)?.let { link.send(it) }
 
                     is Frame.Ack -> {
                         // The answer to a message, or to the word that one of theirs was opened.
@@ -1743,7 +1757,12 @@ class P2pNode(
                 }
                 // What was on its way stopped there, and goes on with the next link; over the
                 // link that took this one's place, it is on its way still.
-                if (replacement == null) _transfers.update { all -> all.filterValues { it.peerId != peerId } }
+                if (replacement == null) {
+                    val arriving = synchronized(receptions) {
+                        receptions.filterKeys { it.first == peerId }.map { (key, reception) -> Transfer.key(reception.talk(peerId), key.second, false) }
+                    }
+                    _transfers.update { all -> (all - arriving.toSet()).filterValues { it.peerId != peerId } }
+                }
                 // What left over this link without being confirmed may never have arrived.
                 unconfirm(peerId, replacement)
                 linkFor(peerId)?.let {
@@ -1889,17 +1908,25 @@ class P2pNode(
     /**
      * A peer announces a message with an attachment. It is told from where the bytes are
      * wanted: from the start, or from where an earlier attempt stopped. Only a contact is
-     * listened to, and only for what is not larger than anything this app sends.
+     * listened to, or with [group] someone of that group, and only for what is not larger than
+     * anything this app sends.
      */
-    private suspend fun offer(link: PeerLink, frame: Frame.Media) {
+    private suspend fun offer(link: PeerLink, frame: Frame.Media, group: Frame.GroupMedia? = null) {
         val peerId = link.remote.id
+        // Where it is written: with the peer, or in the group it was announced for.
+        val talk = group?.group ?: peerId
         // All here already, or here and gone since: the sender never saw that it was confirmed.
-        if (_messages.value[peerId].orEmpty().any { !it.outgoing && it.id == frame.msgId } || frame.msgId in _gone.value[peerId].orEmpty()) {
-            link.send(Frame.Ack(frame.msgId))
+        if (_messages.value[talk].orEmpty().any { !it.outgoing && it.id == frame.msgId } || frame.msgId in _gone.value[talk].orEmpty()) {
+            link.send(if (group == null) Frame.Ack(frame.msgId) else Frame.GroupAck(talk, frame.msgId))
             return
         }
         val store = attachments ?: return
-        if (peerId in _blocked.value || _peers.value[peerId]?.isContact != true) return
+        if (peerId in _blocked.value) return
+        if (group == null) {
+            if (_peers.value[peerId]?.isContact != true) return
+        } else if (_groups.value[talk]?.takeIf { it.isLive }?.member(peerId) == null) {
+            return
+        }
         if (frame.size !in 1..Attachment.MAX_BYTES) {
             note("${label(peerId)} offered an attachment of ${frame.size} bytes, which is not taken")
             return
@@ -1909,7 +1936,7 @@ class P2pNode(
         val have = synchronized(receptions) {
             var reception = receptions[key]
             // Announced again as something else: what came of the first is of no use.
-            if (reception != null && (reception.frame.size != frame.size || reception.frame.hash != frame.hash)) {
+            if (reception != null && (reception.frame.size != frame.size || reception.frame.hash != frame.hash || reception.group?.group != group?.group)) {
                 given += key to receptions.remove(key)!!
                 reception = null
             }
@@ -1926,32 +1953,34 @@ class P2pNode(
                     note("Cannot keep an attachment from ${label(peerId)}: ${e.message}")
                     null
                 }
-                reception = incoming?.let { Reception(frame, it, now()).also { made -> receptions[key] = made } }
+                reception = incoming?.let { Reception(frame, it, now(), group).also { made -> receptions[key] = made } }
             }
             reception?.have
         }
         given.forEach { it.second.incoming.discard() }
-        _transfers.update { all -> all - given.map { Transfer.key(it.first.first, it.first.second, false) }.toSet() }
+        _transfers.update { all -> all - given.map { Transfer.key(it.second.talk(it.first.first), it.first.second, false) }.toSet() }
         if (have == null) return
-        progress(peerId, frame.msgId, false, frame.kind, have, frame.size)
+        progress(talk, frame.msgId, false, frame.kind, have, frame.size)
         link.send(Frame.Want(frame.msgId, have))
     }
 
     /**
      * A piece of an attachment arrived. Only the piece that comes next is taken, whole: anything
-     * else belongs to another attempt. Returns true when it was the last one and the message is
-     * kept, which is then to be confirmed.
+     * else belongs to another attempt. Returns, when it was the last one and the message is
+     * kept, what tells its sender so.
      */
-    private fun take(peerId: String, frame: Frame.Chunk): Boolean {
+    private fun take(peerId: String, frame: Frame.Chunk): Frame? {
         val key = peerId to frame.msgId
         var failed: Reception? = null
+        var talk = peerId
         val whole = synchronized(receptions) {
-            val reception = receptions[key] ?: return false
+            val reception = receptions[key] ?: return null
+            talk = reception.talk(peerId)
             val announced = reception.frame
             val end = frame.offset + frame.data.size
             val expected = frame.offset == reception.have && frame.data.isNotEmpty() && end <= announced.size &&
                 (frame.data.size == Attachment.CHUNK_BYTES || end == announced.size)
-            if (!expected) return false
+            if (!expected) return null
             try {
                 reception.incoming.append(frame.data)
             } catch (e: IOException) {
@@ -1962,38 +1991,47 @@ class P2pNode(
             }
             reception.digest.update(frame.data)
             reception.have = end
-            progress(peerId, frame.msgId, false, announced.kind, end, announced.size)
-            if (end < announced.size) return false
+            progress(talk, frame.msgId, false, announced.kind, end, announced.size)
+            if (end < announced.size) return null
             receptions.remove(key)
             reception
         }
-        _transfers.update { it - Transfer.key(peerId, frame.msgId, false) }
+        _transfers.update { it - Transfer.key(talk, frame.msgId, false) }
         failed?.incoming?.discard()
-        if (whole == null) return false
+        if (whole == null) return null
         val announced = whole.frame
         val hash = Keys.encode(whole.digest.digest())
         if (hash != announced.hash) {
             whole.incoming.discard()
             note("An attachment from ${label(peerId)} is not what was announced, and is not kept")
-            return false
+            return null
         }
         try {
             whole.incoming.finish()
         } catch (e: IOException) {
             note("Cannot keep an attachment from ${label(peerId)}: ${e.message}")
             whole.incoming.discard()
-            return false
+            return null
         }
         val attachment = Attachment(
             announced.kind, announced.size, hash, announced.durationMs, announced.width, announced.height,
             whole.incoming.file, whole.incoming.key, announced.name, announced.imported,
         )
-        val kept = receive(
-            peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment,
-            once = announced.once, reply = announced.reply,
-        )
+        val group = whole.group
+        val kept = if (group == null) {
+            receive(
+                peerId, announced.msgId, "", announced.timestamp, announced.timer, attachment,
+                once = announced.once, reply = announced.reply,
+            )
+        } else {
+            val words = Frame.GroupText(
+                group.group, announced.msgId, "", announced.timestamp, announced.reply?.msgId, group.replyBy,
+                announced.timer, announced.once != null,
+            )
+            receiveGroup(peerId, words, attachment = attachment)
+        }
         if (kept) note("${label(peerId)} sent an attachment") else whole.incoming.discard()
-        return kept
+        return if (!kept) null else if (group == null) Frame.Ack(frame.msgId) else Frame.GroupAck(group.group, frame.msgId)
     }
 
     /**
@@ -2009,17 +2047,35 @@ class P2pNode(
         // Asked again: the earlier attempt has nothing more to say.
         uploads.put(key, job)?.cancel()
         job.invokeOnCompletion {
-            if (uploads.remove(key, job)) _transfers.update { it - Transfer.key(peerId, frame.msgId, true) }
+            if (uploads.remove(key, job)) {
+                _transfers.update { it - Transfer.key(peerId, frame.msgId, true) }
+                groupProgress(frame.msgId, peerId, null)
+                // Nothing was said again while it was leaving. If it stopped with the link it left
+                // over and another is up, now is when it is announced there.
+                if (groupPending(peerId, frame.msgId) != null) scope.launch { flushGroups(peerId, connect = false) }
+            }
         }
         job.start()
+    }
+
+    /** The message [msgId] written here in a group that [peerId] is of and has yet to get, if it is one. */
+    private fun groupPending(peerId: String, msgId: String): ChatMessage? {
+        for ((talk, conversation) in _messages.value) {
+            if (!Groups.isId(talk)) continue
+            conversation.firstOrNull { it.outgoing && it.id == msgId && peerId in it.waiting }?.let { return it }
+        }
+        return null
     }
 
     private suspend fun upload(link: PeerLink, msgId: String, from: Long) {
         val peerId = link.remote.id
         val store = attachments ?: return
-        fun message() = _messages.value[peerId].orEmpty().firstOrNull { it.outgoing && it.id == msgId }
+        // Written to them, or in a group to all of them.
+        fun message() = _messages.value[peerId].orEmpty().firstOrNull { it.outgoing && it.id == msgId } ?: groupPending(peerId, msgId)
         // Only what was announced and not confirmed: nothing is handed out again on request.
-        val attachment = message()?.takeIf { it.isOnItsWay }?.attachment ?: return
+        val announced = message()?.takeIf { it.isOnItsWay } ?: return
+        val attachment = announced.attachment ?: return
+        val group = announced.peerId.takeIf(Groups::isId)
         if (from < 0 || from > attachment.size || from % Attachment.CHUNK_BYTES != 0L) return
         var offset = from
         try {
@@ -2030,10 +2086,43 @@ class P2pNode(
                 val bytes = withContext(Dispatchers.IO) { store.read(attachment, offset, length) }
                 link.send(Frame.Chunk(msgId, offset, bytes))
                 offset += length
-                progress(peerId, msgId, true, attachment.kind, offset, attachment.size)
+                if (group == null) progress(peerId, msgId, true, attachment.kind, offset, attachment.size) else groupProgress(msgId, peerId, offset, announced)
             }
+            // All of it left: time for the answer to come before it is announced again.
+            if (group != null && offset >= attachment.size) groupHanded["$peerId/$msgId"] = Handed(now(), link)
         } catch (e: IOException) {
             note("An attachment to ${label(peerId)} stopped on its way: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /** How far the attachment of a message written in a group got, with each of those it is leaving for. */
+    private class GroupUpload(val groupId: String, val kind: Attachment.Kind, val size: Long) {
+        val done = HashMap<String, Long>()
+    }
+
+    /** By message. Guards itself, what it holds, and what is shown of it. */
+    private val groupUploads = HashMap<String, GroupUpload>()
+
+    /**
+     * The attachment of [msgId], written in a group, got to [done] bytes on its way to
+     * [peerId], or with null is no longer leaving for them. What shows is all of them
+     * together: one bar for a message, however many it goes to. [from] is the message, for
+     * the first to say anything of it.
+     */
+    private fun groupProgress(msgId: String, peerId: String, done: Long?, from: ChatMessage? = null) {
+        synchronized(groupUploads) {
+            val attachment = from?.attachment
+            val upload = groupUploads[msgId]
+                ?: if (done != null && attachment != null) GroupUpload(from.peerId, attachment.kind, attachment.size).also { groupUploads[msgId] = it } else return
+            if (done == null) upload.done.remove(peerId) else upload.done[peerId] = done
+            val key = Transfer.key(upload.groupId, msgId, true)
+            if (upload.done.isEmpty()) {
+                groupUploads.remove(msgId)
+                _transfers.update { it - key }
+            } else {
+                val all = Transfer(upload.groupId, msgId, true, upload.kind, upload.done.values.sum(), upload.size * upload.done.size)
+                _transfers.update { it + (key to all) }
+            }
         }
     }
 
@@ -2316,9 +2405,9 @@ class P2pNode(
      * [reply] is the message of the group it answers, whoever wrote that one. With [once],
      * each of them looks at it once, and what it says goes from here when all of them have it.
      */
-    fun postGroup(groupId: String, text: String, reply: Reply? = null, once: Once? = null): Boolean {
+    fun postGroup(groupId: String, text: String, reply: Reply? = null, once: Once? = null, attachment: Attachment? = null): Boolean {
         val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return false
-        if (text.isEmpty() || text.length > MAX_TEXT) return false
+        if ((text.isEmpty() && attachment == null) || text.length > MAX_TEXT) return false
         // An answer is to something that is there, and that is a message.
         val answered = reply?.takeIf { asked ->
             _messages.value[groupId].orEmpty().any { it.id == asked.msgId && it.outgoing == asked.outgoing && !it.isLine }
@@ -2328,11 +2417,11 @@ class P2pNode(
         append(ChatMessage(
             id = UUID.randomUUID().toString(),
             peerId = groupId,
-            // Looked at once and with nobody to look at it: nothing to keep.
-            text = if (once != null && to.isEmpty()) "" else text,
+            text = text,
             timestamp = now(),
             outgoing = true,
             status = if (to.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENDING,
+            attachment = attachment,
             once = once?.copy(opened = false),
             // It only ever leaves over links, and every link is encrypted.
             encrypted = true,
@@ -2341,7 +2430,8 @@ class P2pNode(
             expiresAt = listOfNotNull(group.timer?.sentMs, group.timer?.seenMs).minOrNull()?.let { now() + it },
             reply = answered,
             waiting = to,
-        ))
+            // Looked at once and with nobody to look at it: nothing to keep.
+        ).let { if (it.isOver) it.spent() else it })
         for (peerId in to) scope.launch { flushGroups(peerId, connect = true) }
         return true
     }
@@ -2579,6 +2669,22 @@ class P2pNode(
                     answered.outgoing -> id
                     else -> conversation.firstOrNull { !it.outgoing && it.id == answered.msgId }?.author
                 }
+                val attachment = message.attachment
+                if (attachment != null) {
+                    // Its bytes are leaving for them, or waiting their turn: nothing to say again.
+                    if (uploads.containsKey(peerId to message.id)) continue
+                    frames += Frame.GroupMedia(
+                        group.id,
+                        Frame.Media(
+                            message.id, message.timestamp, message.timer, attachment.kind, attachment.size,
+                            attachment.hash, attachment.durationMs, attachment.width, attachment.height,
+                            message.once, answered?.msgId?.takeIf { by != null }?.let { Reply(it, outgoing = false) },
+                            attachment.name, attachment.imported,
+                        ),
+                        by,
+                    )
+                    continue
+                }
                 frames += Frame.GroupText(
                     group.id, message.id, message.text, message.timestamp, answered?.msgId?.takeIf { by != null }, by, message.timer,
                     message.once != null,
@@ -2619,6 +2725,7 @@ class P2pNode(
                     return
                 }
                 if (frame is Frame.GroupText) groupHanded["$peerId/${frame.msgId}"] = Handed(now(), link)
+                if (frame is Frame.GroupMedia) groupHanded["$peerId/${frame.media.msgId}"] = Handed(now(), link)
                 if (frame is Frame.GroupReact) groupHanded["$peerId/r/${frame.msgId}"] = Handed(now(), link)
                 if (frame is Frame.GroupEdit) groupHanded["$peerId/e/${frame.msgId}"] = Handed(now(), link)
             }
@@ -2788,7 +2895,7 @@ class P2pNode(
     }
 
     /** Something written in a group arrives from [peerId]; returns whether it is kept. */
-    private fun receiveGroup(peerId: String, frame: Frame.GroupText, capture: Capture? = null): Boolean {
+    private fun receiveGroup(peerId: String, frame: Frame.GroupText, capture: Capture? = null, attachment: Attachment? = null): Boolean {
         val group = _groups.value[frame.group]?.takeIf { it.isLive } ?: return false
         if (group.member(peerId) == null) return false
         _messages.update { all ->
@@ -2808,6 +2915,7 @@ class P2pNode(
                 // Counted from its arrival, by this device's clock alone; or from when it is seen.
                 expiresAt = frame.timer?.sentMs?.let { latest + it },
                 seen = false,
+                attachment = attachment,
                 capture = capture,
                 once = if (frame.once) Once() else null,
                 // Theirs to whoever reads it, unless it is one written here.
@@ -2876,7 +2984,7 @@ class P2pNode(
 
     private val Frame.isOfGroups: Boolean
         get() = this is Frame.Group || this is Frame.GroupSeen || this is Frame.GroupJoin || this is Frame.GroupText ||
-            this is Frame.GroupCaptured ||
+            this is Frame.GroupCaptured || this is Frame.GroupMedia ||
             this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted ||
             this is Frame.GroupReact || this is Frame.GroupReacted || this is Frame.GroupEdit || this is Frame.GroupEdited
 
