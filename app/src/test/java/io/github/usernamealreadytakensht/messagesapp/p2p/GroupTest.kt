@@ -386,6 +386,31 @@ class GroupTest {
         assertEquals(film.copy(file = "", key = ""), kept.attachment)
     }
 
+    @Test
+    fun `a picture to look at once in a group is kept by nobody after, not its writer and not who looked`(): Unit = runBlocking {
+        val groupId = trio()
+        val files = listOf(alice, bob, carol).associateWith { it.withFiles() }
+        val bytes = Random(17).nextBytes(Attachment.CHUNK_BYTES + 5)
+        val sent = files[alice]!!.seal(bytes.inputStream(), Attachment.Kind.IMAGE, width = 4, height = 3)
+        alice.postMedia(groupId, sent, once = Once())
+        val closed = bob.awaitMessage(groupId) { it.attachment != null }
+        carol.awaitMessage(groupId) { it.attachment != null }
+        // Everyone has it: where it was written, what it was is still known, and no longer where.
+        val kept = alice.awaitMessage(groupId) { it.attachment != null && it.status == ChatMessage.Status.DELIVERED }
+        assertEquals(sent.copy(file = "", key = ""), kept.attachment)
+
+        // Bob looks: he has it for as long as it is open, and one time only.
+        val opened = bob.open(groupId, closed.id)!!
+        assertTrue(bytes.contentEquals(files[bob]!!.bytes(opened.attachment!!)))
+        assertNull(bob.open(groupId, closed.id))
+        bob.spend(groupId, closed.id)
+        val left = bob.messages.value[groupId]!!.single { it.attachment != null }.attachment!!
+        assertEquals("", left.file)
+        assertEquals("", left.key)
+        // Carol's still waits for her.
+        assertTrue(carol.messages.value[groupId]!!.single { it.attachment != null }.attachment!!.file.isNotEmpty())
+    }
+
     /** Files whose reads the test counts, and that cannot be read at one place for as long as it says. */
     private class HeldStore(private val inner: AttachmentStore) : AttachmentStore by inner {
         val reads = CopyOnWriteArrayList<Long>()
