@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.Call
 import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
 import io.github.usernamealreadytakensht.messagesapp.p2p.Group
 import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
@@ -114,6 +115,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // On the application's scope: a connection attempt outlives the screen that asked for it.
         app.scope.launch { node.connectTo(peerId) }
     }
+
+    /** The call there is, asked for or on, and how the last one ended until that is taken off. */
+    val call: StateFlow<Call?> = node.call
+    val callMuted: StateFlow<Boolean> = app.callMuted
+    val callLoud: StateFlow<Boolean> = app.callLoud
+
+    fun call(peerId: String) {
+        node.call(peerId)
+    }
+
+    fun answerCall() = node.answerCall()
+
+    fun endCall() = node.endCall()
+
+    fun dismissCall() = node.dismissCall()
+
+    fun setCallMuted(muted: Boolean) = app.setCallMuted(muted)
+
+    fun setCallLoud(loud: Boolean) = app.setCallLoud(loud)
 
     fun closeChat() {
         openPeerId = null

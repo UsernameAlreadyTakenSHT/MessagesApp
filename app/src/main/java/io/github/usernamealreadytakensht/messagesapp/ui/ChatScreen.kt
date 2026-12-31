@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material.icons.filled.Call
 import io.github.usernamealreadytakensht.messagesapp.p2p.Call
 import io.github.usernamealreadytakensht.messagesapp.p2p.CallNote
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -197,6 +199,8 @@ fun ChatScreen(
     onSetVeil: (Boolean?) -> Unit,
     onUnveil: (ChatMessage) -> Unit,
     onVerifyByCode: (scanned: String) -> Boolean?,
+    canCall: Boolean,
+    onCall: () -> Unit,
     onBack: () -> Unit,
 ) {
     var contactOpen by rememberSaveable { mutableStateOf(false) }
@@ -236,6 +240,14 @@ fun ChatScreen(
                 onReact = onReact,
                 footer = if (peer.isRequest) ({ RequestBar(peer.shownName, namesake, onAccept, onBlock) }) else null,
                 onBack = onBack,
+                actions = {
+                    // Only someone who is there can be called: nothing rings later.
+                    if (peer.isContact) {
+                        IconButton(onClick = onCall, enabled = canCall && peer.state == LinkState.CONNECTED) {
+                            Icon(Icons.Filled.Call, contentDescription = stringResource(R.string.call))
+                        }
+                    }
+                },
             ) {
                 contactOpen = true
             }
@@ -275,6 +287,7 @@ internal fun Exchange(
     onReact: (ChatMessage, emoji: String?) -> Unit,
     footer: (@Composable () -> Unit)?,
     onBack: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
     onOpenDetails: () -> Unit,
 ) {
     var cameraOpen by rememberSaveable { mutableStateOf(false) }
@@ -340,6 +353,7 @@ internal fun Exchange(
                 onReact = onReact,
                 footer = footer,
                 onBack = onBack,
+                actions = actions,
                 onOpenContact = onOpenDetails,
             )
         }
@@ -445,6 +459,7 @@ internal fun Conversation(
     onReact: (ChatMessage, emoji: String?) -> Unit,
     footer: (@Composable () -> Unit)?,
     onBack: () -> Unit,
+    actions: @Composable RowScope.() -> Unit,
     onOpenContact: () -> Unit,
 ) {
     // The message whose words are being changed, if any: it is in the field until sent or given up.
@@ -555,6 +570,7 @@ internal fun Conversation(
                         )
                     }
                 },
+                actions = actions,
             )
         },
     ) { padding ->

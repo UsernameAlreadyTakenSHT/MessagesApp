@@ -1,5 +1,10 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import io.github.usernamealreadytakensht.messagesapp.ui.CallHost
 import io.github.usernamealreadytakensht.messagesapp.ui.GroupScreen
 import io.github.usernamealreadytakensht.messagesapp.p2p.Names
 import androidx.compose.runtime.CompositionLocalProvider
@@ -77,6 +82,27 @@ class MainActivity : ComponentActivity() {
             app.onForeground()
         }
 
+    /** What waits for the microphone to be allowed, if anything does. */
+    private var afterMicrophone: (() -> Unit)? = null
+
+    private val microphoneRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            val then = afterMicrophone
+            afterMicrophone = null
+            if (allowed) then?.invoke() else Toast.makeText(this, R.string.call_denied, Toast.LENGTH_LONG).show()
+        }
+
+    /** A call needs the microphone: asked for the first time one is made or answered. */
+    private fun withMicrophone(then: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            then()
+        } else {
+            afterMicrophone = then
+            app.lock.expectReturn()
+            microphoneRequest.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -94,6 +120,8 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     while (true) {
                         delay(5_000)
+                        // Talking is using the app, with no finger on it.
+                        if (app.inCall) app.lock.used()
                         app.lock.checkIdle()
                     }
                 }
@@ -152,147 +180,163 @@ class MainActivity : ComponentActivity() {
                 val groups by viewModel.groups.collectAsState()
                 val openGroup = viewModel.openPeerId?.let { id -> groups.firstOrNull { it.id == id } }
 
-                if (openGroup != null) {
-                    BackHandler(onBack = viewModel::closeChat)
-                    GroupScreen(
-                        group = openGroup,
-                        selfId = viewModel.selfId,
-                        messages = messages[openGroup.id].orEmpty(),
-                        peers = peers,
-                        media = viewModel.media,
-                        transfers = viewModel.transfers.collectAsState().value,
-                        newCaptureFile = viewModel::captureFile,
-                        onExpectReturn = viewModel::expectReturn,
-                        onSend = viewModel::send,
-                        onSendPicture = viewModel::sendPicture,
-                        onSendRecording = viewModel::sendRecording,
-                        onSendFromPhone = viewModel::sendFromPhone,
-                        onSendFile = viewModel::sendFile,
-                        onSaveFile = viewModel::saveFile,
-                        onOpenOnce = viewModel::openOnce,
-                        onSpendOnce = viewModel::spendOnce,
-                        onDelete = viewModel::deleteMessage,
-                        onEdit = viewModel::editMessage,
-                        onReact = viewModel::react,
-                        onJoin = { viewModel.joinGroup(openGroup.id) },
-                        onLeave = { viewModel.leaveGroup(openGroup.id) },
-                        onInvite = { viewModel.inviteToGroup(openGroup.id, it) },
-                        onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
-                        onRename = { viewModel.renameGroup(openGroup.id, it) },
-                        onSetTimer = { viewModel.setGroupTimer(openGroup.id, it) },
-                        usualVeil = viewModel.veil.collectAsState().value,
-                        onSetVeil = { viewModel.setVeil(openGroup.id, it) },
-                        usualRetention = viewModel.retention.collectAsState().value,
-                        onSetRetention = { viewModel.setRetention(openGroup.id, it) },
-                        onClear = { viewModel.clearChat(openGroup.id) },
-                        linked = viewModel.linked.collectAsState().value,
-                        onUnveil = viewModel::unveil,
-                        onBack = viewModel::closeChat,
-                    )
-                } else if (openPeer != null) {
-                    BackHandler(onBack = viewModel::closeChat)
-                    ChatScreen(
-                        peer = openPeer,
-                        torOn = tor == TorTransport.Status.ON,
-                        messages = messages[openPeer.id].orEmpty(),
-                        onSend = viewModel::send,
-                        media = viewModel.media,
-                        transfers = viewModel.transfers.collectAsState().value,
-                        newCaptureFile = viewModel::captureFile,
-                        onExpectReturn = viewModel::expectReturn,
-                        onSendPicture = viewModel::sendPicture,
-                        onSendRecording = viewModel::sendRecording,
-                        onSendFromPhone = viewModel::sendFromPhone,
-                        onSendFile = viewModel::sendFile,
-                        onSaveFile = viewModel::saveFile,
-                        liveText = viewModel.liveFrom.collectAsState().value[openPeer.id],
-                        liveShown = openPeer.id in viewModel.liveShownTo.collectAsState().value,
-                        onLive = { text -> viewModel.showLive(openPeer.id, text) },
-                        onOpenOnce = viewModel::openOnce,
-                        onSpendOnce = viewModel::spendOnce,
-                        onDelete = viewModel::deleteMessage,
-                        onEdit = viewModel::editMessage,
-                        namesake = Names.namesake(peers, openPeer)?.takeIf { openPeer.isRequest }?.shownName,
-                        onReact = viewModel::react,
-                        onSetVerified = { viewModel.setVerified(openPeer.id, it) },
-                        onRemove = { viewModel.removeContact(openPeer.id) },
-                        onClear = { viewModel.clearChat(openPeer.id) },
-                        onAccept = { viewModel.acceptRequest(openPeer.id) },
-                        onBlock = { viewModel.block(openPeer.id) },
-                        onRename = { viewModel.setNickname(openPeer.id, it) },
-                        onSetTimer = { viewModel.setTimer(openPeer.id, it) },
-                        usualRetention = viewModel.retention.collectAsState().value,
-                        onSetRetention = { viewModel.setRetention(openPeer.id, it) },
-                        usualVeil = viewModel.veil.collectAsState().value,
-                        onSetVeil = { viewModel.setVeil(openPeer.id, it) },
-                        onUnveil = viewModel::unveil,
-                        onVerifyByCode = { viewModel.verifyByCode(openPeer.id, it) },
-                        onBack = viewModel::closeChat,
-                    )
-                } else if (viewModel.optionsOpen) {
-                    val messageNotifications by viewModel.messageNotifications.collectAsState()
-                    var profileOpen by rememberSaveable { mutableStateOf(false) }
-                    if (profileOpen) OwnProfile(viewModel, onDismiss = { profileOpen = false })
-                    BackHandler(onBack = viewModel::closeOptions)
-                    OptionsScreen(
-                        profileName = viewModel.name.collectAsState().value,
-                        profileId = viewModel.selfId,
-                        onProfile = { profileOpen = true },
-                        messageNotifications = messageNotifications,
-                        onMessageNotifications = viewModel::setMessageNotifications,
-                        permissionMissing = permissionMissing,
-                        onGrantPermission = ::requestPermissions,
-                        journal = viewModel.journal.collectAsState().value,
-                        nearby = viewModel.nearby.collectAsState().value,
-                        onNearby = viewModel::setNearby,
-                        bridges = viewModel.bridges.collectAsState().value,
-                        customBridges = viewModel::customBridges,
-                        bridgesFailed = viewModel.bridgesFailed,
-                        onBridges = viewModel::setBridges,
-                        torReady = viewModel.tor.collectAsState().value == TorTransport.Status.ON,
-                        onNewTorIdentity = viewModel::newTorIdentity,
-                        cover = viewModel.cover.collectAsState().value,
-                        onCover = viewModel::setCover,
-                        screenSecurity = screenSecurity,
-                        onScreenSecurity = viewModel::setScreenSecurity,
-                        invitations = viewModel.invitations.collectAsState().value,
-                        onInvitations = viewModel::setInvitations,
-                        retention = viewModel.retention.collectAsState().value,
-                        onRetention = viewModel::setRetention,
-                        defaultTimer = viewModel.defaultTimer.collectAsState().value,
-                        onDefaultTimer = viewModel::setDefaultTimer,
-                        veil = viewModel.veil.collectAsState().value,
-                        onVeil = viewModel::setVeil,
-                        startAtBoot = viewModel.startAtBoot.collectAsState().value,
-                        onStartAtBoot = viewModel::setStartAtBoot,
-                        batteryUnrestricted = batteryUnrestricted,
-                        onAllowBattery = ::askBatteryExemption,
-                        blocked = viewModel.blocked.collectAsState().value,
-                        onUnblock = viewModel::unblock,
-                        lockKind = lockKind,
-                        systemLockAvailable = systemLockAvailable,
-                        onLock = ::chooseLock,
-                        eraseUnopenedMs = app.eraseUnopenedMs.collectAsState().value,
-                        onEraseUnopened = app::setEraseUnopened,
-                        autoLockMs = app.lock.autoLockMs.collectAsState().value,
-                        onAutoLock = app.lock::setAutoLock,
-                        eraseAfter = app.lock.eraseAfter.collectAsState().value,
-                        onEraseAfter = app.lock::setEraseAfter,
-                        duress = app.lock.duress.collectAsState().value,
-                        onDuress = { secret ->
-                            // Stretching it takes a moment: off the thread that draws.
-                            withContext(Dispatchers.Default) {
-                                if (secret == null) true.also { app.lock.clearDuress() } else app.lock.setDuress(secret)
-                            }
-                        },
-                        onBack = viewModel::closeOptions,
-                    )
-                } else {
-                    PeersScreen(
-                        viewModel = viewModel,
-                        peers = peers,
-                        groups = groups,
-                    )
+                val call by viewModel.call.collectAsState()
+                CallHost(
+                    call = call,
+                    name = call?.let { live -> peers.firstOrNull { it.id == live.peerId }?.shownName }.orEmpty(),
+                    muted = viewModel.callMuted.collectAsState().value,
+                    loud = viewModel.callLoud.collectAsState().value,
+                    onAnswer = { withMicrophone(viewModel::answerCall) },
+                    onEnd = viewModel::endCall,
+                    onDismiss = viewModel::dismissCall,
+                    onMuted = viewModel::setCallMuted,
+                    onLoud = viewModel::setCallLoud,
+                    onOpen = { call?.let { viewModel.openChat(it.peerId) } },
+                ) {
+                    if (openGroup != null) {
+                        BackHandler(onBack = viewModel::closeChat)
+                        GroupScreen(
+                            group = openGroup,
+                            selfId = viewModel.selfId,
+                            messages = messages[openGroup.id].orEmpty(),
+                            peers = peers,
+                            media = viewModel.media,
+                            transfers = viewModel.transfers.collectAsState().value,
+                            newCaptureFile = viewModel::captureFile,
+                            onExpectReturn = viewModel::expectReturn,
+                            onSend = viewModel::send,
+                            onSendPicture = viewModel::sendPicture,
+                            onSendRecording = viewModel::sendRecording,
+                            onSendFromPhone = viewModel::sendFromPhone,
+                            onSendFile = viewModel::sendFile,
+                            onSaveFile = viewModel::saveFile,
+                            onOpenOnce = viewModel::openOnce,
+                            onSpendOnce = viewModel::spendOnce,
+                            onDelete = viewModel::deleteMessage,
+                            onEdit = viewModel::editMessage,
+                            onReact = viewModel::react,
+                            onJoin = { viewModel.joinGroup(openGroup.id) },
+                            onLeave = { viewModel.leaveGroup(openGroup.id) },
+                            onInvite = { viewModel.inviteToGroup(openGroup.id, it) },
+                            onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
+                            onRename = { viewModel.renameGroup(openGroup.id, it) },
+                            onSetTimer = { viewModel.setGroupTimer(openGroup.id, it) },
+                            usualVeil = viewModel.veil.collectAsState().value,
+                            onSetVeil = { viewModel.setVeil(openGroup.id, it) },
+                            usualRetention = viewModel.retention.collectAsState().value,
+                            onSetRetention = { viewModel.setRetention(openGroup.id, it) },
+                            onClear = { viewModel.clearChat(openGroup.id) },
+                            linked = viewModel.linked.collectAsState().value,
+                            onUnveil = viewModel::unveil,
+                            onBack = viewModel::closeChat,
+                        )
+                    } else if (openPeer != null) {
+                        BackHandler(onBack = viewModel::closeChat)
+                        ChatScreen(
+                            peer = openPeer,
+                            torOn = tor == TorTransport.Status.ON,
+                            messages = messages[openPeer.id].orEmpty(),
+                            onSend = viewModel::send,
+                            media = viewModel.media,
+                            transfers = viewModel.transfers.collectAsState().value,
+                            newCaptureFile = viewModel::captureFile,
+                            onExpectReturn = viewModel::expectReturn,
+                            onSendPicture = viewModel::sendPicture,
+                            onSendRecording = viewModel::sendRecording,
+                            onSendFromPhone = viewModel::sendFromPhone,
+                            onSendFile = viewModel::sendFile,
+                            onSaveFile = viewModel::saveFile,
+                            liveText = viewModel.liveFrom.collectAsState().value[openPeer.id],
+                            liveShown = openPeer.id in viewModel.liveShownTo.collectAsState().value,
+                            onLive = { text -> viewModel.showLive(openPeer.id, text) },
+                            onOpenOnce = viewModel::openOnce,
+                            onSpendOnce = viewModel::spendOnce,
+                            onDelete = viewModel::deleteMessage,
+                            onEdit = viewModel::editMessage,
+                            namesake = Names.namesake(peers, openPeer)?.takeIf { openPeer.isRequest }?.shownName,
+                            onReact = viewModel::react,
+                            onSetVerified = { viewModel.setVerified(openPeer.id, it) },
+                            onRemove = { viewModel.removeContact(openPeer.id) },
+                            onClear = { viewModel.clearChat(openPeer.id) },
+                            onAccept = { viewModel.acceptRequest(openPeer.id) },
+                            onBlock = { viewModel.block(openPeer.id) },
+                            onRename = { viewModel.setNickname(openPeer.id, it) },
+                            onSetTimer = { viewModel.setTimer(openPeer.id, it) },
+                            usualRetention = viewModel.retention.collectAsState().value,
+                            onSetRetention = { viewModel.setRetention(openPeer.id, it) },
+                            usualVeil = viewModel.veil.collectAsState().value,
+                            onSetVeil = { viewModel.setVeil(openPeer.id, it) },
+                            onUnveil = viewModel::unveil,
+                            onVerifyByCode = { viewModel.verifyByCode(openPeer.id, it) },
+                        canCall = call?.isOver != false,
+                        onCall = { withMicrophone { viewModel.call(openPeer.id) } },
+                            onBack = viewModel::closeChat,
+                        )
+                    } else if (viewModel.optionsOpen) {
+                        val messageNotifications by viewModel.messageNotifications.collectAsState()
+                        var profileOpen by rememberSaveable { mutableStateOf(false) }
+                        if (profileOpen) OwnProfile(viewModel, onDismiss = { profileOpen = false })
+                        BackHandler(onBack = viewModel::closeOptions)
+                        OptionsScreen(
+                            profileName = viewModel.name.collectAsState().value,
+                            profileId = viewModel.selfId,
+                            onProfile = { profileOpen = true },
+                            messageNotifications = messageNotifications,
+                            onMessageNotifications = viewModel::setMessageNotifications,
+                            permissionMissing = permissionMissing,
+                            onGrantPermission = ::requestPermissions,
+                            journal = viewModel.journal.collectAsState().value,
+                            nearby = viewModel.nearby.collectAsState().value,
+                            onNearby = viewModel::setNearby,
+                            bridges = viewModel.bridges.collectAsState().value,
+                            customBridges = viewModel::customBridges,
+                            bridgesFailed = viewModel.bridgesFailed,
+                            onBridges = viewModel::setBridges,
+                            torReady = viewModel.tor.collectAsState().value == TorTransport.Status.ON,
+                            onNewTorIdentity = viewModel::newTorIdentity,
+                            cover = viewModel.cover.collectAsState().value,
+                            onCover = viewModel::setCover,
+                            screenSecurity = screenSecurity,
+                            onScreenSecurity = viewModel::setScreenSecurity,
+                            invitations = viewModel.invitations.collectAsState().value,
+                            onInvitations = viewModel::setInvitations,
+                            retention = viewModel.retention.collectAsState().value,
+                            onRetention = viewModel::setRetention,
+                            defaultTimer = viewModel.defaultTimer.collectAsState().value,
+                            onDefaultTimer = viewModel::setDefaultTimer,
+                            veil = viewModel.veil.collectAsState().value,
+                            onVeil = viewModel::setVeil,
+                            startAtBoot = viewModel.startAtBoot.collectAsState().value,
+                            onStartAtBoot = viewModel::setStartAtBoot,
+                            batteryUnrestricted = batteryUnrestricted,
+                            onAllowBattery = ::askBatteryExemption,
+                            blocked = viewModel.blocked.collectAsState().value,
+                            onUnblock = viewModel::unblock,
+                            lockKind = lockKind,
+                            systemLockAvailable = systemLockAvailable,
+                            onLock = ::chooseLock,
+                            eraseUnopenedMs = app.eraseUnopenedMs.collectAsState().value,
+                            onEraseUnopened = app::setEraseUnopened,
+                            autoLockMs = app.lock.autoLockMs.collectAsState().value,
+                            onAutoLock = app.lock::setAutoLock,
+                            eraseAfter = app.lock.eraseAfter.collectAsState().value,
+                            onEraseAfter = app.lock::setEraseAfter,
+                            duress = app.lock.duress.collectAsState().value,
+                            onDuress = { secret ->
+                                // Stretching it takes a moment: off the thread that draws.
+                                withContext(Dispatchers.Default) {
+                                    if (secret == null) true.also { app.lock.clearDuress() } else app.lock.setDuress(secret)
+                                }
+                            },
+                            onBack = viewModel::closeOptions,
+                        )
+                    } else {
+                        PeersScreen(
+                            viewModel = viewModel,
+                            peers = peers,
+                            groups = groups,
+                        )
+                    }
                 }
             }
             }

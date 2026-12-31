@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import android.media.MediaCodecInfo
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -29,9 +30,9 @@ import kotlin.concurrent.thread
  * The sound of a call: what the microphone takes becomes packets handed to [say], and the
  * packets given to [hear] come out of the phone.
  *
- * The sound is Opus, at a rate that stays the same whether someone speaks or not, a muted
- * microphone included: seen from outside, a call tells nothing of who talks and when.
- * Nothing of it is written anywhere.
+ * The sound is Opus, and goes on at the same pace whether someone speaks or not, a muted
+ * microphone included: seen from outside, a call tells as little as can be of who talks and
+ * when. Nothing of it is written anywhere.
  */
 internal class CallAudio(private val context: Context, private val say: (List<ByteArray>) -> Unit) {
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -72,6 +73,11 @@ internal class CallAudio(private val context: Context, private val say: (List<By
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).also {
                 val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 1)
                 format.setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
+                // Where the phone can: every packet the same size, loud or silent.
+                val modes = it.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_AUDIO_OPUS).encoderCapabilities
+                if (modes?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true) {
+                    format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                }
                 it.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 it.start()
             }

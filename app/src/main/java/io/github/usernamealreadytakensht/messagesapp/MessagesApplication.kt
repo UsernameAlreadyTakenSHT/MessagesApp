@@ -1207,6 +1207,9 @@ class MessagesApplication : Application() {
         callAudio?.speaker = loud
     }
 
+    /** Whether two are talking right now: the app is in use then, touched or not. */
+    val inCall: Boolean get() = callAudio != null
+
     /** Gives a call its sound for as long as the two hear each other, and takes it back after. */
     private suspend fun soundCalls(node: P2pNode) {
         node.call.map { call -> call?.takeIf { it.state == Call.State.OPEN }?.id }.distinctUntilChanged().collect { open ->
