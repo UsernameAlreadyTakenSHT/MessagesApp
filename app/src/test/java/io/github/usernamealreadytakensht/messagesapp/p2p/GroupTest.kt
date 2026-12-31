@@ -386,6 +386,80 @@ class GroupTest {
         assertEquals(film.copy(file = "", key = ""), kept.attachment)
     }
 
+    /** Files whose reads the test counts, and that cannot be read at one place for as long as it says. */
+    private class HeldStore(private val inner: AttachmentStore) : AttachmentStore by inner {
+        val reads = CopyOnWriteArrayList<Long>()
+
+        @Volatile
+        var stopAt: Long? = null
+
+        override fun read(attachment: Attachment, offset: Long, length: Int): ByteArray {
+            if (offset == stopAt) throw IOException("made to fail by the test")
+            reads += offset
+            return inner.read(attachment, offset, length)
+        }
+    }
+
+    @Test
+    fun `a picture cut short on its way to a group goes on from where it stopped, for each of them`(): Unit = runBlocking {
+        val groupId = trio()
+        val aliceFiles = MediaFiles(folder.newFolder())
+        val held = HeldStore(aliceFiles)
+        alice.attachments = held
+        val files = listOf(bob, carol).associateWith { it.withFiles() }
+        val chunk = Attachment.CHUNK_BYTES.toLong()
+        val bytes = Random(15).nextBytes(5 * Attachment.CHUNK_BYTES + 77)
+
+        // The fourth piece cannot be read: three reached each of them, and it stops there.
+        held.stopAt = 3 * chunk
+        alice.postMedia(groupId, aliceFiles.seal(bytes.inputStream(), Attachment.Kind.IMAGE))
+        for (node in listOf(bob, carol)) {
+            withTimeout(5_000) { node.transfers.first { all -> all.values.any { !it.outgoing && it.peerId == groupId && it.done == 3 * chunk } } }
+        }
+        withTimeout(5_000) { alice.transfers.first { it.isEmpty() } }
+        assertTrue(bob.messages.value[groupId].orEmpty().none { it.attachment != null })
+
+        // The links go, and come back: it is announced again, and asked for from where it stopped.
+        held.stopAt = null
+        alice.stop()
+        for (node in listOf(bob, carol)) withTimeout(5_000) { node.transfers.first { it.isEmpty() } }
+        for (node in listOf(bob, carol)) {
+            alice.onPeerDiscovered(node.id, "again", routeTo(node))
+            alice.connectTo(node.id)
+        }
+        for (node in listOf(bob, carol)) {
+            val got = node.awaitMessage(groupId) { it.attachment != null }
+            assertTrue(bytes.contentEquals(files[node]!!.bytes(got.attachment!!)))
+        }
+        alice.awaitMessage(groupId) { it.attachment != null && it.status == ChatMessage.Status.DELIVERED }
+        // Each piece was read once for each of them: the first three did not leave again.
+        assertEquals((0..5).flatMap { listOf(it * chunk, it * chunk) }, held.reads.sorted())
+    }
+
+    @Test
+    fun `what was arriving for a group is let go of when its writer deletes it, or when the group is left`(): Unit = runBlocking {
+        val groupId = trio()
+        val aliceFiles = MediaFiles(folder.newFolder())
+        val held = HeldStore(aliceFiles)
+        alice.attachments = held
+        for (node in listOf(bob, carol)) node.withFiles()
+        val chunk = Attachment.CHUNK_BYTES.toLong()
+        held.stopAt = 2 * chunk
+        alice.postMedia(groupId, aliceFiles.seal(Random(16).nextBytes(4 * Attachment.CHUNK_BYTES).inputStream(), Attachment.Kind.FILE, name = "notes.txt"))
+        for (node in listOf(bob, carol)) {
+            withTimeout(5_000) { node.transfers.first { all -> all.values.any { !it.outgoing && it.done == 2 * chunk } } }
+        }
+
+        carol.leaveGroup(groupId)
+        withTimeout(5_000) { carol.transfers.first { it.isEmpty() } }
+        val own = alice.messages.value[groupId]!!.single { it.attachment != null }
+        alice.deleteMessage(groupId, own.id, outgoing = true)
+        withTimeout(5_000) { bob.transfers.first { it.isEmpty() } }
+        held.stopAt = null
+        delay(300)
+        assertTrue(bob.messages.value[groupId].orEmpty().none { it.attachment != null })
+    }
+
     private suspend fun P2pNode.awaitMessage(groupId: String, predicate: (ChatMessage) -> Boolean) = withTimeout(5_000) {
         messages.first { all -> all[groupId].orEmpty().any(predicate) }[groupId]!!.first(predicate)
     }

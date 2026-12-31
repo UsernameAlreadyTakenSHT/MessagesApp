@@ -265,10 +265,16 @@ class P2pNode(
         _transfers.update { it + (Transfer.key(peerId, msgId, outgoing) to Transfer(peerId, msgId, outgoing, kind, done, size)) }
     }
 
-    /** Gives up what is arriving from [peerId]: all of it, or only what comes with [msgId]. */
-    private fun dropReceptions(peerId: String?, msgId: String? = null) {
+    /**
+     * Gives up what is arriving from [peerId]: all of it, or only what comes with [msgId], or
+     * only what is for the group [group].
+     */
+    private fun dropReceptions(peerId: String?, msgId: String? = null, group: String? = null) {
         val dropped = synchronized(receptions) {
-            val keys = receptions.keys.filter { (peerId == null || it.first == peerId) && (msgId == null || it.second == msgId) }
+            val keys = receptions.filter { (key, reception) ->
+                (peerId == null || key.first == peerId) && (msgId == null || key.second == msgId) &&
+                    (group == null || reception.group?.group == group)
+            }.keys.toList()
             keys.associateWith { receptions.remove(it)!! }
         }
         if (dropped.isEmpty()) return
@@ -1625,6 +1631,8 @@ class P2pNode(
                         val theirs = { message: ChatMessage -> message.author == peerId && !message.isLine }
                         if (frame.quiet) remove(frame.group, frame.msgId, outgoing = false, theirs)
                         else entomb(frame.group, frame.msgId, outgoing = false, theirs)
+                        // Deleted by its writer while it was still arriving: the rest is not wanted.
+                        dropReceptions(peerId, frame.msgId, frame.group)
                         link.send(Frame.GroupDeleted(frame.group, frame.msgId))
                     }
                     is Frame.GroupDeleted -> settle(peerId, Deletion(frame.msgId, outgoing = true, group = frame.group))
@@ -1976,6 +1984,13 @@ class P2pNode(
         val whole = synchronized(receptions) {
             val reception = receptions[key] ?: return null
             talk = reception.talk(peerId)
+            // For a group this device is no longer in, or they are no longer of: not wanted.
+            val group = reception.group?.group
+            if (group != null && _groups.value[group]?.takeIf { it.isLive }?.member(peerId) == null) {
+                receptions.remove(key)
+                failed = reception
+                return@synchronized null
+            }
             val announced = reception.frame
             val end = frame.offset + frame.data.size
             val expected = frame.offset == reception.have && frame.data.isNotEmpty() && end <= announced.size &&
@@ -2589,6 +2604,7 @@ class P2pNode(
     /** What is written in a group that is no more, and what was owed about it, goes. */
     private fun forgetGroupTalk(groupId: String) {
         _messages.update { it - groupId }
+        dropReceptions(null, group = groupId)
         _deletions.update { all ->
             if (all.values.none { pending -> pending.any { it.group == groupId } }) return@update all
             all.mapValues { (_, pending) -> pending.filterNot { it.group == groupId } }.filterValues { it.isNotEmpty() }
