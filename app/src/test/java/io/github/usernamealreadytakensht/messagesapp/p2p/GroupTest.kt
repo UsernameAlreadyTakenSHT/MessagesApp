@@ -294,6 +294,43 @@ class GroupTest {
         assertEquals(2, bob.messages.value[groupId]!!.count { it.timerNote })
     }
 
+    private suspend fun P2pNode.awaitWords(groupId: String, texts: List<String>) = withTimeout(5_000) {
+        messages.first { all -> all[groupId].orEmpty().filterNot { it.isLine }.map { it.text } == texts }[groupId].orEmpty().filterNot { it.isLine }
+    }
+
+    @Test
+    fun `in a group where messages go in time, each device counts for itself`(): Unit = runBlocking {
+        val groupId = trio()
+        val timer = MessageTimer(sentMs = 1_500)
+        alice.setGroupTimer(groupId, timer)
+        for (node in listOf(bob, carol)) node.awaitGroup(groupId) { it?.timer == timer }
+
+        bob.post(groupId, "soon gone")
+        for (node in listOf(alice, bob, carol)) {
+            val message = node.awaitWords(groupId, listOf("soon gone")).single()
+            assertEquals(timer, message.timer)
+            assertNotNull(message.expiresAt)
+        }
+        // Gone from all three, by itself, with the line that said how long messages stay.
+        for (node in listOf(alice, bob, carol)) withTimeout(5_000) { node.messages.first { it[groupId].isNullOrEmpty() } }
+
+        // From being seen: its writer's copy counts at once, a reader's when it is looked at.
+        val seen = MessageTimer(seenMs = 1_000)
+        alice.setGroupTimer(groupId, seen)
+        for (node in listOf(bob, carol)) node.awaitGroup(groupId) { it?.timer == seen }
+        carol.post(groupId, "read me")
+        assertNotNull(carol.messages.value[groupId]!!.last().expiresAt)
+        assertNull(alice.awaitWords(groupId, listOf("read me")).single().expiresAt)
+        assertNull(bob.awaitWords(groupId, listOf("read me")).single().expiresAt)
+        alice.markSeen(groupId)
+        withTimeout(5_000) { alice.messages.first { all -> all[groupId].orEmpty().none { it.text == "read me" } } }
+        withTimeout(5_000) { carol.messages.first { all -> all[groupId].orEmpty().none { it.text == "read me" } } }
+        // Bob has not looked: it waits for him, and nobody took it from him.
+        delay(300)
+        assertEquals("read me", bob.awaitWords(groupId, listOf("read me")).single().text)
+        assertTrue(carol.deletions.value.isEmpty() && alice.deletions.value.isEmpty())
+    }
+
     @Test
     fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
         val groupId = trio()

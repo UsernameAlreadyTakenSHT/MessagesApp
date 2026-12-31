@@ -446,11 +446,14 @@ class P2pNode(
                 val keep = peers[peerId]?.retention ?: _retention.value
                 // Most conversations, most of the time: nothing that time could take.
                 if (keep == KEEP_ALL && conversation.none { it.expiresAt != null }) return@mapValues conversation
-                val settled = conversation.filterNot { it.isOnItsWay }
+                // In a group, what is written counts from then on, whoever it has yet to reach.
+                val group = Groups.isId(peerId)
+                val settled = if (group) conversation else conversation.filterNot { it.isOnItsWay }
                 // These very messages, not ones that read the same: telling them apart costs nothing.
                 val gone = Collections.newSetFromMap(IdentityHashMap<ChatMessage, Boolean>())
                 settled.filterTo(gone) { message -> message.expiresAt?.let { it <= time } == true }
-                gone.filter { !it.outgoing && it.timer?.seenMs != null && !it.timerNote }
+                // Not in a group, where each keeps their own time: its writer's ran from the start.
+                gone.filter { !group && !it.outgoing && it.timer?.seenMs != null && !it.timerNote }
                     .takeIf { it.isNotEmpty() }
                     ?.let { seen -> owed[peerId] = seen.map { Deletion(it.id, outgoing = false) } }
                 keep.maxAgeMs?.let { age -> settled.filterTo(gone) { it.timestamp < time - age } }
@@ -474,7 +477,7 @@ class P2pNode(
         for ((peerId, conversation) in _messages.value) {
             val age = (peers[peerId]?.retention ?: _retention.value).maxAgeMs
             for (message in conversation) {
-                if (message.isOnItsWay) continue
+                if (message.isOnItsWay && !Groups.isId(peerId)) continue
                 val due = listOfNotNull(message.expiresAt, age?.let { message.timestamp + it }).minOrNull() ?: continue
                 if (next == null || due < next) next = due
             }
@@ -2296,6 +2299,9 @@ class P2pNode(
             status = if (to.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENDING,
             // It only ever leaves over links, and every link is encrypted.
             encrypted = true,
+            timer = group.timer,
+            // Its writer saw it: both clocks run from now, and the first to run out takes it.
+            expiresAt = listOfNotNull(group.timer?.sentMs, group.timer?.seenMs).minOrNull()?.let { now() + it },
             reply = answered,
             waiting = to,
         ))
@@ -2531,7 +2537,9 @@ class P2pNode(
                     answered.outgoing -> id
                     else -> conversation.firstOrNull { !it.outgoing && it.id == answered.msgId }?.author
                 }
-                frames += Frame.GroupText(group.id, message.id, message.text, message.timestamp, answered?.msgId?.takeIf { by != null }, by)
+                frames += Frame.GroupText(
+                    group.id, message.id, message.text, message.timestamp, answered?.msgId?.takeIf { by != null }, by, message.timer,
+                )
             }
         }
         for (deletion in _deletions.value[peerId].orEmpty()) {
@@ -2753,6 +2761,9 @@ class P2pNode(
                 outgoing = false,
                 status = ChatMessage.Status.RECEIVED,
                 encrypted = true,
+                timer = frame.timer,
+                // Counted from its arrival, by this device's clock alone; or from when it is seen.
+                expiresAt = frame.timer?.sentMs?.let { latest + it },
                 seen = false,
                 // Theirs to whoever reads it, unless it is one written here.
                 reply = frame.reply?.let { Reply(it, outgoing = frame.replyBy == id) },

@@ -112,6 +112,7 @@ sealed interface Frame {
     /**
      * Something written in a group, sent to each of the others. [reply] is the message it
      * answers and [replyBy] who wrote that one: in a group, "mine or yours" says too little.
+     * With a [timer], one that each device deletes in time, see [MessageTimer].
      */
     data class GroupText(
         val group: String,
@@ -120,6 +121,7 @@ sealed interface Frame {
         val timestamp: Long,
         val reply: String? = null,
         val replyBy: String? = null,
+        val timer: MessageTimer? = null,
     ) : Frame
 
     /** In answer to a [GroupText]: it arrived. */
@@ -259,7 +261,12 @@ object Wire {
             is Frame.GroupSeen -> json.put("t", "gseen").put("g", frame.id).put("rev", frame.rev)
             is Frame.GroupJoin -> json.put("t", "gjoin").put("g", frame.id).put("ok", frame.accept).put("onion", frame.onion.orEmpty())
             is Frame.GroupText -> {
-                json.put("t", "gtext").put("g", frame.group).put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+                // One that goes in time has another name: a version that knows nothing of that
+                // leaves it alone, where it would have kept it for good.
+                json.put("t", if (frame.timer == null) "gtext" else "gtimed")
+                    .put("g", frame.group).put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+                frame.timer?.sentMs?.let { json.put("ttl", it) }
+                frame.timer?.seenMs?.let { json.put("ttl_seen", it) }
                 if (frame.reply != null && frame.replyBy != null) json.put("re", frame.reply).put("re_by", frame.replyBy)
             }
             is Frame.GroupAck -> json.put("t", "gack").put("g", frame.group).put("id", frame.msgId)
@@ -323,7 +330,7 @@ object Wire {
                 // An emoji that cannot stand as a reaction counts as none: see [Reaction.clean].
                 "react" -> Frame.React(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
                 "reacted" -> Frame.Reacted(json.getString("id"), json.getBoolean("mine"), Reaction.clean(json.optString("emoji")))
-                "group", "gseen", "gjoin", "gtext", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
+                "group", "gseen", "gjoin", "gtext", "gtimed", "gack", "gdel", "gdeleted", "greact", "greacted", "gedit", "gedited" -> {
                     val group = json.getString("g")
                     // Not the id of a group: nothing to do with it.
                     if (!Groups.isId(group)) return Frame.Unknown(type)
@@ -335,12 +342,14 @@ object Wire {
                         )
                         "gseen" -> Frame.GroupSeen(group, json.optLong("rev"))
                         "gjoin" -> Frame.GroupJoin(group, json.optBoolean("ok"), json.optString("onion").takeIf(Onion::isValid))
-                        "gtext" -> {
+                        "gtext", "gtimed" -> {
                             val by = json.optString("re_by").take(MAX_ID_LENGTH).ifEmpty { null }
                             Frame.GroupText(
                                 group, json.getString("id").take(MAX_ID_LENGTH), json.getString("text"), json.getLong("ts"),
                                 // An answer to nobody's message is an answer to nothing.
                                 json.optString("re").take(MAX_ID_LENGTH).ifEmpty { null }.takeIf { by != null }, by,
+                                // Said to go in time and not when: not one to keep for good.
+                                if (type == "gtimed") timer(json) ?: return Frame.Unknown(type) else null,
                             )
                         }
                         "gack" -> Frame.GroupAck(group, json.getString("id"))
