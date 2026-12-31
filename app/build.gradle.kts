@@ -52,6 +52,16 @@ android {
             vcsInfo.include = false
         }
     }
+    // Two APKs: one for the phones of today, which leaves out what only other processors run,
+    // and one for everything, emulators on a computer included.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
+        }
+    }
     // No Google-encrypted list of dependencies in the APK: nobody else can read it.
     dependenciesInfo {
         includeInApk = false
