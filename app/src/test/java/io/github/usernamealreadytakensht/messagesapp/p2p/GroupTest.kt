@@ -180,6 +180,31 @@ class GroupTest {
     }
 
     @Test
+    fun `an answer in a group says what it answers, whoever wrote that`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.postGroup(groupId, "who is in?")
+        val asked = bob.awaitTexts(groupId, listOf("who is in?")).last()
+        carol.awaitTexts(groupId, listOf("who is in?"))
+
+        // Bob answers Alice: to Alice it is her own message, to Carol one of Alice's.
+        bob.post(groupId, "me", reply = Reply(asked.id, outgoing = false))
+        assertEquals(Reply(asked.id, outgoing = false), bob.messages.value[groupId]!!.last().reply)
+        assertEquals(Reply(asked.id, outgoing = true), alice.awaitTexts(groupId, listOf("who is in?", "me")).last().reply)
+        val read = carol.awaitTexts(groupId, listOf("who is in?", "me")).last()
+        assertEquals(Reply(asked.id, outgoing = false), read.reply)
+
+        // Carol answers Bob, whom she never met: Bob reads an answer to his own.
+        carol.post(groupId, "me too", reply = Reply(read.id, outgoing = false))
+        assertEquals(Reply(read.id, outgoing = true), bob.awaitTexts(groupId, listOf("who is in?", "me", "me too")).last().reply)
+        assertEquals(Reply(read.id, outgoing = false), alice.awaitTexts(groupId, listOf("who is in?", "me", "me too")).last().reply)
+
+        // An answer to what is not in the group answers nothing.
+        alice.post(groupId, "to nothing", reply = Reply("nope", outgoing = false))
+        assertNull(alice.messages.value[groupId]!!.last().reply)
+        assertNull(bob.awaitTexts(groupId, listOf("who is in?", "me", "me too", "to nothing")).last().reply)
+    }
+
+    @Test
     fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
         val groupId = trio()
         bob.postGroup(groupId, "hello")

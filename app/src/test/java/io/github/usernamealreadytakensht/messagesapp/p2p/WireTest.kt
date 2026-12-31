@@ -50,6 +50,7 @@ class WireTest {
             Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", true, "b".repeat(56)),
             Frame.GroupJoin("g:3f0c2a1e-0000-4000-8000-000000000001", false, null),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "hello all", 1_766_500_000_123),
+            Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "b", "hello you", 1_766_500_000_456, reply = "a", replyBy = "c".repeat(32)),
             Frame.GroupAck("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.GroupDelete("g:3f0c2a1e-0000-4000-8000-000000000001", "a", quiet = true),
             Frame.GroupDeleted("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),

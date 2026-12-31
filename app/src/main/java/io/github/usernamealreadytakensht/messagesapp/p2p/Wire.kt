@@ -101,8 +101,18 @@ sealed interface Frame {
      */
     data class GroupJoin(val id: String, val accept: Boolean, val onion: String?) : Frame
 
-    /** Something written in a group, sent to each of the others. */
-    data class GroupText(val group: String, val msgId: String, val text: String, val timestamp: Long) : Frame
+    /**
+     * Something written in a group, sent to each of the others. [reply] is the message it
+     * answers and [replyBy] who wrote that one: in a group, "mine or yours" says too little.
+     */
+    data class GroupText(
+        val group: String,
+        val msgId: String,
+        val text: String,
+        val timestamp: Long,
+        val reply: String? = null,
+        val replyBy: String? = null,
+    ) : Frame
 
     /** In answer to a [GroupText]: it arrived. */
     data class GroupAck(val group: String, val msgId: String) : Frame
@@ -224,7 +234,10 @@ object Wire {
                 .put("m", JSONArray().also { members -> frame.members.forEach { members.put(Groups.member(it)) } })
             is Frame.GroupSeen -> json.put("t", "gseen").put("g", frame.id).put("rev", frame.rev)
             is Frame.GroupJoin -> json.put("t", "gjoin").put("g", frame.id).put("ok", frame.accept).put("onion", frame.onion.orEmpty())
-            is Frame.GroupText -> json.put("t", "gtext").put("g", frame.group).put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+            is Frame.GroupText -> {
+                json.put("t", "gtext").put("g", frame.group).put("id", frame.msgId).put("text", frame.text).put("ts", frame.timestamp)
+                if (frame.reply != null && frame.replyBy != null) json.put("re", frame.reply).put("re_by", frame.replyBy)
+            }
             is Frame.GroupAck -> json.put("t", "gack").put("g", frame.group).put("id", frame.msgId)
             is Frame.GroupDelete -> json.put("t", "gdel").put("g", frame.group).put("id", frame.msgId).put("q", frame.quiet)
             is Frame.GroupDeleted -> json.put("t", "gdeleted").put("g", frame.group).put("id", frame.msgId)
@@ -294,7 +307,14 @@ object Wire {
                         )
                         "gseen" -> Frame.GroupSeen(group, json.optLong("rev"))
                         "gjoin" -> Frame.GroupJoin(group, json.optBoolean("ok"), json.optString("onion").takeIf(Onion::isValid))
-                        "gtext" -> Frame.GroupText(group, json.getString("id").take(MAX_ID_LENGTH), json.getString("text"), json.getLong("ts"))
+                        "gtext" -> {
+                            val by = json.optString("re_by").take(MAX_ID_LENGTH).ifEmpty { null }
+                            Frame.GroupText(
+                                group, json.getString("id").take(MAX_ID_LENGTH), json.getString("text"), json.getLong("ts"),
+                                // An answer to nobody's message is an answer to nothing.
+                                json.optString("re").take(MAX_ID_LENGTH).ifEmpty { null }.takeIf { by != null }, by,
+                            )
+                        }
                         "gack" -> Frame.GroupAck(group, json.getString("id"))
                         "gdel" -> Frame.GroupDelete(group, json.getString("id"), json.optBoolean("q"))
                         else -> Frame.GroupDeleted(group, json.getString("id"))
