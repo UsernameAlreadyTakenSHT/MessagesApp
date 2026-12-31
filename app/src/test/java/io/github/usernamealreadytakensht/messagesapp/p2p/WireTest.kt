@@ -81,6 +81,8 @@ class WireTest {
             Frame.Pad(answer = true, fill = 700),
             Frame.Pad(answer = false),
             Frame.CallRing("call-1", "Y29tbWl0"),
+            Frame.CallRing("call-1", "Y29tbWl0", line = true),
+            Frame.CallLine("call-1"),
             Frame.CallAccept("call-1", "bm9uY2U"),
             Frame.CallOpen("call-1", "bm9uY2U"),
             Frame.CallEnd("call-1", Call.End.BUSY),

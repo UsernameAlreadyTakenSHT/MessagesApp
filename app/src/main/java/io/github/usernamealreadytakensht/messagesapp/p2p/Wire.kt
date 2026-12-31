@@ -199,9 +199,16 @@ sealed interface Frame {
 
     /**
      * Asks whoever gets it to talk, in the call [id]. [commit] binds its sender to a number it
-     * only says once the other side said its own, see [CallCode].
+     * only says once the other side said its own, see [CallCode]. With [line], it can open a link
+     * of its own for the call.
      */
-    data class CallRing(val id: String, val commit: String) : Frame
+    data class CallRing(val id: String, val commit: String, val line: Boolean = false) : Frame
+
+    /**
+     * In answer to a [CallRing] that offers a line: yes, open it. Said back by whoever called
+     * when it could not: the call goes on over the link there is.
+     */
+    data class CallLine(val id: String) : Frame
 
     /** In answer to a [CallRing]: yes, with the number whoever answers adds to the code. */
     data class CallAccept(val id: String, val nonce: String) : Frame
@@ -348,7 +355,8 @@ object Wire {
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             is Frame.Live -> json.put("t", "live").put("text", frame.text)
             Frame.LiveShown -> json.put("t", "live_shown")
-            is Frame.CallRing -> json.put("t", "call").put("id", frame.id).put("c", frame.commit)
+            is Frame.CallRing -> json.put("t", "call").put("id", frame.id).put("c", frame.commit).also { if (frame.line) it.put("line", true) }
+            is Frame.CallLine -> json.put("t", "call_line").put("id", frame.id)
             is Frame.CallAccept -> json.put("t", "call_ok").put("id", frame.id).put("n", frame.nonce)
             is Frame.CallOpen -> json.put("t", "call_go").put("id", frame.id).put("n", frame.nonce)
             is Frame.CallEnd -> json.put("t", "call_end").put("id", frame.id).put("why", frame.why.name.lowercase())
@@ -450,7 +458,8 @@ object Wire {
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "live" -> Frame.Live(json.optString("text").take(LiveText.MAX_LENGTH))
                 "live_shown" -> Frame.LiveShown
-                "call" -> Frame.CallRing(json.getString("id").take(MAX_ID_LENGTH), json.optString("c").take(MAX_NONCE_LENGTH))
+                "call" -> Frame.CallRing(json.getString("id").take(MAX_ID_LENGTH), json.optString("c").take(MAX_NONCE_LENGTH), json.optBoolean("line"))
+                "call_line" -> Frame.CallLine(json.getString("id").take(MAX_ID_LENGTH))
                 "call_ok" -> Frame.CallAccept(json.getString("id").take(MAX_ID_LENGTH), json.optString("n").take(MAX_NONCE_LENGTH))
                 "call_go" -> Frame.CallOpen(json.getString("id").take(MAX_ID_LENGTH), json.optString("n").take(MAX_NONCE_LENGTH))
                 "call_end" -> Frame.CallEnd(
@@ -559,7 +568,7 @@ object Wire {
     const val MAX_FILL = 1_500
 
     /** More than the id of a message takes. */
-    private const val MAX_ID_LENGTH = 64
+    const val MAX_ID_LENGTH = 64
 
     /** The timer a frame carries, brought within what is accepted; null when it has none. */
     private fun timer(json: JSONObject) = MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen"))

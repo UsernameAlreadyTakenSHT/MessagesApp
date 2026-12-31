@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,11 +21,11 @@ class SessionTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val nodes = CopyOnWriteArrayList<P2pNode>()
 
-    /** How far ahead of the real time the devices of this test think it is. */
+    /** How far ahead of the real one the clock of the devices of this test is. */
     private val ahead = AtomicLong(0)
 
     private fun node(name: String) =
-        P2pNode(Keys.generate(), name, scope) { System.currentTimeMillis() + ahead.get() }.also { nodes += it }
+        P2pNode(Keys.generate(), name, scope, tick = { steadyMs() + ahead.get() }).also { nodes += it }
 
     private val alice = node("Alice")
     private val bob = node("Bob")
@@ -83,7 +84,7 @@ class SessionTest {
         // In no conversation on either side, and never where a state is printed.
         assertTrue(alice.messages.value[bob.id].orEmpty().isEmpty())
         assertTrue(bob.messages.value[alice.id].orEmpty().isEmpty())
-        assertFalse(his.toString().contains("a1"))
+        assertFalse(his.toString().replace(his.id, "").contains("a1"))
         assertFalse(Frame.SessionSay("s", "m", "secret").toString().contains("secret"))
 
         // Whoever leaves keeps nothing, not even that there was one; the other is told, and keeps nothing either.
@@ -128,12 +129,16 @@ class SessionTest {
 
         assertTrue(alice.openSession(bob.id, 10_000))
         bob.awaitSession { it?.state == LiveSession.State.ASKED }
-        // Asked into one already: busy for anyone else, and for asking too.
+        // Asked into one already: anyone else is left waiting, and is not told why.
         assertTrue(carol.openSession(bob.id, 10_000))
-        assertEquals(LiveSession.End.BUSY, carol.awaitSession { it?.isOver == true }!!.end)
+        delay(500)
+        assertEquals(LiveSession.State.ASKED, carol.session.value!!.state)
         assertFalse(bob.openSession(carol.id, 10_000))
         assertEquals(alice.id, bob.session.value!!.peerId)
 
+        // Yes to one that is no longer the one there is opens nothing.
+        bob.joinSession("another")
+        assertEquals(LiveSession.State.ASKED, bob.session.value!!.state)
         bob.closeSession()
         assertNull(bob.session.value)
         assertEquals(LiveSession.End.DECLINED, alice.awaitSession { it?.isOver == true }!!.end)
@@ -153,6 +158,27 @@ class SessionTest {
         carol.addContact(dave.id)
         assertTrue(carol.openSession(dave.id, 10_000))
         assertEquals(LiveSession.End.UNREACHABLE, carol.awaitSession { it?.isOver == true }!!.end)
+    }
+
+    @Test
+    fun `whoever asks again and again is no longer heard for a while`(): Unit = runBlocking {
+        befriend(alice, bob)
+        repeat(Often.MOST) {
+            assertTrue(alice.openSession(bob.id, 10_000))
+            bob.awaitSession { it != null }
+            alice.closeSession()
+            bob.awaitSession { it == null }
+        }
+        assertTrue(alice.openSession(bob.id, 10_000))
+        delay(500)
+        assertNull(bob.session.value)
+        alice.closeSession()
+        ahead.addAndGet(Often.WINDOW_MS)
+        assertTrue(alice.openSession(bob.id, 10_000))
+        bob.awaitSession { it?.state == LiveSession.State.ASKED }
+        // Blocked or removed, whoever asked is gone from the screen at once.
+        bob.removeContact(alice.id)
+        assertNull(bob.session.value)
     }
 
     @Test

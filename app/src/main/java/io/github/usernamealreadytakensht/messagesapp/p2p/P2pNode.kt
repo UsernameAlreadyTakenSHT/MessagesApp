@@ -46,6 +46,8 @@ class P2pNode(
     private val signer: Signer,
     name: String,
     private val scope: CoroutineScope,
+    /** For how long, where [now] is for when: nobody sets it. */
+    private val tick: () -> Long = ::steadyMs,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     /**
@@ -132,7 +134,10 @@ class P2pNode(
     /** Every peer that is a contact, visible, connected, or has a conversation, by id. */
     val peers: StateFlow<Map<String, PeerInfo>> = _peers.asStateFlow()
 
-    private val calls = CallDesk(scope, now, ::noteCall)
+    private val calls = CallDesk(scope, now, object : CallDesk.Lines {
+        override suspend fun dial(peerId: String, id: String): PeerLink? = dialLine(peerId, id)
+        override fun listen(line: PeerLink) = listenTo(line)
+    }, tick, ::noteCall)
 
     /** Told what the contact's microphone took, as it arrives, while a call is open. */
     var onCallSound: ((List<ByteArray>) -> Unit)?
@@ -150,6 +155,8 @@ class P2pNode(
      */
     private fun noteCall(call: Call) {
         val end = call.end ?: return
+        // Removed or blocked meanwhile: nothing is written where its conversation was.
+        if (_peers.value[call.peerId]?.isContact != true) return
         note("Call with ${label(call.peerId)} over: $end")
         if (end == Call.End.UNREACHABLE) return
         val time = now()
@@ -172,7 +179,7 @@ class P2pNode(
         ))
     }
 
-    private val sessions = SessionDesk(scope, now)
+    private val sessions = SessionDesk(scope, tick)
 
     /** The live session this device is in, is asked into, or has just seen the end of; null for none. */
     val session: StateFlow<LiveSession?> get() = sessions.session
@@ -193,7 +200,7 @@ class P2pNode(
     }
 
     /** Says yes to the live session that is asked for here. */
-    fun joinSession() = sessions.join()
+    fun joinSession(id: String? = null) = sessions.join(id)
 
     /** Says [text] in the live session that is open: in memory alone, here and there. */
     fun sayInSession(text: String): Boolean = sessions.say(text)
@@ -213,13 +220,57 @@ class P2pNode(
         val id = calls.reserve(peerId) ?: return false
         scope.launch {
             val link = linkFor(peerId)
-            if (link == null || link.isClosed) calls.over(id, Call.End.UNREACHABLE) else calls.ring(id, link)
+            if (link == null || link.isClosed) calls.over(id, Call.End.UNREACHABLE) else calls.ring(id, link, wayApart(link) != null)
         }
         return true
     }
 
+    /** The way to the peer of [link] for a call alone: over Tor, on circuits nothing else is on. Null elsewhere. */
+    private fun wayApart(link: PeerLink): Route? {
+        if (link.transport != Transport.TOR) return null
+        return _peers.value[link.remote.id]?.onion?.let { routeByOnion?.invoke(it) }?.apart()
+    }
+
+    /** Opens a link to [peerId] for the call [callId] alone; null if it could not be. */
+    private suspend fun dialLine(peerId: String, callId: String): PeerLink? {
+        val route = linkFor(peerId)?.let(::wayApart) ?: return null
+        var duplex: Duplex? = null
+        return try {
+            val stream = route.dial().also { duplex = it }
+            val line = handshake(stream, route.transport, initiatedByUs = true, expected = peerId, line = callId)
+            if (line.remote.id != peerId) throw IOException("Answered under another key")
+            note("Call with ${label(peerId)} on Tor circuits of its own")
+            line
+        } catch (e: IOException) {
+            duplex?.close()
+            note("No Tor circuits of its own for the call with ${label(peerId)}: ${e.message ?: e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** Hears what comes over [line], a link opened for a call: that call, and nothing else. */
+    private fun listenTo(line: PeerLink) {
+        scope.launch { pingLoop(line) }
+        scope.launch(reading) {
+            try {
+                while (true) {
+                    when (val frame = line.read()) {
+                        is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd, is Frame.CallSound -> calls.heard(line, frame)
+                        Frame.Ping -> line.send(Frame.Pong)
+                        else -> Unit
+                    }
+                }
+            } catch (_: IOException) {
+                // Closed at the end of the call, or lost, and the call with it.
+            } finally {
+                line.close()
+                calls.linkEnded(line)
+            }
+        }
+    }
+
     /** Says yes to the call that is asked for here. */
-    fun answerCall() = calls.answer()
+    fun answerCall(id: String? = null) = calls.answer(id)
 
     /** Ends the call there is, or says no to the one that is asked for. */
     fun endCall() = calls.hangUp()
@@ -642,6 +693,7 @@ class P2pNode(
             }
             server = null
         }
+        calls.drop()
         lock.withLock { links.values.toList() }.forEach { it.close() }
         dropReceptions(null)
     }
@@ -816,6 +868,9 @@ class P2pNode(
             _blocked.update { it + (id to name) }
             links.remove(id)
         }?.close()
+        // A call can be on a link of its own, and does not go with the other.
+        calls.forget(id)
+        sessions.drop(id)
         dropReceptions(id)
         _messages.update { it - id }
         _deletions.update { it - id }
@@ -1048,6 +1103,8 @@ class P2pNode(
      */
     suspend fun removeContact(id: String) {
         lock.withLock { links.remove(id) }?.close()
+        calls.forget(id)
+        sessions.drop(id)
         dropReceptions(id)
         _messages.update { it - id }
         _deletions.update { it - id }
@@ -1113,6 +1170,13 @@ class P2pNode(
                 handshake(duplex, transport, initiatedByUs = false, expected, door)
             } finally {
                 knocking.decrementAndGet()
+            }
+            if (link.line != null) {
+                // Opened for a call, and good for nothing else: it takes the place of no link.
+                val peerId = link.remote.id
+                val known = _peers.value[peerId]?.isContact == true && peerId !in _blocked.value
+                if (known && calls.lineOpened(link)) listenTo(link) else link.close()
+                return null
             }
             return if (adopt(link, null, invited, member)) link.remote.id else null
         } catch (e: IOException) {
@@ -1580,6 +1644,7 @@ class P2pNode(
         initiatedByUs: Boolean,
         expected: String? = null,
         door: String? = null,
+        line: String? = null,
     ): PeerLink =
         withContext(handshakes) {
             // Closing the stream is what unblocks a read that would otherwise wait forever.
@@ -1588,7 +1653,7 @@ class P2pNode(
                 duplex.close()
             }
             try {
-                PeerLink.open(duplex, transport, signer, noiseStatic, name, initiatedByUs, now(), expected) { peerId ->
+                PeerLink.open(duplex, transport, signer, noiseStatic, name, initiatedByUs, now(), expected, line) { peerId ->
                     // Whoever comes by a way given out before the move knows the key of before.
                     moved?.takeIf { peerId in _untold.value || (door != null && door in movedDoors) }
                 }
@@ -1826,7 +1891,7 @@ class P2pNode(
                     is Frame.Reacted -> reactionTold(peerId, frame.msgId, frame.mine, frame.emoji)
 
                     // Only from a contact: nobody else gets to ask.
-                    is Frame.CallRing, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd, is Frame.CallSound ->
+                    is Frame.CallRing, is Frame.CallLine, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd, is Frame.CallSound ->
                         if (known?.isContact == true) calls.heard(link, frame)
 
                     is Frame.SessionAsk, is Frame.SessionJoin, is Frame.SessionSay, is Frame.SessionEnd ->
@@ -1859,7 +1924,7 @@ class P2pNode(
                 // Asked for and not answered yet: asked again over the link that took this one's place.
                 scope.launch {
                     val next = linkFor(peerId)?.takeIf { it !== link && !it.isClosed }
-                    if (next == null) calls.over(asked, Call.End.LOST) else calls.ring(asked, next)
+                    if (next == null) calls.over(asked, Call.End.LOST) else calls.ring(asked, next, wayApart(next) != null)
                 }
             }
             withContext(NonCancellable) {

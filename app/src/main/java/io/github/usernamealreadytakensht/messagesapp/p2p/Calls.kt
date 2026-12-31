@@ -85,6 +85,10 @@ data class Call(
  * in. Nobody does: each side adds a number of its own, and whoever calls is bound to its
  * number, by [commit], before it learns the other's. Someone in the middle has one try in a
  * million, and a failed try is heard.
+ *
+ * The handshake must be over before either number is said, too: whoever dials ends it, and
+ * could otherwise end it again and again until the digits suit. So when a link is opened for
+ * the call alone, see [CallDesk.Lines], both numbers wait for it.
  */
 object CallCode {
     const val NONCE_BYTES = 32
@@ -124,14 +128,31 @@ object CallCode {
  * speak of what carries the voices. Before that nothing was shown: a call that is only asked
  * for goes on over the link that took the place of the one it was asked on.
  *
+ * Over Tor, once the answer is yes, whoever called opens a second link for the call alone, on
+ * circuits nothing else is on: neither the voices nor how long they last show on those the
+ * messages take. The whole call moves there. If it cannot be opened, the call goes on over
+ * the link there is.
+ *
  * @param ended told once a call that rang or was open is over, for a line in the conversation.
  */
 internal class CallDesk(
     private val scope: CoroutineScope,
     private val now: () -> Long,
+    private val lines: Lines? = null,
+    tick: () -> Long = ::steadyMs,
     private val ended: (Call) -> Unit,
 ) {
+    /** Links opened for one call and nothing else. */
+    interface Lines {
+        /** Opens one to [peerId] for the call [id]; null if it could not be. */
+        suspend fun dial(peerId: String, id: String): PeerLink?
+
+        /** From here on, what comes over [line] is to be given to [heard], and its end to [linkEnded]. */
+        fun listen(line: PeerLink)
+    }
+
     private val random = SecureRandom()
+    private val often = Often(Often.MOST, Often.WINDOW_MS, tick)
     private val _call = MutableStateFlow<Call?>(null)
 
     /** The call that rings or is open, or the last one for as long as its end is shown. */
@@ -149,7 +170,15 @@ internal class CallDesk(
         var wait: Job? = null,
         /** Yes was said here while the link was down: to be said as soon as the call is asked again. */
         var answered: Boolean = false,
+        /** Whether the call is to have a link of its own. */
+        var apart: Boolean = false,
     ) {
+        /** That link, once it is there: it goes with the call. */
+        var line: PeerLink? = null
+
+        /** While it is being opened from here. */
+        var dialing = false
+
         /**
          * What the microphone took and has yet to leave. A link that is slow for a moment
          * does not make the voice late for good: past a second of it, the oldest goes.
@@ -219,32 +248,98 @@ internal class CallDesk(
         return id
     }
 
-    /** Asks over [link], for the call [id] that [reserve] started, if it was not given up since. */
+    /**
+     * Asks over [link], for the call [id] that [reserve] started, if it was not given up since.
+     * With [apart], a link of its own can be opened for it.
+     */
     @Synchronized
-    fun ring(id: String, link: PeerLink) {
+    fun ring(id: String, link: PeerLink, apart: Boolean = false) {
         val mine = live?.takeIf { it.id == id && it.link == null } ?: return
         mine.link = link
-        send(link, Frame.CallRing(id, Keys.encode(CallCode.commit(mine.nonce!!, id))))
+        mine.apart = apart && lines != null
+        send(link, Frame.CallRing(id, Keys.encode(CallCode.commit(mine.nonce!!, id)), mine.apart))
         mine.giveUpAfter(RING_MS, Call.State.RINGING) {
             send(link, Frame.CallEnd(id, Call.End.HUNG_UP))
             over(id, Call.End.NO_ANSWER)
         }
     }
 
-    /** Says yes to the call that rings here. */
+    /** Says yes to the call that rings here, if it still is [id]: whichever it is when null. */
     @Synchronized
-    fun answer() {
-        val mine = live ?: return
+    fun answer(id: String? = null) {
+        val mine = live?.takeIf { id == null || it.id == id } ?: return
         val call = _call.value?.takeIf { !it.outgoing && it.state == Call.State.RINGING } ?: return
         val link = mine.link
-        if (link == null) mine.answered = true else accept(mine, call, link)
+        if (link != null) return accept(mine, call, link)
+        // Answered from here on, for whoever leaves or locks the app before it is asked again.
+        mine.answered = true
+        _call.value = call.copy(state = Call.State.ANSWERED)
+        mine.giveUpAfter(REPLACED_MS, Call.State.ANSWERED) { over(mine.id, Call.End.LOST) }
     }
 
     private fun accept(mine: Live, call: Call, link: PeerLink) {
-        val nonce = CallCode.nonce(random).also { mine.nonce = it }
         _call.value = call.copy(state = Call.State.ANSWERED)
+        if (mine.apart) {
+            // Our number waits for the line, see [CallCode].
+            send(link, Frame.CallLine(mine.id))
+            mine.giveUpAfter(LINE_MS, Call.State.ANSWERED) { over(mine.id, Call.End.LOST) }
+        } else {
+            sayNumber(mine, link)
+        }
+    }
+
+    /** Says yes over [link], the one the call will be on, with the number this side adds to the code. */
+    private fun sayNumber(mine: Live, link: PeerLink) {
+        val nonce = CallCode.nonce(random).also { mine.nonce = it }
         send(link, Frame.CallAccept(mine.id, Keys.encode(nonce)))
         mine.giveUpAfter(OPEN_MS, Call.State.ANSWERED) { over(mine.id, Call.End.LOST) }
+    }
+
+    /** Opens a link for the call [mine] made here, or has it go on over [link], the one there is. */
+    private suspend fun openLine(mine: Live, peerId: String, link: PeerLink) {
+        val line = lines?.dial(peerId, mine.id)
+        val taken = synchronized(this) {
+            if (live !== mine) return@synchronized false
+            mine.dialing = false
+            mine.giveUpAfter(OPEN_MS, Call.State.ANSWERED) { over(mine.id, Call.End.LOST) }
+            if (line == null) {
+                send(link, Frame.CallLine(mine.id))
+                return@synchronized false
+            }
+            mine.link = line
+            mine.line = line
+            true
+        }
+        if (line != null) if (taken) lines.listen(line) else line.close()
+    }
+
+    /** The other side opened [line] for the call it names; false if that is not the one that waits for it. */
+    @Synchronized
+    fun lineOpened(line: PeerLink): Boolean {
+        val mine = live?.takeIf { it.id == line.line && it.apart && it.line == null } ?: return false
+        val call = _call.value ?: return false
+        if (call.outgoing || call.state != Call.State.ANSWERED || call.peerId != line.remote.id) return false
+        mine.link = line
+        mine.line = line
+        sayNumber(mine, line)
+        return true
+    }
+
+    /** Ends the call there is at once, with nobody told. */
+    @Synchronized
+    fun drop() {
+        val mine = live ?: return
+        val line = mine.line
+        over(mine.id, Call.End.LOST)
+        line?.close()
+    }
+
+    /** The same if it is with [peerId], who is known here no more: not even how it ended is left. */
+    @Synchronized
+    fun forget(peerId: String) {
+        if (_call.value?.peerId != peerId) return
+        drop()
+        _call.value = null
     }
 
     /** Ends the call there is, or says no to the one that rings. */
@@ -273,6 +368,16 @@ internal class CallDesk(
         mine.outbox.close()
         mine.nonce?.fill(0)
         live = null
+        // Its own link goes with it, once the last word had time to leave.
+        mine.line?.let { line ->
+            scope.launch {
+                try {
+                    delay(LINGER_MS)
+                } finally {
+                    line.close()
+                }
+            }
+        }
         val last = call.copy(state = Call.State.OVER, end = end)
         _call.value = last
         ended(last)
@@ -309,14 +414,16 @@ internal class CallDesk(
                 val commit = Keys.decode(frame.commit)?.takeIf { it.size == COMMIT_BYTES } ?: return
                 if (mine != null) {
                     if (mine.id != frame.id) {
+                        if (!often.allows(peerId)) return
                         // While another call is on: this one cannot be taken.
                         send(link, Frame.CallEnd(frame.id, Call.End.BUSY))
                         ended(Call(peerId, frame.id, outgoing = false, state = Call.State.OVER, end = Call.End.MISSED))
-                    } else if (call != null && !call.outgoing && call.state == Call.State.RINGING &&
+                    } else if (call != null && !call.outgoing && (call.state == Call.State.RINGING || mine.answered) &&
                         call.peerId == peerId && mine.link !== link && MessageDigest.isEqual(mine.commit, commit)
                     ) {
                         // Asked again over the link that took the place of the first: it goes on there.
                         mine.link = link
+                        mine.apart = frame.line && lines != null
                         mine.giveUpAfter(RING_MS + RING_SLACK_MS, Call.State.RINGING) { over(frame.id, Call.End.MISSED) }
                         if (mine.answered) {
                             mine.answered = false
@@ -325,15 +432,31 @@ internal class CallDesk(
                     }
                     return
                 }
-                val next = Live(frame.id, link, nonce = null, commit = commit)
+                if (!often.allows(peerId)) return
+                val next = Live(frame.id, link, nonce = null, commit = commit, apart = frame.line && lines != null)
                 live = next
                 _call.value = Call(peerId, frame.id, outgoing = false, state = Call.State.RINGING)
                 next.giveUpAfter(RING_MS + RING_SLACK_MS, Call.State.RINGING) { over(frame.id, Call.End.MISSED) }
             }
 
+            is Frame.CallLine -> {
+                if (mine == null || call == null || mine.id != frame.id || mine.link !== link || !mine.apart) return
+                if (call.outgoing && call.state == Call.State.RINGING) {
+                    mine.wait?.cancel()
+                    mine.dialing = true
+                    _call.value = call.copy(state = Call.State.ANSWERED)
+                    scope.launch { openLine(mine, call.peerId, link) }
+                } else if (!call.outgoing && call.state == Call.State.ANSWERED && mine.line == null) {
+                    // It could not be opened from there. Once only: our number is said once.
+                    mine.apart = false
+                    sayNumber(mine, link)
+                }
+            }
+
             is Frame.CallAccept -> {
-                if (mine == null || call == null || mine.id != frame.id || mine.link !== link) return
-                if (!call.outgoing || call.state != Call.State.RINGING) return
+                if (mine == null || call == null || mine.id != frame.id || mine.link !== link || mine.dialing) return
+                // Said at once by a version that opens no line, or over the line that was opened.
+                if (!call.outgoing || (call.state != Call.State.RINGING && call.state != Call.State.ANSWERED)) return
                 val theirs = Keys.decode(frame.nonce)?.takeIf { it.size == CallCode.NONCE_BYTES }
                 if (theirs == null) {
                     send(link, Frame.CallEnd(frame.id, Call.End.HUNG_UP))
@@ -395,6 +518,12 @@ internal class CallDesk(
 
         /** How long whoever answered waits to hear that the call is open. */
         const val OPEN_MS = 20_000L
+
+        /** How long whoever answered waits for a link of the call's own, or for word that there is none. */
+        const val LINE_MS = 50_000L
+
+        /** How long that link outlives the call, for the last word to leave. */
+        const val LINGER_MS = 2_000L
 
         /** How long a call asked for over a link that went down waits to be asked again over the next. */
         const val REPLACED_MS = 5_000L

@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp
 
+import androidx.compose.runtime.DisposableEffect
 import io.github.usernamealreadytakensht.messagesapp.p2p.LiveSession
 import io.github.usernamealreadytakensht.messagesapp.ui.SessionBar
 import io.github.usernamealreadytakensht.messagesapp.ui.SessionScreen
@@ -92,7 +93,10 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
             val then = afterMicrophone
             afterMicrophone = null
-            if (allowed) then?.invoke() else Toast.makeText(this, R.string.call_denied, Toast.LENGTH_LONG).show()
+            if (allowed) {
+                // Allowed so late that the app locked meanwhile: whoever holds the phone calls nobody.
+                if (!app.lock.locked.value) then?.invoke()
+            } else Toast.makeText(this, R.string.call_denied, Toast.LENGTH_LONG).show()
         }
 
     /** A call needs the microphone: asked for the first time one is made or answered. */
@@ -133,8 +137,11 @@ class MainActivity : ComponentActivity() {
                 val screenSecurity by app.screenSecurity.collectAsState()
                 LaunchedEffect(lockKind, screenSecurity) { protectScreen(lockKind, screenSecurity) }
                 if (locked) {
-                    // Nothing of a live session waits behind the lock.
-                    LaunchedEffect(Unit) { app.leaveSession() }
+                    // Nothing of a call or of a live session goes on behind the lock.
+                    LaunchedEffect(Unit) {
+                        app.leaveCall()
+                        app.leaveSession()
+                    }
                     LockScreen(
                         kind = lockKind,
                         waitMs = app.lock::waitMs,
@@ -196,18 +203,23 @@ class MainActivity : ComponentActivity() {
                     name = call?.let { live -> peers.firstOrNull { it.id == live.peerId }?.shownName }.orEmpty(),
                     muted = viewModel.callMuted.collectAsState().value,
                     loud = viewModel.callLoud.collectAsState().value,
-                    onAnswer = { withMicrophone(viewModel::answerCall) },
+                    onAnswer = { call?.id?.let { id -> withMicrophone { viewModel.answerCall(id) } } },
                     onEnd = viewModel::endCall,
                     onDismiss = viewModel::dismissCall,
                     onMuted = viewModel::setCallMuted,
                     onLoud = viewModel::setCallLoud,
                     onOpen = { call?.let { viewModel.openChat(it.peerId) } },
                     extra = if (asked == null) null else { top ->
-                        SessionBar(asked, nameOf(asked.peerId), top, onJoin = viewModel::joinSession, onClose = viewModel::closeSession)
+                        SessionBar(asked, nameOf(asked.peerId), top, onJoin = { viewModel.joinSession(asked.id) }, onClose = viewModel::closeSession)
                     },
                 ) {
                     if (live != null) {
                         BackHandler(onBack = viewModel::closeSession)
+                        // Android keeps a picture of the last screen on disk: not of this one, whatever is set.
+                        DisposableEffect(Unit) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            onDispose { protectScreen(app.lock.kind.value, app.screenSecurity.value) }
+                        }
                         SessionScreen(live, nameOf(live.peerId), onSay = viewModel::sayInSession, onClose = viewModel::closeSession)
                     } else if (openGroup != null) {
                         BackHandler(onBack = viewModel::closeChat)

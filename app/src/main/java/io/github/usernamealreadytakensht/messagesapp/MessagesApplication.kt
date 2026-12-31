@@ -583,7 +583,8 @@ class MessagesApplication : Application() {
 
     /** Whoever the conversation on screen is with is told that it was captured. */
     private fun captured(what: Capture) {
-        val peerId = reading ?: return
+        // A live session covers whatever conversation was open.
+        val peerId = inSessionWith ?: reading ?: return
         // Behind the lock, no conversation is on screen to be captured.
         if (!isVisible || lock.locked.value) return
         node.postCapture(peerId, what)
@@ -652,6 +653,7 @@ class MessagesApplication : Application() {
             // What arrives in the conversation on screen is seen at once.
             scope.launch { node.messages.collect { markRead() } }
             scope.launch { soundCalls(node) }
+            scope.launch { readAfterSessions(node) }
             scope.launch { node.blocked.drop(1).collect(::saveBlocked) }
             scope.launch { node.deletions.drop(1).collect(::saveDeletions) }
             scope.launch { node.gone.drop(1).collect(::saveGone) }
@@ -958,6 +960,7 @@ class MessagesApplication : Application() {
     /** Counts as seen what the conversation on screen holds, if the app is on screen at all. */
     private fun markRead() {
         val peerId = reading ?: return
+        if (inSessionWith != null) return
         // Behind the lock nothing is on screen, whatever conversation was open before.
         if (!isVisible || lock.locked.value) return
         // Hidden until touched, a message is seen when it is touched and not before.
@@ -1219,12 +1222,23 @@ class MessagesApplication : Application() {
                 it.stop()
             }
             callAudio = null
-            if (open == null) return@collect
-            _callMuted.value = false
-            _callLoud.value = false
+            if (open == null) {
+                _callMuted.value = false
+                _callLoud.value = false
+                return@collect
+            }
+            // Never a microphone behind the lock, or behind another app, however the call got there.
+            if (!isVisible || lock.locked.value) {
+                node.endCall()
+                return@collect
+            }
             val audio = CallAudio(this, node::sayInCall)
+            audio.muted = _callMuted.value
             if (audio.start()) {
                 callAudio = audio
+                // Touched while it was starting: what the screen says is what is.
+                audio.muted = _callMuted.value
+                audio.speaker = _callLoud.value
                 node.onCallSound = audio::hear
             } else {
                 // No microphone to talk into: no call.
@@ -1233,8 +1247,17 @@ class MessagesApplication : Application() {
         }
     }
 
+    /** With whom a live session covers the screen, if one does. */
+    private val inSessionWith: String?
+        get() = node.session.value?.takeIf { it.state == LiveSession.State.OPEN || (it.outgoing && !it.isOver) }?.peerId
+
+    /** What came in the conversation behind a live session is seen once the session is gone, not before. */
+    private suspend fun readAfterSessions(node: P2pNode) {
+        node.session.map { it == null || it.isOver }.distinctUntilChanged().collect { gone -> if (gone) markRead() }
+    }
+
     /**
-     * The app leaves the screen: a call does not go on behind it, where the microphone is no
+     * The app leaves the screen, or locks: a call does not go on behind it, where the microphone is no
      * longer the app's to use. One that is only asked for here stays, to be seen as missed.
      */
     fun leaveCall() {

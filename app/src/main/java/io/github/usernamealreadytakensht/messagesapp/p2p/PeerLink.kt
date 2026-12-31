@@ -33,6 +33,8 @@ internal class PeerLink private constructor(
     /** True when this device dialed the connection, false when it accepted it. */
     val initiatedByUs: Boolean,
     val createdAt: Long,
+    /** The call this link was opened for, and nothing else, by whoever dialed it; null for the link of a peer. */
+    val line: String?,
 ) {
     private val writeLock = Mutex()
     private val readLock = Any()
@@ -217,6 +219,7 @@ internal class PeerLink private constructor(
             initiatedByUs: Boolean,
             now: Long,
             expected: String? = null,
+            line: String? = null,
             moved: (peerId: String?) -> JSONArray? = { null },
         ): PeerLink {
             val output = DataOutputStream(BufferedOutputStream(duplex.output))
@@ -224,6 +227,8 @@ internal class PeerLink private constructor(
             val handshake = NoiseHandshake(initiatedByUs, PROLOGUE, static)
             val ratchetKey = NoiseKeyPair.generate()
             var theirRatchetKey: ByteArray? = null
+            // Said by whoever dials, along with who it is.
+            var theirLine: String? = null
             // Who is at the other end, as far as it is known when our identity is written.
             var to = expected
 
@@ -248,6 +253,7 @@ internal class PeerLink private constructor(
                     .put("pad", "")
                 // For a contact that knew this profile under the key it had on another device.
                 moved(to)?.let { identity.put("was", it) }
+                if (initiatedByUs && line != null) identity.put("line", line)
                 // Filled up to a round size, so that the length of the name does not show.
                 val size = identity.toString().toByteArray(Charsets.UTF_8).size
                 identity.put("pad", "0".repeat((size + IDENTITY_BYTES - 1) / IDENTITY_BYTES * IDENTITY_BYTES - size))
@@ -270,6 +276,7 @@ internal class PeerLink private constructor(
                 val purpose = if (initiatedByUs) PURPOSE_RESPONDER else PURPOSE_INITIATOR
                 val statement = Keys.statement(purpose, received.hashBeforePayload, theirStatic, theirRatchet)
                 theirRatchetKey = theirRatchet
+                theirLine = json.optString("line").take(Wire.MAX_ID_LENGTH).ifEmpty { null }
                 if (!Keys.verify(theirKey, statement, theirProof)) {
                     throw IOException("Peer failed to prove its identity")
                 }
@@ -308,7 +315,8 @@ internal class PeerLink private constructor(
                     Ratchet.responder(session.secret, ratchetKey, theirs)
                 }
                 session.secret.fill(0)
-                return PeerLink(duplex, input, output, session, ratchet, remote, transport, initiatedByUs, now)
+                return PeerLink(duplex, input, output, session, ratchet, remote, transport, initiatedByUs, now,
+                    line = if (initiatedByUs) line else theirLine)
             } catch (e: NoiseException) {
                 ratchetKey.destroy()
                 // Two versions of the app that do not speak the same protocol end up here.

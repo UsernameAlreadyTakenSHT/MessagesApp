@@ -25,6 +25,9 @@ interface Route {
     /** Opens a stream to the peer. */
     @Throws(IOException::class)
     suspend fun dial(): Duplex
+
+    /** The same way for one stream alone, which shares nothing on its way with any other; null if there is none. */
+    fun apart(): Route? = null
 }
 
 /** Where a peer listens for TCP connections. */

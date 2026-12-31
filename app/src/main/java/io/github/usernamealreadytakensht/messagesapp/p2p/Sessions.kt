@@ -65,6 +65,9 @@ data class LiveSession(
     override fun toString(): String = "LiveSession($id, $state, ${said.size} said)"
 
     companion object {
+        /** The clock [Said.goesAt] is read on: one that setting the time of the phone does not move. */
+        fun clock(): Long = steadyMs()
+
         /** How long what is said can stay: nothing else is taken. */
         val TTLS = listOf(10_000L, 30_000L, 120_000L, 600_000L)
 
@@ -81,6 +84,7 @@ data class LiveSession(
  * is not said again to whatever comes next.
  */
 internal class SessionDesk(private val scope: CoroutineScope, private val now: () -> Long) {
+    private val often = Often(Often.MOST, Often.WINDOW_MS, now)
     private val _session = MutableStateFlow<LiveSession?>(null)
 
     /** The session that is asked for or open, or the last one for as long as its end is shown. */
@@ -178,10 +182,10 @@ internal class SessionDesk(private val scope: CoroutineScope, private val now: (
         }
     }
 
-    /** Says yes to the session that is asked for here. */
+    /** Says yes to the session that is asked for here, if it still is [id]: whichever it is when null. */
     @Synchronized
-    fun join() {
-        val mine = current()?.takeIf { !it.outgoing && it.state == LiveSession.State.ASKED } ?: return
+    fun join(id: String? = null) {
+        val mine = current()?.takeIf { !it.outgoing && it.state == LiveSession.State.ASKED && (id == null || it.id == id) } ?: return
         wait?.cancel()
         _session.value = mine.copy(state = LiveSession.State.OPEN)
         put(Frame.SessionJoin(mine.id))
@@ -214,6 +218,12 @@ internal class SessionDesk(private val scope: CoroutineScope, private val now: (
         _session.value = null
     }
 
+    /** Forgets the session there is, or how it ended, if it is with [peerId]. */
+    @Synchronized
+    fun drop(peerId: String) {
+        if (_session.value?.peerId == peerId) close()
+    }
+
     /** The session [id] is over, for [end], if it is the one there is. Nothing said outlives it. */
     @Synchronized
     fun over(id: String, end: LiveSession.End) {
@@ -243,18 +253,9 @@ internal class SessionDesk(private val scope: CoroutineScope, private val now: (
         when (frame) {
             is Frame.SessionAsk -> {
                 if (frame.ttlMs !in LiveSession.TTLS) return
-                if (mine != null) {
-                    // While another one is on, or asked for: this one cannot be taken.
-                    if (mine.id != frame.id) {
-                        scope.launch {
-                            try {
-                                from.send(Frame.SessionEnd(frame.id, LiveSession.End.BUSY))
-                            } catch (_: IOException) {
-                            }
-                        }
-                    }
-                    return
-                }
+                // While another one is on, or asked for, this one is left without an answer: that
+                // there is another is nobody's to know.
+                if (mine != null || !often.allows(from.remote.id)) return
                 bind(from)
                 _session.value = LiveSession(from.remote.id, frame.id, outgoing = false, state = LiveSession.State.ASKED, ttlMs = frame.ttlMs)
                 // Not taken in time: as if it never was.

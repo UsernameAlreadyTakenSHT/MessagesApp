@@ -124,7 +124,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         node.openSession(peerId, ttlMs)
     }
 
-    fun joinSession() = node.joinSession()
+    fun joinSession(id: String) = node.joinSession(id)
 
     fun closeSession() = node.closeSession()
 
@@ -141,7 +141,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         node.call(peerId)
     }
 
-    fun answerCall() = node.answerCall()
+    fun answerCall(id: String) = node.answerCall(id)
 
     fun endCall() = node.endCall()
 

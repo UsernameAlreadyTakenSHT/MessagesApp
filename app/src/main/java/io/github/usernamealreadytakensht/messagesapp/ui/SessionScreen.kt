@@ -79,10 +79,10 @@ internal fun sessionTime(ms: Long): String =
 internal fun SessionScreen(session: LiveSession, name: String, onSay: (String) -> Unit, onClose: () -> Unit) {
     // Not what Android keeps of a screen to bring it back later: that can end up on disk.
     var draft by remember { mutableStateOf(TextFieldValue()) }
-    val now by produceState(System.currentTimeMillis()) {
+    val now by produceState(LiveSession.clock()) {
         while (true) {
             delay(500)
-            value = System.currentTimeMillis()
+            value = LiveSession.clock()
         }
     }
     val open = session.state == LiveSession.State.OPEN
