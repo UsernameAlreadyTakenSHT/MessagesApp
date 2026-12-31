@@ -777,6 +777,7 @@ class P2pNode(
      * says again what it said: the two never read differently for long.
      */
     fun edit(peerId: String, msgId: String, text: String): Boolean {
+        if (Groups.isId(peerId)) return editGroup(peerId, msgId, text)
         if (text.isBlank() || text.length > MAX_TEXT || _peers.value[peerId]?.isContact != true) return false
         var changed = false
         _messages.update { all ->
@@ -1580,6 +1581,8 @@ class P2pNode(
                         link.send(Frame.GroupReacted(frame.group, frame.msgId, frame.by, frame.emoji))
                     }
                     is Frame.GroupReacted -> groupReactionTold(peerId, frame)
+                    is Frame.GroupEdit -> if (groupEdited(peerId, frame)) link.send(Frame.GroupEdited(frame.group, frame.msgId, frame.text))
+                    is Frame.GroupEdited -> groupEditTold(peerId, frame)
 
                     is Frame.Text -> {
                         // What is not kept is not confirmed: its sender will offer it again.
@@ -2073,8 +2076,8 @@ class P2pNode(
                 listOfNotNull(line.takeIf { was?.isContact == true })
             (if (known && moved.isNotEmpty()) (all - old) + (new to moved) else all - old).mapValues { (key, conversation) ->
                 // In the groups, what it wrote is its own still, and what waits for it waits still.
-                fun of(message: ChatMessage) =
-                    message.author == old || old in message.waiting || old in message.reactions || old in message.reactionWaiting
+                fun of(message: ChatMessage) = message.author == old || old in message.waiting || old in message.reactions ||
+                    old in message.reactionWaiting || old in message.editWaiting
                 if (!Groups.isId(key) || conversation.none(::of)) return@mapValues conversation
                 conversation.map { message ->
                     if (!of(message)) return@map message
@@ -2083,6 +2086,7 @@ class P2pNode(
                         waiting = if (old in message.waiting) message.waiting - old + new else message.waiting,
                         reactions = message.reactions[old]?.let { message.reactions - old + (new to it) } ?: message.reactions,
                         reactionWaiting = if (old in message.reactionWaiting) message.reactionWaiting - old + new else message.reactionWaiting,
+                        editWaiting = if (old in message.editWaiting) message.editWaiting - old + new else message.editWaiting,
                     )
                 }
             }
@@ -2284,6 +2288,72 @@ class P2pNode(
         return group.members.filter { it.id != id && it.joined && it.id !in blocked }.mapTo(HashSet()) { it.id }
     }
 
+    /**
+     * As [edit], in a group: each of the others is told, as soon as it can be. Someone who
+     * read the message and hears of the change too late keeps what they read: several people
+     * cannot be made to go back together, as two can.
+     */
+    private fun editGroup(groupId: String, msgId: String, text: String): Boolean {
+        val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return false
+        if (text.isBlank() || text.length > MAX_TEXT) return false
+        val to = others(group)
+        var changed = false
+        _messages.update { all ->
+            changed = false
+            val conversation = all[groupId] ?: return@update all
+            val time = now()
+            val next = conversation.map { message ->
+                if (message.id != msgId || !message.canEditAt(time) || message.text == text) return@map message
+                changed = true
+                message.copy(text = text, edited = true, editWaiting = to)
+            }
+            if (changed) all + (groupId to next) else all
+        }
+        if (!changed) return false
+        for (peerId in to) {
+            groupHanded.remove("$peerId/e/$msgId")
+            scope.launch { flushGroups(peerId, connect = true) }
+        }
+        return true
+    }
+
+    /**
+     * [peerId] changed what its message of a group says. Returns whether there is nothing more
+     * to say of it: not when the message itself has yet to arrive.
+     */
+    private fun groupEdited(peerId: String, frame: Frame.GroupEdit): Boolean {
+        val group = _groups.value[frame.group]?.takeIf { it.isLive } ?: return false
+        if (group.member(peerId) == null) return false
+        fun meant(message: ChatMessage) = !message.outgoing && message.id == frame.msgId && message.author == peerId
+        var known = false
+        _messages.update { all ->
+            val conversation = all[group.id].orEmpty()
+            val message = conversation.firstOrNull(::meant)
+            known = message != null || frame.msgId in _gone.value[group.id].orEmpty()
+            if (message == null || message.isLine || message.attachment != null || message.once != null) return@update all
+            if (frame.text.isBlank() || frame.text.length > MAX_TEXT) return@update all
+            val same = message.text == frame.text
+            if (same && message.edited) return@update all
+            // Too late for what was read here; what nobody looked at yet may still change.
+            val late = now() - message.timestamp > ChatMessage.EDIT_WINDOW_MS + ChatMessage.EDIT_LATE_MS
+            if (!same && late && message.seen) return@update all
+            all + (group.id to conversation.map { if (meant(it)) it.copy(text = frame.text, edited = true) else it })
+        }
+        return known
+    }
+
+    /** [peerId] heard that a message of a group written here says [frame]'s text now. */
+    private fun groupEditTold(peerId: String, frame: Frame.GroupEdited) {
+        groupHanded.remove("$peerId/e/${frame.msgId}")
+        fun told(message: ChatMessage) =
+            message.outgoing && message.id == frame.msgId && peerId in message.editWaiting && message.text == frame.text
+        _messages.update { all ->
+            val conversation = all[frame.group] ?: return@update all
+            if (conversation.none(::told)) return@update all
+            all + (frame.group to conversation.map { if (told(it)) it.copy(editWaiting = it.editWaiting - peerId) else it })
+        }
+    }
+
     /** As [react], in a group: each of the others is told, as soon as it can be. */
     private fun reactGroup(groupId: String, msgId: String, outgoing: Boolean, emoji: String?) {
         val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return
@@ -2423,6 +2493,13 @@ class P2pNode(
                         frames += Frame.GroupReact(group.id, message.id, by, message.reaction)
                     }
                 }
+                // A change, like an emoji, is for whoever has the message already: the others
+                // get it as it reads now.
+                if (message.outgoing && peerId in message.editWaiting && peerId !in message.waiting &&
+                    !inHand("$peerId/e/${message.id}", time, over)
+                ) {
+                    frames += Frame.GroupEdit(group.id, message.id, message.text)
+                }
                 if (!message.outgoing || peerId !in message.waiting) continue
                 // Handed to this link a moment ago: its answer may still be on its way.
                 if (inHand("$peerId/${message.id}", time, over)) continue
@@ -2471,6 +2548,7 @@ class P2pNode(
                 }
                 if (frame is Frame.GroupText) groupHanded["$peerId/${frame.msgId}"] = Handed(now(), link)
                 if (frame is Frame.GroupReact) groupHanded["$peerId/r/${frame.msgId}"] = Handed(now(), link)
+                if (frame is Frame.GroupEdit) groupHanded["$peerId/e/${frame.msgId}"] = Handed(now(), link)
             }
         }
     }
@@ -2683,7 +2761,7 @@ class P2pNode(
             val time = now()
             var changed = false
             val next = all.mapValues { (key, conversation) ->
-                if (!Groups.isId(key) || conversation.none { (it.outgoing && it.waiting.isNotEmpty()) || it.reactionWaiting.isNotEmpty() }) {
+                if (!Groups.isId(key) || conversation.none { it.waiting.isNotEmpty() || it.reactionWaiting.isNotEmpty() || it.editWaiting.isNotEmpty() }) {
                     return@mapValues conversation
                 }
                 val members = groups[key]?.members?.mapTo(HashSet()) { it.id }.orEmpty()
@@ -2699,6 +2777,10 @@ class P2pNode(
                         val left = if (time - message.reactedAt > Groups.WAIT_MS) emptySet() else message.reactionWaiting.filterTo(HashSet()) { it in members }
                         if (left.size != message.reactionWaiting.size) next = next.copy(reactionWaiting = left)
                     }
+                    if (message.editWaiting.isNotEmpty()) {
+                        val left = if (time - message.timestamp > Groups.WAIT_MS) emptySet() else message.editWaiting.filterTo(HashSet()) { it in members }
+                        if (left.size != message.editWaiting.size) next = next.copy(editWaiting = left)
+                    }
                     if (next !== message) changed = true
                     next
                 }
@@ -2710,7 +2792,7 @@ class P2pNode(
     private val Frame.isOfGroups: Boolean
         get() = this is Frame.Group || this is Frame.GroupSeen || this is Frame.GroupJoin || this is Frame.GroupText ||
             this is Frame.GroupAck || this is Frame.GroupDelete || this is Frame.GroupDeleted ||
-            this is Frame.GroupReact || this is Frame.GroupReacted
+            this is Frame.GroupReact || this is Frame.GroupReacted || this is Frame.GroupEdit || this is Frame.GroupEdited
 
     private fun append(message: ChatMessage) {
         _messages.update { all -> all + (message.peerId to all[message.peerId].orEmpty() + message) }

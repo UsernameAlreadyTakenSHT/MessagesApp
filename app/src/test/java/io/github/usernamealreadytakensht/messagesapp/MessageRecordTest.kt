@@ -76,6 +76,7 @@ class MessageRecordTest {
             base.copy(
                 peerId = "g:3f0c2a1e-0000-4000-8000-000000000001", outgoing = false, author = "b".repeat(64), reaction = "\uD83D\uDC4D",
                 reactions = mapOf("c".repeat(64) to "\u2764"), reactionWaiting = setOf("b".repeat(64)), reactedAt = 1_766_500_000_123,
+                edited = true, editWaiting = setOf("c".repeat(64)),
             ),
         )) {
             assertEquals(message, MessageRecord.decode(MessageRecord.encode(message)))

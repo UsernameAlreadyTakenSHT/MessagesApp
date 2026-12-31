@@ -242,6 +242,31 @@ class GroupTest {
     }
 
     @Test
+    fun `what was just written in a group can be changed, by its writer and for all`(): Unit = runBlocking {
+        val groupId = trio()
+        bob.postGroup(groupId, "see you at 8")
+        alice.awaitTexts(groupId, listOf("see you at 8"))
+        val atCarol = carol.awaitTexts(groupId, listOf("see you at 8")).last()
+        val own = bob.messages.value[groupId]!!.last()
+
+        assertTrue(bob.edit(groupId, own.id, "see you at 9"))
+        assertTrue(alice.awaitMessage(groupId, "see you at 9") { true }.edited)
+        assertTrue(carol.awaitMessage(groupId, "see you at 9") { true }.edited)
+        val told = bob.awaitMessage(groupId, "see you at 9") { it.editWaiting.isEmpty() }
+        assertTrue(told.edited)
+        assertEquals(own.id, told.id)
+
+        // Nobody changes what someone else wrote, here or there.
+        assertFalse(carol.edit(groupId, atCarol.id, "see you never"))
+        assertEquals("see you at 9", carol.messages.value[groupId]!!.last().text)
+        // Nor with nothing, and not after a minute.
+        assertFalse(bob.edit(groupId, own.id, "  "))
+        bob.restoreMessages(mapOf(groupId to bob.messages.value[groupId]!!.map { it.copy(timestamp = it.timestamp - 61_000) }))
+        assertFalse(bob.edit(groupId, own.id, "see you at 10"))
+        assertEquals("see you at 9", bob.messages.value[groupId]!!.last().text)
+    }
+
+    @Test
     fun `outside of the group, someone met in it is a stranger`(): Unit = runBlocking {
         val groupId = trio()
         bob.postGroup(groupId, "hello")

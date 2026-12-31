@@ -56,6 +56,8 @@ class WireTest {
             Frame.GroupDeleted("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.GroupReact("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "c".repeat(32), "\uD83D\uDC4D"),
             Frame.GroupReact("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "c".repeat(32), null),
+            Frame.GroupEdit("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "hello again"),
+            Frame.GroupEdited("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "hello again"),
             Frame.GroupReacted("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "c".repeat(32), "\uD83D\uDC4D"),
             Frame.Edit("a", "hello again"),
             Frame.Edited("a", "hello again", true),

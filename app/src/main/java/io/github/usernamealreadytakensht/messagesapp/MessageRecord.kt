@@ -42,6 +42,7 @@ internal object MessageRecord {
         if (message.waiting.isNotEmpty()) json.put("wt", JSONArray(message.waiting))
         if (message.reactions.isNotEmpty()) json.put("rs", JSONObject(message.reactions))
         if (message.reactionWaiting.isNotEmpty()) json.put("rw", JSONArray(message.reactionWaiting)).put("ra", message.reactedAt)
+        if (message.editWaiting.isNotEmpty()) json.put("ew", JSONArray(message.editWaiting))
         if (message.edited) json.put("ed", true)
         message.unedited?.let { json.put("ue", it) }
         message.attachment?.let {
@@ -88,6 +89,7 @@ internal object MessageRecord {
             }.orEmpty(),
             reactionWaiting = json.optJSONArray("rw")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
             reactedAt = json.optLong("ra"),
+            editWaiting = json.optJSONArray("ew")?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty(),
             edited = json.optBoolean("ed"),
             unedited = if (json.has("ue")) json.getString("ue") else null,
             attachment = json.optJSONObject("m")?.let {
