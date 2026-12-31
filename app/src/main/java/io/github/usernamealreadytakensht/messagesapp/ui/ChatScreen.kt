@@ -1,5 +1,7 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import io.github.usernamealreadytakensht.messagesapp.p2p.P2pNode
 import android.os.Build
@@ -366,8 +368,8 @@ internal class Abilities(
 ) {
     companion object {
         val ALL = Abilities(reply = true, react = true, edit = true, once = true, attach = true, voice = true, live = true)
-        /** What a group can do so far: words, and answers to them. */
-        val GROUP = Abilities(reply = true, react = false, edit = false, once = false, attach = false, voice = false, live = false)
+        /** What a group can do so far: words, answers to them, and an emoji on them. */
+        val GROUP = Abilities(reply = true, react = true, edit = false, once = false, attach = false, voice = false, live = false)
     }
 }
 
@@ -1279,10 +1281,10 @@ private fun Bubble(
                 }
             }
         }
-        if (message.reaction != null || message.peerReaction != null) {
+        if (message.reaction != null || message.peerReaction != null || message.reactions.isNotEmpty()) {
             // Over the lower edge of the bubble, as if pinned to it.
             Reactions(
-                message.reaction, message.peerReaction, onReact,
+                message.reaction, listOfNotNull(message.peerReaction) + message.reactions.values, onReact,
                 Modifier
                     .padding(horizontal = 12.dp)
                     .offset(y = (-6).dp),
@@ -1293,14 +1295,20 @@ private fun Bubble(
 }
 
 /**
- * What the two people of a conversation put on a message: each emoji once, with how many of
- * them chose it when both did. Touched, an emoji becomes one's own, or stops being it.
+ * What the people of a conversation put on a message: each emoji once, with how many of them
+ * chose it when several did. Touched, an emoji becomes one's own, or stops being it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Reactions(own: String?, theirs: String?, onReact: ((emoji: String?) -> Unit)?, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (emoji in listOfNotNull(theirs, own).distinct()) {
+private fun Reactions(own: String?, theirs: List<String>, onReact: ((emoji: String?) -> Unit)?, modifier: Modifier) {
+    FlowRow(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (emoji in (theirs + listOfNotNull(own)).distinct()) {
             val mine = emoji == own
+            val count = theirs.count { it == emoji } + if (mine) 1 else 0
             val shape = RoundedCornerShape(14.dp)
             Surface(
                 modifier = Modifier
@@ -1320,8 +1328,12 @@ private fun Reactions(own: String?, theirs: String?, onReact: ((emoji: String?) 
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(remember(emoji) { withEmojis(emoji) }, fontSize = 15.sp)
-                    if (mine && emoji == theirs) {
-                        Text("2", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    if (count > 1) {
+                        Text(
+                            count.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (mine) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
