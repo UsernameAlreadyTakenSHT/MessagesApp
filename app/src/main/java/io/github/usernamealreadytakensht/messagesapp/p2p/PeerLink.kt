@@ -42,6 +42,13 @@ internal class PeerLink private constructor(
 
     val isClosed: Boolean get() = duplex.isClosed
 
+    /**
+     * What this link alone has, and both its ends know: the hash of all that was said to make
+     * it, keys included. Two links never share one, so that what is derived from it speaks of
+     * this link and of no other. No secret.
+     */
+    val binding: ByteArray get() = session.handshakeHash.copyOf()
+
     /** How long the peer has been silent. Pings keep a live link talking. */
     val silentForMs: Long get() = (System.nanoTime() - lastHeardNanos) / 1_000_000
 

@@ -198,6 +198,21 @@ sealed interface Frame {
     data object LiveShown : Frame
 
     /**
+     * Asks whoever gets it to talk, in the call [id]. [commit] binds its sender to a number it
+     * only says once the other side said its own, see [CallCode].
+     */
+    data class CallRing(val id: String, val commit: String) : Frame
+
+    /** In answer to a [CallRing]: yes, with the number whoever answers adds to the code. */
+    data class CallAccept(val id: String, val nonce: String) : Frame
+
+    /** In answer to a [CallAccept]: the number the [CallRing] was bound to. From there on the two hear each other. */
+    data class CallOpen(val id: String, val nonce: String) : Frame
+
+    /** The call [id] is over, or will not be: [why] says which. */
+    data class CallEnd(val id: String, val why: Call.End) : Frame
+
+    /**
      * In answer to a link that came with the proof of a move, see [Succession]: it was taken,
      * and need not be shown to this contact again.
      */
@@ -300,6 +315,10 @@ object Wire {
             is Frame.Address -> json.put("t", "addr").put("onion", frame.onion ?: "").put("invite", frame.invite ?: "")
             is Frame.Live -> json.put("t", "live").put("text", frame.text)
             Frame.LiveShown -> json.put("t", "live_shown")
+            is Frame.CallRing -> json.put("t", "call").put("id", frame.id).put("c", frame.commit)
+            is Frame.CallAccept -> json.put("t", "call_ok").put("id", frame.id).put("n", frame.nonce)
+            is Frame.CallOpen -> json.put("t", "call_go").put("id", frame.id).put("n", frame.nonce)
+            is Frame.CallEnd -> json.put("t", "call_end").put("id", frame.id).put("why", frame.why.name.lowercase())
             Frame.MovedSeen -> json.put("t", "moved_seen")
             Frame.Ping -> json.put("t", "ping")
             Frame.Pong -> json.put("t", "pong")
@@ -393,6 +412,14 @@ object Wire {
                 "addr" -> Frame.Address(json.optString("onion").ifEmpty { null }, json.optString("invite").ifEmpty { null })
                 "live" -> Frame.Live(json.optString("text").take(LiveText.MAX_LENGTH))
                 "live_shown" -> Frame.LiveShown
+                "call" -> Frame.CallRing(json.getString("id").take(MAX_ID_LENGTH), json.optString("c").take(MAX_NONCE_LENGTH))
+                "call_ok" -> Frame.CallAccept(json.getString("id").take(MAX_ID_LENGTH), json.optString("n").take(MAX_NONCE_LENGTH))
+                "call_go" -> Frame.CallOpen(json.getString("id").take(MAX_ID_LENGTH), json.optString("n").take(MAX_NONCE_LENGTH))
+                "call_end" -> Frame.CallEnd(
+                    json.getString("id").take(MAX_ID_LENGTH),
+                    // Why matters little: over is over.
+                    Call.End.entries.firstOrNull { it.name.lowercase() == json.optString("why") } ?: Call.End.HUNG_UP,
+                )
                 "moved_seen" -> Frame.MovedSeen
                 "ping" -> Frame.Ping
                 "pong" -> Frame.Pong
@@ -413,6 +440,9 @@ object Wire {
         if (offset < 0) throw IOException("Malformed frame")
         return Frame.Chunk(String(bytes, 2, idLength, Charsets.UTF_8), offset, ByteArray(buffer.remaining()).also(buffer::get))
     }
+
+    /** Room for 32 bytes in base64, and no more. */
+    private const val MAX_NONCE_LENGTH = 64
 
     /** What a chunk starts with. JSON starts with a brace: one cannot be taken for the other. */
     private const val CHUNK_MARK: Byte = 1

@@ -132,6 +132,34 @@ class P2pNode(
     /** Every peer that is a contact, visible, connected, or has a conversation, by id. */
     val peers: StateFlow<Map<String, PeerInfo>> = _peers.asStateFlow()
 
+    private val calls = CallDesk(scope, now) { note("Call with ${label(it.peerId)} over: ${it.end}") }
+
+    /** The call this device is in, rings for, or has just seen the end of; null for none. */
+    val call: StateFlow<Call?> get() = calls.call
+
+    /**
+     * Asks the contact [peerId] to talk; false if it is no contact or a call is on already.
+     * Only over a link that is up: nothing rings later for a call made now.
+     */
+    fun call(peerId: String): Boolean {
+        if (_peers.value[peerId]?.isContact != true) return false
+        val id = calls.reserve(peerId) ?: return false
+        scope.launch {
+            val link = linkFor(peerId)
+            if (link == null || link.isClosed) calls.over(id, Call.End.UNREACHABLE) else calls.ring(id, link)
+        }
+        return true
+    }
+
+    /** Says yes to the call that is asked for here. */
+    fun answerCall() = calls.answer()
+
+    /** Ends the call there is, or says no to the one that is asked for. */
+    fun endCall() = calls.hangUp()
+
+    /** Takes off the screen how the last call ended. */
+    fun dismissCall() = calls.dismiss()
+
     private val _liveFrom = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /**
@@ -1730,6 +1758,10 @@ class P2pNode(
 
                     is Frame.Reacted -> reactionTold(peerId, frame.msgId, frame.mine, frame.emoji)
 
+                    // Only from a contact: nobody else gets to ask.
+                    is Frame.CallRing, is Frame.CallAccept, is Frame.CallOpen, is Frame.CallEnd ->
+                        if (known?.isContact == true) calls.heard(link, frame)
+
                     is Frame.Live -> {
                         // Only from a contact: someone who only asked shows nothing here.
                         if (_peers.value[peerId]?.isContact == true) {
@@ -1752,6 +1784,13 @@ class P2pNode(
             note("Link to ${label(peerId)} by ${link.transport} ended: ${e.message ?: e.javaClass.simpleName}")
         } finally {
             link.close()
+            calls.linkEnded(link)?.let { asked ->
+                // Asked for and not answered yet: asked again over the link that took this one's place.
+                scope.launch {
+                    val next = linkFor(peerId)?.takeIf { it !== link && !it.isClosed }
+                    if (next == null) calls.over(asked, Call.End.LOST) else calls.ring(asked, next)
+                }
+            }
             withContext(NonCancellable) {
                 var replacement: PeerLink? = null
                 lock.withLock {

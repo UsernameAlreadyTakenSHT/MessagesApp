@@ -80,8 +80,15 @@ class WireTest {
             Frame.Edited("a", "hello again", false),
             Frame.Pad(answer = true, fill = 700),
             Frame.Pad(answer = false),
+            Frame.CallRing("call-1", "Y29tbWl0"),
+            Frame.CallAccept("call-1", "bm9uY2U"),
+            Frame.CallOpen("call-1", "bm9uY2U"),
+            Frame.CallEnd("call-1", Call.End.BUSY),
+            Frame.CallEnd("call-1", Call.End.HUNG_UP),
         )
         for (frame in frames) assertEquals(frame, Wire.decode(Wire.encode(frame)))
+        // An end said in words this version does not know is an end all the same.
+        assertEquals(Frame.CallEnd("c", Call.End.HUNG_UP), Wire.decode("""{"t":"call_end","id":"c","why":"bored"}""".toByteArray()))
         // A name is only a name: no path in it, and nothing that makes its ending read as another.
         val named = Wire.decode("""{"t":"media","id":"a","ts":1,"kind":"file","size":3,"hash":"h","name":"../../x\u202Efdp.exe"}""".toByteArray())
         assertEquals("_.._xfdp.exe", (named as Frame.Media).name)
