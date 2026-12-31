@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.p2p
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -109,6 +110,66 @@ class WireTest {
         assertEquals(Once(Once.MAX_MS), long.once)
         val plain = Wire.decode("""{"t":"text","id":"a","text":"x","ts":1,"show":5000}""".toByteArray()) as Frame.Text
         assertEquals(null, plain.once)
+    }
+
+    @Test
+    fun `a member still on the version before reads of a group what it read, and is left out of the rest`() {
+        val group = "g:3f0c2a1e-0000-4000-8000-000000000001"
+        val alice = "a".repeat(32)
+        // The names that version reads. Anything else it leaves alone, and never answers.
+        val known = setOf("group", "gseen", "gjoin", "gtext", "gack", "gdel", "gdeleted")
+        fun said(frame: Frame) = JSONObject(String(Wire.encode(frame)))
+
+        // Words, an answer to other words included, are said as it reads them: it shows them
+        // without what they answer.
+        for (frame in listOf(Frame.GroupText(group, "a", "hello", 5), Frame.GroupText(group, "b", "yes", 6, reply = "a", replyBy = alice))) {
+            val json = said(frame)
+            assertEquals("gtext", json.getString("t"))
+            assertEquals(group, json.getString("g"))
+            assertEquals(frame.msgId, json.getString("id"))
+            assertEquals(frame.text, json.getString("text"))
+            assertEquals(frame.timestamp, json.getLong("ts"))
+        }
+        // The list of who is in it says a timer on top of what it said, where that version looks for it.
+        val list = said(Frame.Group(group, "Trio", 4, listOf(GroupMember(alice, "Alice", "b".repeat(56), true)), timer = MessageTimer(60_000, null)))
+        assertEquals("group", list.getString("t"))
+        assertEquals("Trio", list.getString("name"))
+        assertEquals(4L, list.getLong("rev"))
+        assertFalse(list.getBoolean("closed"))
+        val member = list.getJSONArray("m").getJSONObject(0)
+        assertEquals(alice, member.getString("id"))
+        assertEquals("Alice", member.getString("name"))
+        assertTrue(member.getBoolean("in"))
+        // The answers it waits for keep their names.
+        assertEquals("gack", said(Frame.GroupAck(group, "a")).getString("t"))
+        assertEquals("gdel", said(Frame.GroupDelete(group, "a")).getString("t"))
+        assertEquals("gdeleted", said(Frame.GroupDeleted(group, "a")).getString("t"))
+        assertEquals("gseen", said(Frame.GroupSeen(group, 4)).getString("t"))
+        assertEquals("gjoin", said(Frame.GroupJoin(group, true, null)).getString("t"))
+
+        // What it says, word for word, is read here as it meant it.
+        assertEquals(
+            Frame.GroupText(group, "a", "hello", 5),
+            Wire.decode("""{"t":"gtext","g":"$group","id":"a","text":"hello","ts":5}""".toByteArray()),
+        )
+        assertEquals(
+            Frame.Group(group, "Trio", 4, listOf(GroupMember(alice, "Alice", null, true))),
+            Wire.decode("""{"t":"group","g":"$group","name":"Trio","rev":4,"closed":false,"m":[{"id":"$alice","name":"Alice","onion":"","in":true}]}""".toByteArray()),
+        )
+
+        // All it would get wrong goes under a name it does not know: what goes in time or is
+        // looked at once, which it would keep; a picture, which it has no way to ask for.
+        val news = listOf(
+            Frame.GroupText(group, "c", "soon gone", 7, timer = MessageTimer(60_000, null)),
+            Frame.GroupText(group, "d", "once", 8, once = true),
+            Frame.GroupCaptured(group, "e", 9, null, Capture.SCREENSHOT),
+            Frame.GroupMedia(group, Frame.Media("f", 10, null, Attachment.Kind.IMAGE, 77, "cd".repeat(32))),
+            Frame.GroupReact(group, "a", alice, "\uD83D\uDC4D"),
+            Frame.GroupReacted(group, "a", alice, null),
+            Frame.GroupEdit(group, "a", "hello again"),
+            Frame.GroupEdited(group, "a", "hello again"),
+        )
+        for (frame in news) assertFalse(said(frame).getString("t"), said(frame).getString("t") in known)
     }
 
     @Test
