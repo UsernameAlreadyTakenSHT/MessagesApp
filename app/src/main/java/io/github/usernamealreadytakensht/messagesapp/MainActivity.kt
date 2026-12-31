@@ -171,6 +171,8 @@ class MainActivity : ComponentActivity() {
                         onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
                         onRename = { viewModel.renameGroup(openGroup.id, it) },
                         onSetTimer = { viewModel.setGroupTimer(openGroup.id, it) },
+                        veil = viewModel.veil.collectAsState().value,
+                        onUnveil = viewModel::unveil,
                         onBack = viewModel::closeChat,
                     )
                 } else if (openPeer != null) {

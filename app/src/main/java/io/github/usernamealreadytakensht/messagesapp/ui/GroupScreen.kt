@@ -110,6 +110,8 @@ fun GroupScreen(
     onRemove: (String) -> Unit,
     onRename: (String) -> Unit,
     onSetTimer: (MessageTimer?) -> Unit,
+    veil: Boolean,
+    onUnveil: (ChatMessage) -> Unit,
     onBack: () -> Unit,
 ) {
     var membersOpen by rememberSaveable { mutableStateOf(false) }
@@ -136,8 +138,8 @@ fun GroupScreen(
         onSendFromPhone = { _, _, _ -> },
         onSendFile = { _, _, _ -> },
         onSaveFile = { _, _ -> },
-        veil = false,
-        onUnveil = {},
+        veil = veil,
+        onUnveil = onUnveil,
         liveText = null,
         liveShown = false,
         onLive = {},
