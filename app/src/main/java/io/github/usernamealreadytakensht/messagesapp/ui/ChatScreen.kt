@@ -369,7 +369,7 @@ internal class Abilities(
     companion object {
         val ALL = Abilities(reply = true, react = true, edit = true, once = true, attach = true, voice = true, live = true)
         /** What a group can do so far: words that can be changed, answers to them, and an emoji on them. */
-        val GROUP = Abilities(reply = true, react = true, edit = true, once = false, attach = false, voice = false, live = false)
+        val GROUP = Abilities(reply = true, react = true, edit = true, once = true, attach = false, voice = false, live = false)
     }
 }
 

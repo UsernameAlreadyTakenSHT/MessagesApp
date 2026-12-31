@@ -53,6 +53,8 @@ class WireTest {
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "a", "hello all", 1_766_500_000_123),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "b", "hello you", 1_766_500_000_456, reply = "a", replyBy = "c".repeat(32)),
             Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "c", "soon gone", 1_766_500_000_789, timer = MessageTimer(60_000, null)),
+            Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "d", "look once", 1_766_500_000_790, once = true),
+            Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "e", "look once, soon", 1_766_500_000_791, timer = MessageTimer(null, 5_000), once = true),
             Frame.GroupAck("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
             Frame.GroupDelete("g:3f0c2a1e-0000-4000-8000-000000000001", "a", quiet = true),
             Frame.GroupDeleted("g:3f0c2a1e-0000-4000-8000-000000000001", "a"),
@@ -75,6 +77,7 @@ class WireTest {
         // What goes in time is not read by a version that would keep it: it has another name.
         val timed = Wire.encode(Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "c", "soon gone", 1, timer = MessageTimer(null, 5_000)))
         assertTrue(String(timed).contains("\"t\":\"gtimed\""))
+        assertTrue(String(Wire.encode(Frame.GroupText("g:3f0c2a1e-0000-4000-8000-000000000001", "d", "x", 1, once = true))).contains("\"t\":\"gonce\""))
         assertEquals(Frame.Unknown("gtimed"), Wire.decode("""{"t":"gtimed","g":"g:3f0c2a1e-0000-4000-8000-000000000001","id":"a","text":"x","ts":1}""".toByteArray()))
         // A group that is not one, or with more people than a group holds, is left alone.
         assertEquals(Frame.Unknown("gtext"), Wire.decode("""{"t":"gtext","g":"nope","id":"a","text":"x","ts":1}""".toByteArray()))

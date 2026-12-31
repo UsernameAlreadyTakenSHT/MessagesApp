@@ -294,6 +294,34 @@ class GroupTest {
         assertEquals(2, bob.messages.value[groupId]!!.count { it.timerNote })
     }
 
+    @Test
+    fun `what is written in a group to be looked at once is, by each of them, and not kept by its writer`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.post(groupId, "for your eyes", Once())
+        val theirs = listOf(bob, carol).map { node -> node to node.awaitWords(groupId, listOf("for your eyes")).single() }
+        for ((_, message) in theirs) assertEquals(Once(), message.once)
+        // It reached both: nothing of what it said is left where it was written.
+        val own = withTimeout(5_000) {
+            alice.messages.first { all -> all[groupId].orEmpty().any { it.status == ChatMessage.Status.DELIVERED } }
+        }[groupId]!!.single()
+        assertEquals("", own.text)
+        assertNotNull(own.once)
+        // Not something to change, once written.
+        assertFalse(alice.edit(groupId, own.id, "for all eyes"))
+
+        // Bob looks: once, and what it said goes when he is done. Carol's waits for her.
+        val (_, message) = theirs.first()
+        assertEquals("for your eyes", bob.open(groupId, message.id)!!.text)
+        assertNull(bob.open(groupId, message.id))
+        bob.spend(groupId, message.id)
+        val spent = bob.messages.value[groupId]!!.single()
+        assertEquals("", spent.text)
+        assertTrue(spent.once!!.opened)
+        assertEquals("for your eyes", carol.messages.value[groupId]!!.single().text)
+        // Nobody is told anything about it.
+        assertTrue(bob.deletions.value.isEmpty())
+    }
+
     private suspend fun P2pNode.awaitWords(groupId: String, texts: List<String>) = withTimeout(5_000) {
         messages.first { all -> all[groupId].orEmpty().filterNot { it.isLine }.map { it.text } == texts }[groupId].orEmpty().filterNot { it.isLine }
     }

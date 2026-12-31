@@ -1076,8 +1076,7 @@ class P2pNode(
      */
     fun post(peerId: String, text: String, once: Once? = null, reply: Reply? = null) {
         if (Groups.isId(peerId)) {
-            // Nothing is looked at once in a group yet: better not said than said to be kept.
-            if (once == null) postGroup(peerId, text, reply)
+            postGroup(peerId, text, reply, once)
             return
         }
         if (file(peerId, text, once = once, reply = reply)) scope.launch { flush(peerId, connect = true) }
@@ -1100,7 +1099,8 @@ class P2pNode(
      */
     fun open(peerId: String, msgId: String): ChatMessage? {
         // Someone who only asked is told nothing: what they wrote waits for an answer first.
-        if (_peers.value[peerId]?.isContact != true) return null
+        val group = Groups.isId(peerId)
+        if (if (group) _groups.value[peerId]?.isLive != true else _peers.value[peerId]?.isContact != true) return null
         var found: ChatMessage? = null
         _messages.update { all ->
             found = null
@@ -1113,7 +1113,8 @@ class P2pNode(
             }
             if (found == null) all else all + (peerId to next)
         }
-        if (found != null) owe(peerId, listOf(Deletion(msgId, outgoing = false, opened = true)))
+        // In a group nobody is told: its writer kept nothing of it from when it reached everyone.
+        if (found != null && !group) owe(peerId, listOf(Deletion(msgId, outgoing = false, opened = true)))
         return found
     }
 
@@ -2279,9 +2280,10 @@ class P2pNode(
     /**
      * Writes [text] in a group: it goes to each of the others who said yes, over the link this
      * device has with them, as soon as they can be reached. False if this device is not in it.
-     * [reply] is the message of the group it answers, whoever wrote that one.
+     * [reply] is the message of the group it answers, whoever wrote that one. With [once],
+     * each of them looks at it once, and what it says goes from here when all of them have it.
      */
-    fun postGroup(groupId: String, text: String, reply: Reply? = null): Boolean {
+    fun postGroup(groupId: String, text: String, reply: Reply? = null, once: Once? = null): Boolean {
         val group = _groups.value[groupId]?.takeIf { it.isLive } ?: return false
         if (text.isEmpty() || text.length > MAX_TEXT) return false
         // An answer is to something that is there, and that is a message.
@@ -2293,10 +2295,12 @@ class P2pNode(
         append(ChatMessage(
             id = UUID.randomUUID().toString(),
             peerId = groupId,
-            text = text,
+            // Looked at once and with nobody to look at it: nothing to keep.
+            text = if (once != null && to.isEmpty()) "" else text,
             timestamp = now(),
             outgoing = true,
             status = if (to.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENDING,
+            once = once?.copy(opened = false),
             // It only ever leaves over links, and every link is encrypted.
             encrypted = true,
             timer = group.timer,
@@ -2539,6 +2543,7 @@ class P2pNode(
                 }
                 frames += Frame.GroupText(
                     group.id, message.id, message.text, message.timestamp, answered?.msgId?.takeIf { by != null }, by, message.timer,
+                    message.once != null,
                 )
             }
         }
@@ -2765,6 +2770,7 @@ class P2pNode(
                 // Counted from its arrival, by this device's clock alone; or from when it is seen.
                 expiresAt = frame.timer?.sentMs?.let { latest + it },
                 seen = false,
+                once = if (frame.once) Once() else null,
                 // Theirs to whoever reads it, unless it is one written here.
                 reply = frame.reply?.let { Reply(it, outgoing = frame.replyBy == id) },
                 author = peerId,
@@ -2782,7 +2788,9 @@ class P2pNode(
             all + (groupId to conversation.map { message ->
                 if (!message.outgoing || message.id != msgId || peerId !in message.waiting) return@map message
                 val left = message.waiting - peerId
-                message.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENT)
+                val moved = message.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else ChatMessage.Status.SENT)
+                // One to be looked at once reached all its readers: its writer keeps nothing of it.
+                if (moved.isOver) moved.spent() else moved
             })
         }
     }
@@ -2808,6 +2816,7 @@ class P2pNode(
                         val left = if (time - message.timestamp > Groups.WAIT_MS) emptySet() else message.waiting.filterTo(HashSet()) { it in members }
                         if (left.size != message.waiting.size) {
                             next = next.copy(waiting = left, status = if (left.isEmpty()) ChatMessage.Status.DELIVERED else message.status)
+                            if (next.isOver) next = next.spent()
                         }
                     }
                     if (message.reactionWaiting.isNotEmpty()) {
