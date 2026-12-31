@@ -354,6 +354,8 @@ internal class Talk(
     val group: Boolean = false,
     /** Who wrote a message that was not written here, as the user knows them. */
     val nameOf: (ChatMessage) -> String,
+    /** In a group, what the user calls the member with this id. */
+    val memberName: (String) -> String = { it },
 )
 
 /** What can be done in a conversation besides writing words and deleting them. */
@@ -446,6 +448,11 @@ internal fun Conversation(
     // The message whose words are being changed, if any: it is in the field until sent or given up.
     var editingId by rememberSaveable(talk.id) { mutableStateOf<String?>(null) }
     val editing = editingId?.let { id -> messages.firstOrNull { it.outgoing && it.id == id } }
+    // The message of a group about which more is asked: who has yet to get it, who put what on it.
+    var infoOf by remember { mutableStateOf<ChatMessage?>(null) }
+    infoOf?.let { asked -> messages.firstOrNull { it.id == asked.id && it.outgoing == asked.outgoing } }?.let { message ->
+        MessageInfo(message, talk, onDismiss = { infoOf = null })
+    }
     // The picture or the film looked at over the whole screen, if any.
     var viewing by remember { mutableStateOf<Attachment?>(null) }
     viewing?.let { MediaViewer(media, it, onClose = { viewing = null }) }
@@ -642,6 +649,12 @@ internal fun Conversation(
                                 onDelete = if (talk.isRequest) null else ({ onDelete(message) }),
                                 onEdit = if (talk.isRequest || !message.outgoing || !can.edit) null else ({ editingId = message.id }),
                                 onReact = if (talk.isRequest || veiled || !can.react) null else ({ emoji -> onReact(message, emoji) }),
+                                // In a group, where "delivered" and one emoji say too little.
+                                onInfo = if (talk.group && (message.outgoing || message.reaction != null || message.reactions.isNotEmpty())) {
+                                    { infoOf = message }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -866,6 +879,32 @@ private fun Quote(quoted: ChatMessage?, peerName: String, content: Color, modifi
     }
 }
 
+/** About a message of a group: who has yet to get it if it was written here, and who put what on it. */
+@Composable
+private fun MessageInfo(message: ChatMessage, talk: Talk, onDismiss: () -> Unit) {
+    val you = stringResource(R.string.group_you)
+    val put = listOfNotNull(message.reaction?.let { you to it }) + message.reactions.map { (member, emoji) -> talk.memberName(member) to emoji }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.message_info)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (message.outgoing) {
+                    Text(
+                        if (message.waiting.isEmpty()) {
+                            stringResource(R.string.info_received_all)
+                        } else {
+                            stringResource(R.string.info_waiting, message.waiting.map(talk.memberName).sorted().joinToString(", "))
+                        }
+                    )
+                }
+                for ((name, emoji) in put) Text(remember(name, emoji) { withEmojis("$emoji  $name") })
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
+    )
+}
+
 /** What stands in a bubble in place of a message that is looked at once: what it is, never what it says. */
 @Composable
 private fun OnceRow(message: ChatMessage, once: Once, content: Color, canOpen: Boolean) {
@@ -916,6 +955,7 @@ private fun Bubble(
     onDelete: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onReact: ((emoji: String?) -> Unit)?,
+    onInfo: (() -> Unit)? = null,
 ) {
     val attachment = message.attachment
     val once = message.once
@@ -1110,7 +1150,7 @@ private fun Bubble(
             // What it says can be copied when it shows: not what is looked at once.
             val copies = attachment == null && once == null
             DropdownMenu(
-                expanded = menuOpen && (copies || onReply != null || onDelete != null || onReact != null),
+                expanded = menuOpen && (copies || onReply != null || onDelete != null || onReact != null || onInfo != null),
                 onDismissRequest = { menuOpen = false },
             ) {
                 if (onReact != null) {
@@ -1180,6 +1220,15 @@ private fun Bubble(
                         onClick = {
                             menuOpen = false
                             Clip.copy(context, message.text)
+                        },
+                    )
+                }
+                if (onInfo != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_info)) },
+                        onClick = {
+                            menuOpen = false
+                            onInfo()
                         },
                     )
                 }

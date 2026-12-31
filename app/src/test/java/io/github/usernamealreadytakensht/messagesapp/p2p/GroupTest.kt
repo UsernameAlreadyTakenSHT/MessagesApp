@@ -411,6 +411,34 @@ class GroupTest {
         assertTrue(carol.messages.value[groupId]!!.single { it.attachment != null }.attachment!!.file.isNotEmpty())
     }
 
+    @Test
+    fun `each keeps of a group what they choose to, hides what they choose to, and empties it of their own words`(): Unit = runBlocking {
+        val groupId = trio()
+        alice.post(groupId, "one")
+        bob.post(groupId, "two")
+        alice.post(groupId, "three")
+        for (node in listOf(alice, bob, carol)) {
+            withTimeout(5_000) { node.messages.first { all -> all[groupId].orEmpty().map { it.text }.toSet() == setOf("one", "two", "three") } }
+        }
+
+        // Bob keeps the last one only: here alone, the others keep what they kept.
+        bob.setRetention(groupId, Retention(maxCount = 1))
+        withTimeout(5_000) { bob.messages.first { all -> all[groupId].orEmpty().size == 1 } }
+        bob.setVeil(groupId, true)
+        assertEquals(3, carol.messages.value[groupId]!!.size)
+        // A list that only says the same again changes nothing of his choices.
+        alice.renameGroup(groupId, "Three")
+        val renamed = bob.awaitGroup(groupId) { it?.name == "Three" }!!
+        assertEquals(Retention(maxCount = 1), renamed.retention)
+        assertEquals(true, renamed.veil)
+        assertNull(carol.groups.value[groupId]!!.retention)
+
+        // Alice empties it: all of it goes from her device, and her own words from the others'.
+        alice.clearConversation(groupId)
+        assertTrue(alice.messages.value[groupId].isNullOrEmpty())
+        withTimeout(5_000) { carol.messages.first { all -> all[groupId].orEmpty().map { it.text } == listOf("two") } }
+    }
+
     /** Files whose reads the test counts, and that cannot be read at one place for as long as it says. */
     private class HeldStore(private val inner: AttachmentStore) : AttachmentStore by inner {
         val reads = CopyOnWriteArrayList<Long>()
@@ -670,6 +698,7 @@ class GroupTest {
             listOf(GroupMember("a".repeat(32), "Alice", "b".repeat(56), joined = true), GroupMember("c".repeat(32), "Carol")),
             rev = 7, joined = true, told = setOf("c".repeat(32)), gone = setOf("d".repeat(32)),
             timer = MessageTimer(sentMs = 3_600_000, seenMs = 30_000),
+            retention = Retention(maxAgeMs = 86_400_000, maxCount = 50), veil = false,
         )
         val others = listOf(group.copy(id = Groups.newId(), left = true), group.copy(id = Groups.newId(), closed = true, joined = false))
         assertEquals(listOf(group) + others, Groups.decode(Groups.encode(listOf(group) + others)))

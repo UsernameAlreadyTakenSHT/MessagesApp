@@ -180,7 +180,12 @@ class MainActivity : ComponentActivity() {
                         onRemove = { viewModel.removeFromGroup(openGroup.id, it) },
                         onRename = { viewModel.renameGroup(openGroup.id, it) },
                         onSetTimer = { viewModel.setGroupTimer(openGroup.id, it) },
-                        veil = viewModel.veil.collectAsState().value,
+                        usualVeil = viewModel.veil.collectAsState().value,
+                        onSetVeil = { viewModel.setVeil(openGroup.id, it) },
+                        usualRetention = viewModel.retention.collectAsState().value,
+                        onSetRetention = { viewModel.setRetention(openGroup.id, it) },
+                        onClear = { viewModel.clearChat(openGroup.id) },
+                        linked = viewModel.linked.collectAsState().value,
                         onUnveil = viewModel::unveil,
                         onBack = viewModel::closeChat,
                     )

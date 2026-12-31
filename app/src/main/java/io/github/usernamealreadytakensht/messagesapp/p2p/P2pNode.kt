@@ -298,6 +298,10 @@ class P2pNode(
 
     /** What this device keeps of the conversation with [peerId] alone, or null for what the others keep. */
     fun setRetention(peerId: String, retention: Retention?) {
+        _groups.update { all ->
+            val group = all[peerId]?.takeIf { it.retention != retention } ?: return@update all
+            all + (peerId to group.copy(retention = retention))
+        }
         _peers.update { peers ->
             val known = peers[peerId] ?: return@update peers
             if (known.retention == retention) peers else peers + (peerId to known.copy(retention = retention))
@@ -415,6 +419,10 @@ class P2pNode(
 
     /** Whether what [peerId] writes stays hidden here until touched; null to do as for the others. */
     fun setVeil(peerId: String, veil: Boolean?) {
+        _groups.update { all ->
+            val group = all[peerId]?.takeIf { it.veil != veil } ?: return@update all
+            all + (peerId to group.copy(veil = veil))
+        }
         _peers.update { peers ->
             val known = peers[peerId] ?: return@update peers
             if (known.veil == veil) peers else peers + (peerId to known.copy(veil = veil))
@@ -457,7 +465,7 @@ class P2pNode(
             val peers = _peers.value
             var changed = false
             val next = all.mapValues { (peerId, conversation) ->
-                val keep = peers[peerId]?.retention ?: _retention.value
+                val keep = keepOf(peerId, peers)
                 // Most conversations, most of the time: nothing that time could take.
                 if (keep == KEEP_ALL && conversation.none { it.expiresAt != null }) return@mapValues conversation
                 // In a group, what is written counts from then on, whoever it has yet to reach.
@@ -485,11 +493,15 @@ class P2pNode(
     }
 
     /** When [expire] next has something to do, if time alone brings that. */
+    /** What is kept of one conversation: by its own rule if it has one, a group as well as a peer. */
+    private fun keepOf(peerId: String, peers: Map<String, PeerInfo>): Retention =
+        (if (Groups.isId(peerId)) _groups.value[peerId]?.retention else peers[peerId]?.retention) ?: _retention.value
+
     private fun nextDeadline(): Long? {
         val peers = _peers.value
         var next: Long? = null
         for ((peerId, conversation) in _messages.value) {
-            val age = (peers[peerId]?.retention ?: _retention.value).maxAgeMs
+            val age = keepOf(peerId, peers).maxAgeMs
             for (message in conversation) {
                 if (message.isOnItsWay && !Groups.isId(peerId)) continue
                 val due = listOfNotNull(message.expiresAt, age?.let { message.timestamp + it }).minOrNull() ?: continue

@@ -958,8 +958,9 @@ class MessagesApplication : Application() {
         // Behind the lock nothing is on screen, whatever conversation was open before.
         if (!isVisible || lock.locked.value) return
         // Hidden until touched, a message is seen when it is touched and not before.
-        // In a group as with one person; a group has no choice of its own, and does as the others.
-        val veiled = node.peers.value[peerId]?.veil ?: _veil.value
+        // In a group as with one person, each by its own choice if it has one.
+        val own = if (Groups.isId(peerId)) node.groups.value[peerId]?.veil else node.peers.value[peerId]?.veil
+        val veiled = own ?: _veil.value
         if (veiled) node.markSeen(peerId) { !it.hides } else node.markSeen(peerId)
     }
 

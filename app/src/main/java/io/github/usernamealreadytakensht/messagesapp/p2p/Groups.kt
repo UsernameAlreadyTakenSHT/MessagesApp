@@ -26,6 +26,10 @@ data class GroupMember(val id: String, val name: String, val onion: String? = nu
  * @property gone made here: who is no longer in it and has yet to be told.
  * @property timer how long what is written in it stays, see [MessageTimer]: chosen by whoever
  *   made the group, like the rest; null for as long as anyone likes.
+ * @property retention what this device keeps of it, see [Retention], or null for what it keeps
+ *   of the other conversations. Its own business: nobody is told.
+ * @property veil whether what is received in it stays hidden here until touched, or null to do
+ *   as for the others. Nobody is told either.
  */
 data class Group(
     val id: String,
@@ -39,6 +43,8 @@ data class Group(
     val told: Set<String> = emptySet(),
     val gone: Set<String> = emptySet(),
     val timer: MessageTimer? = null,
+    val retention: Retention? = null,
+    val veil: Boolean? = null,
 ) {
     /** Whether it is listed: an invitation or a group this device is in. */
     val isShown: Boolean get() = !left && !closed
@@ -99,6 +105,10 @@ object Groups {
                     .put("joined", group.joined).put("left", group.left).put("closed", group.closed)
                     .put("told", JSONArray(group.told)).put("gone", JSONArray(group.gone))
                     .put("ttl", group.timer?.sentMs ?: 0).put("ttl_seen", group.timer?.seenMs ?: 0)
+                    .also { json ->
+                        group.retention?.let { json.put("keep", JSONObject().put("age", it.maxAgeMs ?: 0).put("count", it.maxCount ?: 0)) }
+                        group.veil?.let { json.put("veil", it) }
+                    }
                     .put("members", JSONArray().also { members -> group.members.forEach { members.put(member(it)) } })
             )
         }
@@ -125,6 +135,10 @@ object Groups {
                     json.optBoolean("joined"), json.optBoolean("left"), json.optBoolean("closed"),
                     ids(json.optJSONArray("told")), ids(json.optJSONArray("gone")),
                     MessageTimer.of(json.optLong("ttl"), json.optLong("ttl_seen")),
+                    json.optJSONObject("keep")?.let { keep ->
+                        Retention(keep.optLong("age").takeIf { it > 0 }, keep.optInt("count").takeIf { it > 0 })
+                    },
+                    if (json.has("veil")) json.optBoolean("veil") else null,
                 )
             } catch (_: JSONException) {
                 continue

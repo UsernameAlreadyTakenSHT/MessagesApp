@@ -1,5 +1,6 @@
 package io.github.usernamealreadytakensht.messagesapp.ui
 
+import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
 import io.github.usernamealreadytakensht.messagesapp.p2p.Group
 import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
 import io.github.usernamealreadytakensht.messagesapp.p2p.tor.Bridges
@@ -65,6 +66,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 .sortedWith(compareBy({ !it.isRequest }, { it.shownName.lowercase() }))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Who a link is up with right now, those only met in a group included. */
+    val linked: StateFlow<Set<String>> = node.peers
+        .map { peers -> peers.values.filter { it.state == LinkState.CONNECTED }.mapTo(HashSet()) { it.id } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val messages: StateFlow<Map<String, List<ChatMessage>>> = node.messages
 

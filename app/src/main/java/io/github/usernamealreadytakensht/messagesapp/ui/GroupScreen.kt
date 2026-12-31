@@ -84,7 +84,7 @@ import io.github.usernamealreadytakensht.messagesapp.R
 import io.github.usernamealreadytakensht.messagesapp.p2p.ChatMessage
 import io.github.usernamealreadytakensht.messagesapp.p2p.Group
 import io.github.usernamealreadytakensht.messagesapp.p2p.Groups
-import io.github.usernamealreadytakensht.messagesapp.p2p.LinkState
+import io.github.usernamealreadytakensht.messagesapp.p2p.Retention
 import io.github.usernamealreadytakensht.messagesapp.p2p.PeerInfo
 import java.text.DateFormat
 import java.util.Date
@@ -121,7 +121,13 @@ fun GroupScreen(
     onRemove: (String) -> Unit,
     onRename: (String) -> Unit,
     onSetTimer: (MessageTimer?) -> Unit,
-    veil: Boolean,
+    usualVeil: Boolean,
+    onSetVeil: (Boolean?) -> Unit,
+    usualRetention: Retention,
+    onSetRetention: (Retention?) -> Unit,
+    onClear: () -> Unit,
+    /** Who a link is up with, those of the group who are not contacts included. */
+    linked: Set<String>,
     onUnveil: (ChatMessage) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -129,7 +135,7 @@ fun GroupScreen(
     // The name the user gave a contact comes before the one the group knows them by.
     val known = remember(peers) { peers.associateBy { it.id } }
     val nameOf = { id: String -> known[id]?.takeIf { it.isContact }?.shownName ?: group.member(id)?.name ?: id.take(8) }
-    val talk = Talk(group.id, group.name, group = true, nameOf = { message -> message.author?.let(nameOf) ?: group.name })
+    val talk = Talk(group.id, group.name, group = true, nameOf = { message -> message.author?.let(nameOf) ?: group.name }, memberName = nameOf)
 
     Exchange(
         talk,
@@ -149,7 +155,7 @@ fun GroupScreen(
         onSendFromPhone = onSendFromPhone,
         onSendFile = onSendFile,
         onSaveFile = onSaveFile,
-        veil = veil,
+        veil = group.veil ?: usualVeil,
         onUnveil = onUnveil,
         liveText = null,
         liveShown = false,
@@ -176,6 +182,12 @@ fun GroupScreen(
             onRemove = onRemove,
             onRename = onRename,
             onSetTimer = onSetTimer,
+            usualVeil = usualVeil,
+            onSetVeil = onSetVeil,
+            usualRetention = usualRetention,
+            onSetRetention = onSetRetention,
+            onClear = onClear,
+            linked = linked,
             onLeave = {
                 membersOpen = false
                 onLeave()
@@ -212,6 +224,12 @@ private fun Members(
     onRemove: (String) -> Unit,
     onRename: (String) -> Unit,
     onSetTimer: (MessageTimer?) -> Unit,
+    usualVeil: Boolean,
+    onSetVeil: (Boolean?) -> Unit,
+    usualRetention: Retention,
+    onSetRetention: (Retention?) -> Unit,
+    onClear: () -> Unit,
+    linked: Set<String>,
     onLeave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -220,7 +238,8 @@ private fun Members(
     var renaming by rememberSaveable { mutableStateOf(false) }
     var leaving by rememberSaveable { mutableStateOf(false) }
     var removing by rememberSaveable { mutableStateOf<String?>(null) }
-    val linked = remember(peers) { peers.filter { it.state == LinkState.CONNECTED }.map { it.id }.toSet() }
+    var pickingVeil by rememberSaveable { mutableStateOf(false) }
+    var clearing by rememberSaveable { mutableStateOf(false) }
     val room = Groups.MAX_MEMBERS - group.members.size
     val candidates = remember(peers, group) { peers.filter { it.isContact && group.member(it.id) == null } }
 
@@ -278,6 +297,18 @@ private fun Members(
             SettingsHeader(stringResource(R.string.timer_title))
             if (own) TimerRows(group.timer, onSetTimer)
             else SettingsRow(timerSummary(group.timer), summary = stringResource(R.string.group_timer_admin))
+            // What this device keeps of the group and shows of it: its own business, for anyone in it.
+            SettingsHeader(stringResource(R.string.keep_title))
+            KeepPage(group.retention, usualRetention, onSetRetention)
+            SettingsDivider()
+            SettingsRow(
+                stringResource(R.string.veil_title),
+                summary = when (group.veil) {
+                    null -> stringResource(R.string.keep_usual)
+                    else -> stringResource(if (group.veil) R.string.veil_on else R.string.timer_off)
+                },
+            ) { pickingVeil = true }
+            SettingsRow(stringResource(R.string.chat_clear), danger = true) { clearing = true }
             TextButton(onClick = { leaving = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
                 Text(
                     stringResource(if (own) R.string.group_delete else R.string.group_leave),
@@ -287,6 +318,48 @@ private fun Members(
         }
     }
 
+    if (pickingVeil) {
+        val usual = stringResource(if (usualVeil) R.string.veil_on else R.string.timer_off)
+        ChoiceDialog(
+            title = stringResource(R.string.veil_title),
+            options = listOf(
+                0 to "${stringResource(R.string.keep_usual)} (${usual.lowercase()})",
+                1 to stringResource(R.string.veil_on),
+                2 to stringResource(R.string.timer_off),
+            ),
+            selected = when (group.veil) {
+                null -> 0
+                true -> 1
+                false -> 2
+            },
+            onSelect = {
+                onSetVeil(
+                    when (it) {
+                        1 -> true
+                        2 -> false
+                        else -> null
+                    }
+                )
+            },
+            onDismiss = { pickingVeil = false },
+        )
+    }
+    if (clearing) {
+        AlertDialog(
+            onDismissRequest = { clearing = false },
+            title = { Text(stringResource(R.string.chat_clear_title)) },
+            text = { Text(stringResource(R.string.group_clear_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearing = false
+                        onClear()
+                    },
+                ) { Text(stringResource(R.string.chat_clear_confirm), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { clearing = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     if (adding) {
         GroupDialog(
             title = stringResource(R.string.group_add_members),

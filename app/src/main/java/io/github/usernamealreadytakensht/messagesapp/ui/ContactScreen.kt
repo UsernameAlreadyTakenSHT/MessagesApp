@@ -364,7 +364,7 @@ fun ContactScreen(
  * of its own. Nobody else is told, and nobody else's copy is touched.
  */
 @Composable
-private fun KeepPage(retention: Retention?, usual: Retention, onSet: (Retention?) -> Unit) {
+internal fun KeepPage(retention: Retention?, usual: Retention, onSet: (Retention?) -> Unit) {
     // What was just picked and would delete messages, until the user says yes or no; and whether
     // it was picked as this conversation's own rule, or by going back to that of the others.
     var asked by remember { mutableStateOf<Retention?>(null) }
